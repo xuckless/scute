@@ -49,6 +49,8 @@ pub enum Life {
 
 /// What a pane asks of the window around it.
 pub enum PaneEvent {
+    /// Run this program in a tab of its own.
+    Run(Vec<String>),
     /// An app action by its `ui.json` name, such as `newTab`, from the pane's menu.
     Action(&'static str),
     /// The program rang the bell.
@@ -161,6 +163,14 @@ const MENU: &[(&str, &str, &str)] = &[
     ("", "", ""),
     ("Next theme", "theme", "contrast"),
 ];
+
+/// A file an editor can show: no NUL in its first bytes.
+fn is_text(path: &std::path::Path) -> bool {
+    let mut head = [0; 1024];
+    std::fs::File::open(path)
+        .and_then(|mut f| std::io::Read::read(&mut f, &mut head))
+        .is_ok_and(|n| !head[..n].contains(&0))
+}
 
 impl TermPane {
     pub fn new(
@@ -810,7 +820,13 @@ impl TermPane {
         if self.follow(cx) == Allow::Never {
             return;
         }
+        let in_skink = crate::live::design(cx).shell.open_files_in_skink;
         match self.local_path(to) {
+            Some(path) if in_skink && is_text(&path) => {
+                let place = to.split_once(path_and_place(to).0).map_or("", |(_, p)| p);
+                let at = format!("{}{place}", path.display());
+                cx.emit(PaneEvent::Run(vec!["skink".into(), at]))
+            }
             Some(path) => cx.open_with_system(&path),
             None => cx.open_url(to),
         }

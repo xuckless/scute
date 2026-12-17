@@ -239,7 +239,7 @@ pub struct Seesaw {
     /// Each listed machine's sessions, by its place in `ui.json` `rex.hosts`; `None` while it is being reached.
     host_sessions: HashMap<usize, Option<Vec<SessionRow>>>,
     /// The field a text question is answered in, while one shows.
-    /// The command line's folder or program, until the first tab takes it.
+    /// A folder or program to start with (the command line's, or a file for skink), until the next tab takes it.
     launch: Option<crate::args::Launch>,
     prompt_field: Option<(Entity<Field>, Subscription)>,
     /// The windows of each Rex session opened whole, as last shown, to follow changes made elsewhere.
@@ -997,6 +997,13 @@ impl Seesaw {
             window,
             |s, from, ev: &PaneEvent, window, cx| match ev {
                 PaneEvent::Action(name) => s.act(name, window, cx),
+                PaneEvent::Run(command) => {
+                    s.launch = Some(crate::args::Launch {
+                        folder: None,
+                        command: command.clone(),
+                    });
+                    s.new_tab(None, window, cx)
+                }
                 news => s.told(from, news, window, cx),
             },
         )
