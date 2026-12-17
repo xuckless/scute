@@ -355,6 +355,8 @@ pub struct Ui {
     /// What the menus call each action and its icon, by its name in `keys`; an action left out keeps its own.
     #[serde(default)]
     pub actions: BTreeMap<String, ActionLook>,
+    /// The Rex client: how it reconnects and paces itself, and the other machines the sessions menu offers.
+    pub rex: RexUi,
 }
 
 /// An action's words and icon in the menus.
@@ -556,6 +558,37 @@ impl Programs {
     pub fn state(&self, state: &str) -> Option<&State> {
         self.states.iter().find(|s| s.state == state)
     }
+}
+
+/// How Seesaw talks to Rex (`crates/session`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RexUi {
+    /// Waits before each reconnect attempt, ms; the last one repeats.
+    pub backoff_ms: Vec<u64>,
+    /// Reconnect attempts before a pane shows it is gone.
+    pub attempts: u32,
+    /// How long terminal sizes gather before one resize goes to Rex, ms.
+    pub resize_batch_ms: u64,
+    /// How often we ping the server, ms.
+    pub ping_ms: u64,
+    /// Silence after which the connection counts as dropped, ms.
+    pub silence_ms: u64,
+    /// How long the first connection may take before a local shell opens instead, ms.
+    pub connect_ms: u64,
+    /// Whether the terminal colours go to Rex too, so programs that ask see ours.
+    pub push_theme: bool,
+    /// Other machines' Rex servers, picked in the sessions menu.
+    pub hosts: Vec<Host>,
+}
+
+/// A machine with a Rex server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Host {
+    /// Its name in the sessions menu.
+    pub label: String,
+    /// `ssh://[user@]host` (through the system ssh) or `unix:///path/to/server.sock`.
+    pub endpoint: String,
 }
 
 /// The scrollback and how the view moves through it.
