@@ -1393,7 +1393,7 @@ impl Render for Settings {
             .iter()
             .filter(|s| {
                 all.iter()
-                    .any(|(row, ..)| self.meta.section(&row.path) == s.path && row.path != s.path)
+                    .any(|(row, ..)| self.meta.section(&row.path).0 == s.path && row.path != s.path)
             })
             .map(|s| {
                 let on = query.is_empty() && self.found.is_none() && s.path == self.section;
@@ -1512,14 +1512,17 @@ impl Render for Settings {
                 }
                 folded =
                     (row.meta.folded && !self.open.contains(&row.path)).then(|| row.path.clone());
-                let section = self.meta.section(&row.path).to_owned();
+                let (section, prefix) = self.meta.section(&row.path);
+                let (section, prefix) = (section.to_owned(), prefix.to_owned());
                 if section == SHORTCUTS || row.path == section {
                     continue;
                 }
                 let hit = if searching {
                     !matches!(row.kind, Kind::Group | Kind::List)
                         && (row.name.to_lowercase().contains(&query)
-                            || row.path.to_lowercase().contains(&query))
+                            || words(row.path.rsplit('/').next().unwrap_or_default())
+                                .to_lowercase()
+                                .contains(&query))
                 } else {
                     section == self.section
                 };
@@ -1536,7 +1539,7 @@ impl Render for Settings {
                     body.push(head(&look, name));
                     last_section = section.clone();
                 }
-                let base = section.matches('/').count() + 1;
+                let base = prefix.matches('/').count() + 1;
                 let depth = if searching {
                     0
                 } else {
