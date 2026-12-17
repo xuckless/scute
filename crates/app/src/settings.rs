@@ -1436,7 +1436,7 @@ impl Render for Settings {
             .map(|(glyph_name, label, what)| {
                 let what = *what;
                 let label = if confirm && matches!(what, Whole::Reset) {
-                    "Press again to reset everything"
+                    "Press again to confirm"
                 } else {
                     label
                 };
