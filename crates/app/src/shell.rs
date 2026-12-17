@@ -7,11 +7,13 @@ use crate::pane::{PaneEvent, TermPane};
 use parallax::gpui::{
     Anchor, AnyElement, App, AppContext, Bounds, Context, CornerShape, CustomMaterial, Entity,
     EntityId, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, Render, Role, ShaderId, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, WindowBounds, WindowOptions, canvas, div, px, size,
+    ParentElement, Pixels, Render, Role, ShaderId, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Task, Window, WindowBounds, WindowOptions, canvas, div, px, size,
 };
 use parallax::icons::icon;
 use parallax::motion::chain::AnimateExt as _;
+use parallax::motion::curves::Cubic;
+use parallax::motion::{Timing, Transition};
 use parallax::prelude::*;
 use parallax::widgets::{Root, Scaffold, WindowChrome};
 use parallax_style::aliases::{LoopExt as _, PING};
@@ -21,6 +23,7 @@ use seesaw_config::{Chord, Design, Platform, Rgb, Roles, Side, mix};
 use seesaw_session::{default_socket, open_best};
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 /// How a run of splits lays its panes: side by side, or one above the other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,6 +113,9 @@ pub struct Seesaw {
     /// Where the tabs are (starts as `ui.json` `tabs.side`; `tabsPlace` moves them).
     side: Side,
     tabs_open: bool,
+    /// The side rail's width, and whether its edge is being dragged.
+    rail_w: Pixels,
+    resizing: bool,
     /// The bar menu that's open, if one is.
     menu: Option<Menu>,
     made: usize,
@@ -214,6 +220,10 @@ enum Pick {
     Tab(usize),
 }
 
+/// How narrow and how wide the side rail may be dragged.
+const RAIL_MIN: Pixels = g(40.);
+const RAIL_MAX: Pixels = g(120.);
+
 /// The order `tabsPlace` moves the tabs through, and what the sessions menu calls each place.
 const PLACES: [(Side, &str); 3] = [
     (Side::Top, "Tabs on top"),
@@ -310,6 +320,8 @@ impl Seesaw {
             active: 0,
             side,
             tabs_open: true,
+            rail_w: g(58.),
+            resizing: false,
             menu: None,
             made: 0,
             frame_shader: cx
@@ -881,18 +893,6 @@ impl Render for Seesaw {
                 cx.stop_propagation();
                 s.close_tab(i, window, cx)
             });
-            if top && i > 0 {
-                // A hairline between two quiet tabs; none beside the pill. It keeps its room, so nothing shifts.
-                let quiet = i != self.active && i - 1 != self.active;
-                tabs.push(
-                    div()
-                        .flex_none()
-                        .w(px(1.))
-                        .h(g(4.))
-                        .bg(wash(if quiet { 0.22 } else { 0. }))
-                        .into_any_element(),
-                );
-            }
             tabs.push(
                 div()
                     .id(("tab", i))
@@ -914,7 +914,13 @@ impl Render for Seesaw {
                     .corner_shape(squircle)
                     .cursor_pointer()
                     .font_family(round.clone())
-                    .when(!on, |d| d.hover(|d| d.bg(wash(0.06))))
+                    // Every tab stands on frost of its own, so it reads over the busiest field: quiet ones lightly,
+                    // lifting under the pointer; the active one wears the milky pill.
+                    .when(!on, |d| {
+                        d.backdrop(milk(0.3))
+                            .hover(|d| d.bg(wash(0.12)))
+                            .active(|d| d.bg(wash(0.16)))
+                    })
                     .role(Role::Tab)
                     .aria_label(SharedString::from(name.clone()))
                     .aria_selected(on)
@@ -1088,7 +1094,7 @@ impl Render for Seesaw {
             .h(g(8.))
             .flex()
             .items_center()
-            .gap(px(2.))
+            .gap(g(1.))
             .role(Role::TabList)
             .aria_label("Tabs");
         let bar = div()
@@ -1113,7 +1119,7 @@ impl Render for Seesaw {
 
         // Down the side: the tabs on the field, the rail sliding open and shut; what it holds keeps its width, so
         // nothing reflows while it moves.
-        let rail_w = g(58.);
+        let rail_w = self.rail_w;
         let rail = (!top).then(|| {
             div()
                 .id("rail")
@@ -1133,7 +1139,34 @@ impl Render for Seesaw {
                         .gap(g(1.))
                         .children(tabs),
                 )
-                .transition(Props::OPACITY | Props::SIZE, spatial.clone())
+                // Following the pointer while it's dragged; easing only when it opens or shuts.
+                .transition(
+                    Props::OPACITY | Props::SIZE,
+                    if self.resizing {
+                        Transition::from(Timing::new(Duration::ZERO, Cubic::new(0., 0., 1., 1.)))
+                    } else {
+                        spatial.clone()
+                    },
+                )
+        });
+        // The rail's edge: the gap beside it, dragged to make it wider or narrower.
+        let edge = (!top && self.tabs_open).then(|| {
+            div()
+                .id("rail-edge")
+                .flex_none()
+                .w(g(2.))
+                .h_full()
+                .cursor_col_resize()
+                .role(Role::Splitter)
+                .aria_label("Tab list width")
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|s, _, window, cx| {
+                        window.prevent_default();
+                        s.resizing = true;
+                        cx.notify()
+                    }),
+                )
         });
 
         // The active tab's sheets, or only its focused pane while zoomed.
@@ -1158,16 +1191,43 @@ impl Render for Seesaw {
             .size_full()
             .flex()
             .when(self.side == Side::Right, |d| d.flex_row_reverse())
-            .gap(if !top && self.tabs_open {
-                g(2.)
-            } else {
-                px(0.)
-            })
             .px(g(2.))
             .pb(g(2.))
             .font_family(SharedString::from(ui.kind.text.clone()))
             .text_color(hsla(r.ink))
             .on_key_down(cx.listener(|s, ev: &KeyDownEvent, window, cx| s.key(ev, window, cx)))
+            .on_mouse_move(
+                cx.listener(|s, ev: &parallax::gpui::MouseMoveEvent, _, cx| {
+                    if !s.resizing {
+                        return;
+                    }
+                    // From the body's inner edge on the rail's side to the pointer, less half the edge.
+                    let [x, _, w, _] = s.seen.get()[SEEN_BODY];
+                    let at = f32::from(ev.position.x);
+                    let from_left = at - x - f32::from(g(3.));
+                    let width = if s.side == Side::Right {
+                        w - f32::from(g(4.)) - from_left
+                    } else {
+                        from_left
+                    };
+                    s.rail_w = px(width).clamp(RAIL_MIN, RAIL_MAX);
+                    cx.notify()
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|s, _, _, cx| {
+                    s.resizing = false;
+                    cx.notify()
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|s, _, _, cx| {
+                    s.resizing = false;
+                    cx.notify()
+                }),
+            )
             .capture_key_down(cx.listener(|s, ev: &KeyDownEvent, _, cx| {
                 if s.menu.is_some() && ev.keystroke.key == "escape" {
                     s.menu = None;
@@ -1177,6 +1237,7 @@ impl Render for Seesaw {
             }))
             .child(measure(&self.seen, SEEN_BODY))
             .children(rail)
+            .children(edge)
             .child(pages);
 
         // The field (shaders/frame.wgsl) under everything, casting the traced shadows of the sheets and the pill.
