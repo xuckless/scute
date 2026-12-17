@@ -7,13 +7,14 @@ use crate::grid::paint;
 use crate::inlay::Shown;
 use crate::look::{Look, caps, to_vt, vt};
 use crate::menu::{Place, Row};
+use crate::metrics::{Face, Metrics};
 use base64::Engine as _;
 use parallax::gpui::{
     AppContext as _, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler,
-    EntityInputHandler, EventEmitter, FocusHandle, FontStyle, FontWeight, HitboxBehavior, Hsla,
-    IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollEvent, Size, Styled,
-    Task, UTF16Selection, Window, canvas, div, px,
+    EntityInputHandler, EventEmitter, FocusHandle, HitboxBehavior, Hsla, IntoElement, KeyDownEvent,
+    KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, Render, ScrollEvent, Size, Styled, Task, UTF16Selection, Window,
+    canvas, div, px,
 };
 use parallax::motion::{Curves, Timing};
 use parallax::prelude::*;
@@ -914,57 +915,37 @@ impl TermPane {
         cx.notify();
     }
 
-    /// Cell size for the current type and zoom.
-    fn cell(&self, window: &mut Window) -> (Pixels, Pixels, Pixels) {
+    /// The cell for the current type and zoom, from the font's own metrics, in whole device pixels.
+    fn cell(&self, window: &mut Window) -> Metrics {
         let t = &self.look.ui.kind;
-        let font_size = px(t.size * self.zoom);
-        let line = px(t.row * self.zoom);
-        let id = window
-            .text_system()
-            .resolve_font(&self.look.mono(FontWeight::NORMAL, FontStyle::Normal));
-        let width = window
-            .text_system()
-            .advance(id, font_size, 'M')
-            .map(|s| s.width)
-            .unwrap_or(font_size * 0.6);
-        // Whole device pixels per cell, so every glyph and cell edge lands on the pixel grid at any scale (1.25 too):
-        // a fractional cell smears text and leaves seams between rows.
-        let scale = window.scale_factor();
-        let snap = |v: Pixels| px((f32::from(v) * scale).round().max(1.0) / scale);
-        (font_size, snap(width), snap(line))
+        let size = px(t.size * self.zoom);
+        let text = window.text_system();
+        let id = text.resolve_font(&self.look.mono(false, false));
+        let face = Face {
+            advance: text
+                .advance(id, size, 'M')
+                .map_or(f32::from(size) * 0.6, |a| f32::from(a.width)),
+            ascent: f32::from(text.ascent(id, size)).abs(),
+            descent: f32::from(text.descent(id, size)).abs(),
+            x_height: f32::from(text.x_height(id, size)).abs(),
+        };
+        Metrics::new(face, t, self.zoom, window.scale_factor())
     }
 
     /// The pane was laid out at `bounds`: fit the grid to it and tell the session.
-    fn fit(
-        &mut self,
-        bounds: Bounds<Pixels>,
-        cell_w: Pixels,
-        line: Pixels,
-        cx: &mut Context<Self>,
-    ) {
+    fn fit(&mut self, bounds: Bounds<Pixels>, m: &Metrics, cx: &mut Context<Self>) {
         self.area = bounds.size;
         self.origin = bounds.origin;
-        let cols = (f32::from(bounds.size.width) / f32::from(cell_w))
-            .floor()
-            .max(2.0) as u16;
-        let rows = (f32::from(bounds.size.height) / f32::from(line))
-            .floor()
-            .max(1.0) as u16;
-        // The cells stretch by the leftover fraction so the grid covers the sheet edge to edge, no margin.
-        self.cell_size = (
-            bounds.size.width / f32::from(cols),
-            bounds.size.height / f32::from(rows),
-        );
+        let (cols, rows) = m.fit(f32::from(bounds.size.width), f32::from(bounds.size.height));
+        let (cell_w, line) = m.cell();
+        self.cell_size = (px(cell_w), px(line));
         if (cols, rows) == self.grid {
             return;
         }
         // The first size is the program's from the start; later ones settle.
         let first = self.grid == (0, 0);
         self.grid = (cols, rows);
-        let (w, h) = (
-            f32::from(cell_w).round() as u16,
-            f32::from(line).round() as u16,
-        );
+        let (w, h) = (cell_w.round() as u16, line.round() as u16);
         // A drag sends one resize once it settles (`scroll.settle` ms).
         let settle = Duration::from_millis(self.look.ui.scroll.settle as u64);
         if first || settle.is_zero() {
@@ -1019,7 +1000,8 @@ impl Render for TermPane {
             Ok(None) => {}
             Err(e) => log::warn!("frame: {e:?}"),
         }
-        let (font_size, cell_w, line) = self.cell(window);
+        let metrics = self.cell(window);
+        let line = px(metrics.cell().1);
         if let Some(keys) = self.hand_keys.take() {
             window.focus(&keys, cx);
         }
@@ -1247,7 +1229,7 @@ impl Render for TermPane {
                     .bg(crate::look::hsla(look.roles.ground))
                     .text_color(crate::look::hsla(look.roles.ink))
                     .font_family(SharedString::from(look.ui.kind.mono.clone()))
-                    .text_size(font_size)
+                    .text_size(px(metrics.size))
                     .underline()
                     .child(text)
             });
@@ -1302,7 +1284,7 @@ impl Render for TermPane {
                     .child(
                         canvas(
                             move |bounds, window, cx| {
-                                let _ = this.update(cx, |p, cx| p.fit(bounds, cell_w, line, cx));
+                                let _ = this.update(cx, |p, cx| p.fit(bounds, &metrics, cx));
                                 window.insert_hitbox(bounds, HitboxBehavior::Normal)
                             },
                             move |bounds, hitbox, window, cx| {
@@ -1367,7 +1349,7 @@ impl Render for TermPane {
                                 );
                                 if let Some(frame) = frame {
                                     paint(
-                                        &frame, &look, bounds, font_size, focused, cursor_at, span,
+                                        &frame, &look, bounds, &metrics, focused, cursor_at, span,
                                         window, cx,
                                     );
                                 }

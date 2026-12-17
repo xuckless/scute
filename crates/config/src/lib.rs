@@ -332,6 +332,7 @@ pub struct Ui {
     pub tabs: Tabs,
     pub pane: Pane,
     pub prompt: Prompt,
+    pub cursor: Cursor,
     pub inlay: InlayUi,
     pub motion: Motion,
     pub backdrop: Backdrop,
@@ -874,6 +875,41 @@ pub struct Type {
     pub round: String,
     pub size: f32,
     pub row: f32,
+    /// Weight of plain grid text, 100 to 900 (400 regular, 500 medium).
+    pub weight: f32,
+    /// Weight of bold grid text.
+    pub bold: f32,
+    /// Logical px added to every cell's width (letter spacing); may be negative.
+    pub letter: f32,
+    /// Logical px the text sits lower in its row (negative: higher).
+    pub baseline: f32,
+    /// Shape runs so the font's ligatures show (`calt`, `liga`); off keeps one glyph per cell.
+    pub ligatures: bool,
+    /// OpenType features for the grid, as `ss01` (on) or `zero=0` (off).
+    pub features: Vec<String>,
+    /// How much faint text (SGR 2) keeps of its colour, 0 to 1.
+    pub faint: f32,
+    /// Minimum contrast between text and its ground (WCAG ratio, 1 to 21; 1 is off).
+    pub contrast: f32,
+    /// Underline, strike and box-drawing line thickness in device px; 0 takes it from the font.
+    pub stroke: f32,
+}
+/// The grid's cursor, as it is drawn.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Cursor {
+    /// A bar's width, logical px (rounded to device px).
+    pub bar: f32,
+    /// An underline cursor's height, logical px.
+    pub underline: f32,
+    /// How much of the row a bar or block fills, 0 to 1 (centred).
+    pub height: f32,
+    /// Corner radius, logical px.
+    pub radius: f32,
+    /// A hollow cursor's line, device px.
+    pub hollow: f32,
+    /// The block's glow: its opacity, 0 to 1, and its blur, logical px.
+    pub glow: f32,
+    pub blur: f32,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
