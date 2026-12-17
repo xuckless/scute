@@ -594,9 +594,8 @@ const TYPING: &[(&str, Action)] = &[
     ("palettePrev", |s, _, _| s.move_lit(-1)),
     ("paletteRun", |s, w, cx| s.run_typed(w, cx)),
     ("menuClose", |s, w, cx| {
-        (s.menu, s.typing, s.asking, s.ask_error) = (None, None, None, None);
         s.answer(serde_json::json!({ "cancelled": true }), cx);
-        s.refocus(w, cx)
+        s.shut_menu(w, cx)
     }),
     ("fieldErase", |s, _, _| {
         if let Some(t) = s.typing.as_mut() {
@@ -1549,7 +1548,7 @@ impl Seesaw {
 
     fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
         let held = std::mem::take(&mut self.held);
-        (self.menu, self.typing, self.asking, self.ask_error) = (None, None, None, None);
+        self.shut_menu(window, cx);
         match pick {
             Pick::Hold(h) => {
                 self.held = Some(h);
@@ -1776,20 +1775,20 @@ impl Seesaw {
                                 let field = cx.new(|cx| {
                                     Field::new(&text("value"), &text("placeholder"), look, cx)
                                 });
-                                let events = cx.subscribe(&field, |s, field, ev, cx| {
-                                    let answer = match ev {
-                                        FieldEvent::Submit => {
-                                            serde_json::json!({ "text": field.read(cx).text() })
-                                        }
-                                        FieldEvent::Cancel => {
-                                            serde_json::json!({ "cancelled": true })
-                                        }
-                                        FieldEvent::Change => return,
-                                    };
-                                    s.menu = None;
-                                    s.answer(answer, cx);
-                                    cx.notify()
-                                });
+                                let events =
+                                    cx.subscribe_in(&field, window, |s, field, ev, window, cx| {
+                                        let answer = match ev {
+                                            FieldEvent::Submit => {
+                                                serde_json::json!({ "text": field.read(cx).text() })
+                                            }
+                                            FieldEvent::Cancel => {
+                                                serde_json::json!({ "cancelled": true })
+                                            }
+                                            FieldEvent::Change => return,
+                                        };
+                                        s.answer(answer, cx);
+                                        s.shut_menu(window, cx)
+                                    });
                                 window.focus(&field.read(cx).focus.clone(), cx);
                                 s.prompt_field = Some((field, events));
                             }
@@ -1805,11 +1804,12 @@ impl Seesaw {
                         continue;
                     }
                     ("client_prompt_ended", _) => {
-                        let _ = this.update(cx, |s, cx| {
+                        let _ = this.update_in(cx, |s, window, cx| {
                             if s.prompt.as_ref().is_some_and(|(_, c, _)| *c == call) {
                                 (s.prompt, s.prompt_field) = (None, None);
-                                s.menu = s.menu.filter(|m| *m != Menu::Prompt);
-                                cx.notify()
+                                if s.menu == Some(Menu::Prompt) {
+                                    s.shut_menu(window, cx)
+                                }
                             }
                         });
                         continue;
@@ -2013,10 +2013,7 @@ impl Seesaw {
                 let text = field.read(cx).text().trim().to_owned();
                 s.submit(text, window, cx)
             }
-            FieldEvent::Cancel => {
-                (s.menu, s.asking, s.ask_error) = (None, None, None);
-                cx.notify()
-            }
+            FieldEvent::Cancel => s.shut_menu(window, cx),
         });
         window.focus(&field.read(cx).focus.clone(), cx);
         self.asking = Some((ask, field, events));
@@ -2072,7 +2069,7 @@ impl Seesaw {
             Ask::Filter => {
                 let hit = (self.rex.iter())
                     .position(|x| x.label.to_lowercase().contains(&text.to_lowercase()));
-                (self.menu, self.asking) = (None, None);
+                self.shut_menu(window, cx);
                 match (hit, text.is_empty()) {
                     (Some(i), _) => self.pick(Pick::Session(i), window, cx),
                     (None, false) => {
@@ -2116,7 +2113,7 @@ impl Seesaw {
                 if let Some(link) = link {
                     Self::tell_rex(async move { link.rename(&id, &text).await }, cx);
                 }
-                (self.menu, self.asking) = (None, None);
+                self.shut_menu(window, cx);
             }
             Ask::RenameHost(h) => {
                 let mut hosts = hosts;

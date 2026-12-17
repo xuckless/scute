@@ -109,6 +109,6 @@
     ["Palette and menus", ["palette", "paletteNext", "palettePrev", "paletteRun", "goToFolder", "menuClose", "fieldErase", "sessions", "activity", "commands", "releaseKeys"]],
     ["Window", ["newWindow", "fullscreen", "theme", "shuffle", "wallpaper", "nextWallpaper", "removeWallpaper", "interface", "shortcuts", "inspect", "answer"]],
     ["Sessions", ["newSession", "changeSession", "renameSession", "addHost", "session1", "session2", "session3", "session4", "session5", "session6", "session7", "session8", "session9"]],
-    ["Shell and agents", ["shellSetup", "shellRemove", "agentsSetup", "agentsRemove"]]
+    ["Shell and agents", ["recommendations", "shellSetup", "shellRemove", "agentsSetup", "agentsRemove"]]
   ]
 }

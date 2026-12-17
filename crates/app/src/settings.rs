@@ -422,7 +422,10 @@ impl Settings {
                 let shown = |c: &str| match row.meta.labels.get(c) {
                     Some(l) => l.clone(),
                     None if row.kind == Kind::Font
-                        || matches!(row.meta.choices.first().map(String::as_str), Some("@themes" | "@icons")) =>
+                        || matches!(
+                            row.meta.choices.first().map(String::as_str),
+                            Some("@themes" | "@icons")
+                        ) =>
                     {
                         c.to_owned()
                     }
@@ -935,7 +938,11 @@ impl Settings {
         for name in design.ui.keys.keys() {
             if !names.iter().any(|(n, ..)| n == name) {
                 let label = self.meta.meta(&join(SHORTCUTS, name)).name;
-                names.push((name.clone(), label.unwrap_or_else(|| words(name)), String::new()));
+                names.push((
+                    name.clone(),
+                    label.unwrap_or_else(|| words(name)),
+                    String::new(),
+                ));
             }
         }
         let group_of = |name: &str| {
