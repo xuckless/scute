@@ -22,7 +22,7 @@ The first release.
   trust rules decide what loads without a click.
 - `see`, a small host helper that shows a file or address in the terminal.
 - zsh prompt marks (OSC 133) added through our own `ZDOTDIR`, with your dotfiles left alone.
-- Packages: the AppImage, deb and Arch package on Linux, with a launcher entry, icons and AppStream metadata;
+- Packages: the deb, AppImage and Arch package (tar and PKGBUILD) on Linux, with a launcher entry, icons and AppStream metadata;
   `scripts/install-local.sh` for a per-user install.
 - Command line: `seesaw [folder]`, `seesaw -e program`, `--version`, `--help`.
 - A log file with one old copy kept, and panics written to it.

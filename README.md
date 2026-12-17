@@ -11,7 +11,7 @@ Linux and macOS are the targets from the start. Windows builds in CI, but nobody
 
 ## Install
 
-Packages for each release are on the releases page: a `.deb`, an AppImage and an Arch package on Linux, a `.dmg` on
+Packages for each release are on the releases page: a `.deb`, an AppImage and an Arch package (a tar and its PKGBUILD) on Linux, a `.dmg` on
 macOS, an installer on Windows. Each ships `see` next to `seesaw`.
 
 From a build you made yourself, on Linux:
@@ -59,8 +59,10 @@ need a Wayland session; on X11 they stay placeholders. Fedora leaves H.264 to th
 
 ## Packages
 
-`cargo parallax package` (from `crates/app`) makes the installers; `scripts/package.sh` runs it for Linux and puts `see`
-in the package. The files go to `target/release/packages`.
+`scripts/package.sh [deb] [appimage] [pacman]` makes the Linux packages with `see` next to `seesaw`, the launcher entry,
+icons and licences (it needs `cargo install cargo-packager --locked`; the AppImage also needs libfuse2 and `file`).
+The files go to `target/release`. `cargo parallax package windows|macos`, run in `crates/app`, makes the others; it
+reads `crates/app/parallax.toml`.
 
 ## see
 
