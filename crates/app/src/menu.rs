@@ -38,6 +38,8 @@ pub enum Row<T> {
     },
     /// A row whose right click picks the second value instead, such as a menu about the row's thing.
     Alt(Box<Row<T>>, T),
+    /// A row whose pick opens a second step, marked with a chevron.
+    More(Box<Row<T>>),
     /// A text field on a row of its own (`field.rs`), such as the answer to a question.
     Field(AnyView),
     /// A quiet last row of what keys do here, right-aligned: (words, keys).
@@ -73,12 +75,16 @@ pub fn panel<T: Clone + 'static>(
     // The icon column shows only when some row has an icon.
     let icons = rows.iter().any(|r| {
         let r: &Row<T> = match r {
-            Row::Alt(inner, _) => inner.as_ref(),
+            Row::Alt(inner, _) | Row::More(inner) => inner.as_ref(),
             _ => r,
         };
         matches!(r, Row::Item { icon, .. } if !icon.is_empty())
     });
     let rows = rows.into_iter().enumerate().map(|(i, row)| {
+        let (row, more) = match row {
+            Row::More(row) => (*row, true),
+            row => (row, false),
+        };
         let (row, alt) = match row {
             Row::Alt(row, alt) => (*row, Some(alt)),
             row => (row, None),
@@ -135,7 +141,7 @@ pub fn panel<T: Clone + 'static>(
                 })
                 .into_any_element(),
             // Alt is unwrapped above; one inside another isn't drawn.
-            Row::Alt(..) => div().into_any_element(),
+            Row::Alt(..) | Row::More(..) => div().into_any_element(),
             Row::Hints(hints) => div()
                 .h(g(m.head))
                 .px(g(m.pad_x))
@@ -232,6 +238,7 @@ pub fn panel<T: Clone + 'static>(
                             )
                         }
                     })
+                    .when(more, |d| d.child(icon("chevron-right").color(hsla(r.ink3))))
                     .into_any_element()
             }
         }

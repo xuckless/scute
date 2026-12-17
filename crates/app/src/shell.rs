@@ -594,10 +594,7 @@ const MENUS: &[(&str, Menu)] = &[
 const TYPING: &[(&str, Action)] = &[
     ("paletteNext", |s, _, cx| s.move_lit(1, cx)),
     ("palettePrev", |s, _, cx| s.move_lit(-1, cx)),
-    ("paletteShortcut", |s, w, cx| {
-        s.typing = None;
-        s.settings(Some(crate::settings::SHORTCUTS), w, cx)
-    }),
+    ("paletteShortcut", |s, w, cx| s.change_shortcut(w, cx)),
     ("paletteRun", |s, w, cx| s.run_typed(w, cx)),
     ("menuClose", |s, w, cx| {
         s.answer(serde_json::json!({ "cancelled": true }), cx);

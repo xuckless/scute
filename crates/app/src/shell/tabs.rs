@@ -213,13 +213,20 @@ impl Seesaw {
         };
         std::iter::once(field)
             .chain(ranked.into_iter().enumerate().skip(from).take(p.rows).map(
-                |(i, (label, (glyph, keys, pick)))| Row::Item {
-                    icon: glyph,
-                    label: label.into(),
-                    keys,
-                    on: false,
-                    lit: i == lit,
-                    pick,
+                |(i, (label, (glyph, keys, pick)))| {
+                    let more = matches!(pick, Pick::Act(n) if p.more.iter().any(|m| m == n));
+                    let row = Row::Item {
+                        icon: glyph,
+                        label: label.into(),
+                        keys,
+                        on: false,
+                        lit: i == lit,
+                        pick,
+                    };
+                    match more {
+                        true => Row::More(Box::new(row)),
+                        false => row,
+                    }
                 },
             ))
             .chain([Row::Line, hints])
@@ -259,6 +266,24 @@ impl Seesaw {
     }
 
     /// The typing table's `paletteRun`: picks the lit row, or names the tab.
+    /// Opens the shortcuts section at the palette's lit action, recording its new chord.
+    pub(super) fn change_shortcut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Typing::Palette { step, query, lit }) = self.typing.take() else {
+            return;
+        };
+        let rows = rank(&query, self.palette_rows(step, cx), usize::MAX);
+        let name = match rows.into_iter().nth(lit) {
+            Some((_, (.., Pick::Act(name)))) => name,
+            _ => return self.settings(Some(crate::settings::SHORTCUTS), window, cx),
+        };
+        if self.settings.is_none() {
+            self.settings(Some(crate::settings::SHORTCUTS), window, cx)
+        }
+        if let Some((s, _)) = &self.settings {
+            s.update(cx, |s, cx| s.record(name, window, cx))
+        }
+    }
+
     pub(super) fn run_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.typing.take() {
             Some(Typing::Palette {
