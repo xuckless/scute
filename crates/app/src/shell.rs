@@ -23,9 +23,10 @@ use parallax_style::aliases::{LoopExt as _, PING};
 use parallax_style::layout_id::LayoutIdExt as _;
 use parallax_style::transition::{Props, TransitionExt as _};
 use seesaw_config::{Chord, Platform, Rgb, Side, mix};
-use seesaw_session::{Tuning, default_socket, install_zsh, open_best};
+use seesaw_session::{SessionRow, Tuning, default_socket, install_zsh, open_best, reach};
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -124,6 +125,8 @@ pub struct Seesaw {
     /// The bar menu that's open, if one is.
     menu: Option<Menu>,
     made: usize,
+    /// The sessions on the Rex server, read again each time the sessions menu opens.
+    rex: Vec<SessionRow>,
     /// The frame's material, once registered; `None` draws the frame colour.
     frame_shader: Option<ShaderId>,
     /// Steps the frame's field (ui.json `backdrop.fps`) while the window is in front.
@@ -141,7 +144,9 @@ type Action = fn(&mut Seesaw, &mut Window, &mut Context<Seesaw>);
 /// Every app action by its name in `ui.json`'s `keys`: (name, what the command menu calls it, its icon, what it does).
 /// Add a row and a key binding to add one; it shows in the command menu by itself.
 const ACTIONS: &[(&str, &str, &str, Action)] = &[
-    ("newTab", "New tab", "plus", |s, w, cx| s.new_tab(w, cx)),
+    ("newTab", "New tab", "plus", |s, w, cx| {
+        s.new_tab(None, w, cx)
+    }),
     ("closeTab", "Close tab", "x", |s, w, cx| {
         s.close_tab(s.active, w, cx)
     }),
@@ -226,6 +231,10 @@ enum Pick {
     Act(&'static str),
     Place(Side),
     Tab(usize),
+    /// A session on the Rex server, by its place in `Seesaw::rex`.
+    Session(usize),
+    /// A machine from `ui.json` `rex.hosts`.
+    Host(usize),
 }
 
 /// How narrow and how wide the side rail may be dragged.
@@ -350,6 +359,7 @@ impl Seesaw {
             resizing: false,
             menu: None,
             made: 0,
+            rex: Vec::new(),
             frame_shader: cx
                 .register_material_shader(include_str!("shaders/frame.wgsl"))
                 .inspect_err(|e| log::warn!("frame shader: {e}"))
@@ -384,23 +394,39 @@ impl Seesaw {
                 }
             }));
         }
-        this.new_tab(window, cx);
+        this.new_tab(None, window, cx);
         this
     }
 
-    /// A new pane on its own session (Rex when it's there, else a local shell).
+    /// A new pane on its own session: the Rex session `at` names (a server's socket and a session's label or id), or
+    /// the next of ours (`seesaw`, `seesaw-2`, ...) on this machine's Rex; a local shell when there is no Rex.
     fn open_pane(
         &mut self,
+        at: Option<(PathBuf, String)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<TermPane>> {
-        let label = if self.made == 0 {
-            "seesaw".to_owned()
-        } else {
-            format!("seesaw-{}", self.made + 1)
+        let (socket, label) = at.map_or_else(
+            || {
+                self.made += 1;
+                let label = match self.made {
+                    1 => "seesaw".to_owned(),
+                    n => format!("seesaw-{n}"),
+                };
+                (default_socket(), label)
+            },
+            |(socket, name)| (Some(socket), name),
+        );
+        let r = &self.look.ui.rex;
+        let tuning = Tuning {
+            backoff_ms: r.backoff_ms.clone(),
+            attempts: r.attempts,
+            resize_batch_ms: r.resize_batch_ms,
+            ping_ms: r.ping_ms,
+            silence_ms: r.silence_ms,
+            connect_ms: r.connect_ms,
         };
-        self.made += 1;
-        let pane = open_best(default_socket(), &label, &Tuning::default(), 80, 24)
+        let pane = open_best(socket, &label, &tuning, 80, 24)
             .inspect_err(|e| log::error!("no session: {e}"))
             .ok()?;
         let (look, chords) = (self.look.clone(), self.chords.clone());
@@ -413,8 +439,13 @@ impl Seesaw {
         Some(pane)
     }
 
-    fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(pane) = self.open_pane(window, cx) {
+    fn new_tab(
+        &mut self,
+        at: Option<(PathBuf, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(pane) = self.open_pane(at, window, cx) {
             self.tabs.push(Tab {
                 root: Split::Pane(pane.clone()),
                 focused: pane,
@@ -481,7 +512,7 @@ impl Seesaw {
         let Some(at) = self.focused(window, cx) else {
             return;
         };
-        let Some(new) = self.open_pane(window, cx) else {
+        let Some(new) = self.open_pane(None, window, cx) else {
             return;
         };
         if let Some(t) = self.tabs.get_mut(self.active) {
@@ -582,6 +613,22 @@ impl Seesaw {
                     .flat_map(|t| t.root.panes())
                     .any(|p| p.read(cx).via() == "rex");
                 let head = if on_rex { "On Rex" } else { "On this computer" };
+                let open = self.open_sessions(cx);
+                let sessions = self.rex.iter().enumerate().map(|(i, s)| Row::Item {
+                    icon: "",
+                    label: s.label.clone().into(),
+                    keys: String::new(),
+                    on: open.contains(&s.id),
+                    pick: Pick::Session(i),
+                });
+                let hosts = (self.look.ui.rex.hosts.iter().enumerate()).map(|(i, h)| Row::Item {
+                    icon: "",
+                    label: h.label.clone().into(),
+                    keys: String::new(),
+                    on: false,
+                    pick: Pick::Host(i),
+                });
+                let line = |any: bool| any.then_some(Row::Line);
                 [
                     Some(Row::Head(head.into())),
                     item("newTab"),
@@ -590,6 +637,10 @@ impl Seesaw {
                 ]
                 .into_iter()
                 .flatten()
+                .chain(sessions)
+                .chain(line(!self.rex.is_empty()))
+                .chain(hosts)
+                .chain(line(!self.look.ui.rex.hosts.is_empty()))
                 .chain(PLACES.iter().map(|(side, label)| Row::Item {
                     icon: "",
                     label: (*label).into(),
@@ -642,7 +693,51 @@ impl Seesaw {
                 cx.notify()
             }
             Pick::Tab(i) => self.select(i, window, cx),
+            Pick::Session(i) => {
+                let Some(id) = self.rex.get(i).map(|s| s.id.clone()) else {
+                    return;
+                };
+                let shown = self.tabs.iter().position(|t| {
+                    t.root
+                        .panes()
+                        .iter()
+                        .any(|p| p.read(cx).remote().is_some_and(|r| r.at.session == id))
+                });
+                match (shown, default_socket()) {
+                    (Some(t), _) => self.select(t, window, cx),
+                    (None, Some(socket)) => self.new_tab(Some((socket, id)), window, cx),
+                    (None, None) => {}
+                }
+            }
+            Pick::Host(i) => {
+                let Some(host) = self.look.ui.rex.hosts.get(i).cloned() else {
+                    return;
+                };
+                let wait = self.look.ui.rex.connect_ms;
+                cx.spawn_in(window, async move |this, cx| {
+                    let found = cx
+                        .background_executor()
+                        .spawn(async move { reach(&host.endpoint, wait) })
+                        .await;
+                    match found {
+                        Ok(socket) => {
+                            let at = Some((socket, "seesaw".to_owned()));
+                            let _ = this.update_in(cx, |s, window, cx| s.new_tab(at, window, cx));
+                        }
+                        Err(e) => log::warn!("{}: {e}", host.label),
+                    }
+                })
+                .detach();
+            }
         }
+    }
+
+    /// The ids of the Rex sessions shown in this window's tabs.
+    fn open_sessions(&self, cx: &App) -> Vec<String> {
+        let panes = self.tabs.iter().flat_map(|t| t.root.panes());
+        panes
+            .filter_map(|p| p.read(cx).remote().map(|r| r.at.session.clone()))
+            .collect()
     }
 
     fn key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1063,6 +1158,19 @@ impl Render for Seesaw {
                         Press::Act(name) => s.act(name, window, cx),
                         Press::Open(m, _) => {
                             s.menu = if s.menu == Some(m) { None } else { Some(m) };
+                            let link = (s.tabs.iter().flat_map(|t| t.root.panes()))
+                                .find_map(|p| p.read(cx).remote().map(|r| r.link.clone()));
+                            if let (Some(Menu::Sessions), Some(link)) = (s.menu, link) {
+                                cx.spawn(async move |this, cx| {
+                                    if let Ok(rows) = link.sessions().await {
+                                        let _ = this.update(cx, |s, cx| {
+                                            s.rex = rows;
+                                            cx.notify()
+                                        });
+                                    }
+                                })
+                                .detach();
+                            }
                             cx.notify()
                         }
                     }

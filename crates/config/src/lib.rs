@@ -249,6 +249,39 @@ pub struct Ui {
     pub motion: Motion,
     pub backdrop: Backdrop,
     pub keys: BTreeMap<String, String>,
+    /// The Rex client: how it reconnects and paces itself, and the other machines the sessions menu offers.
+    pub rex: RexUi,
+}
+
+/// How Seesaw talks to Rex (`crates/session`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RexUi {
+    /// Waits before each reconnect attempt, ms; the last one repeats.
+    pub backoff_ms: Vec<u64>,
+    /// Reconnect attempts before a pane shows it is gone.
+    pub attempts: u32,
+    /// How long terminal sizes gather before one resize goes to Rex, ms.
+    pub resize_batch_ms: u64,
+    /// How often we ping the server, ms.
+    pub ping_ms: u64,
+    /// Silence after which the connection counts as dropped, ms.
+    pub silence_ms: u64,
+    /// How long the first connection may take before a local shell opens instead, ms.
+    pub connect_ms: u64,
+    /// Whether the terminal colours go to Rex too, so programs that ask see ours.
+    pub push_theme: bool,
+    /// Other machines' Rex servers, picked in the sessions menu.
+    pub hosts: Vec<Host>,
+}
+
+/// A machine with a Rex server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Host {
+    /// Its name in the sessions menu.
+    pub label: String,
+    /// `ssh://[user@]host` (through the system ssh) or `unix:///path/to/server.sock`.
+    pub endpoint: String,
 }
 
 /// The frame's living background (`shaders/frame.wgsl`): a cloud field, dithered where thin and ASCII where dense.

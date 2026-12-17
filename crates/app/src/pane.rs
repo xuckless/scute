@@ -16,7 +16,7 @@ use parallax::motion::{Curves, Timing};
 use parallax::prelude::*;
 use seesaw_config::Chord;
 use seesaw_config::see::Show;
-use seesaw_session::{Answers, Input, LinkState, Output, Pane};
+use seesaw_session::{Answers, Colours, Input, LinkState, Output, Pane, Remote};
 use seesaw_vt::scan::{Kind, fields};
 use seesaw_vt::{Frame, Pointer, Press, Replies, Surface, Term};
 use std::rc::Rc;
@@ -108,7 +108,7 @@ impl TermPane {
             log::error!("terminal: {e:?}");
             std::process::exit(1)
         });
-        Self::colour(&mut term, &look);
+        Self::colour(&mut term, &look, pane.remote.as_ref());
         let output = pane.output.clone();
         let pump = cx.spawn(async move |this, cx| {
             while let Ok(first) = output.recv().await {
@@ -173,12 +173,30 @@ impl TermPane {
         }
     }
 
-    fn colour(term: &mut Term, look: &Look) {
+    /// Wears the look's colours, and gives them to Rex too (`ui.json` `rex.pushTheme`).
+    fn colour(term: &mut Term, look: &Look, remote: Option<&Remote>) {
         let r = &look.roles;
         let ansi = look.ansi.map(to_vt);
         if let Err(e) = term.set_colors(to_vt(r.ink), to_vt(r.ground), to_vt(r.accent), ansi) {
             log::warn!("terminal colours: {e:?}");
         }
+        if let Some(remote) = remote.filter(|_| look.ui.rex.push_theme) {
+            remote.set_theme(&Colours {
+                foreground: r.ink.hex(),
+                background: r.ground.hex(),
+                cursor: r.accent.hex(),
+                palette: (0..)
+                    .zip(look.ansi)
+                    .map(|(i, c)| format!("{i}={}", c.hex()))
+                    .collect(),
+                scheme: if look.light { "light" } else { "dark" }.into(),
+            });
+        }
+    }
+
+    /// The Rex block behind this pane, for files, status and the rest; `None` for a local shell.
+    pub fn remote(&self) -> Option<&Remote> {
+        self.pane.remote.as_ref()
     }
 
     pub fn set_look(
@@ -187,7 +205,7 @@ impl TermPane {
         chords: Rc<Vec<(String, Chord)>>,
         cx: &mut Context<Self>,
     ) {
-        Self::colour(&mut self.term, &look);
+        Self::colour(&mut self.term, &look, self.pane.remote.as_ref());
         self.chords = chords;
         self.look = look;
         self.frame = None;

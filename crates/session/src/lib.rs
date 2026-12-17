@@ -167,3 +167,66 @@ pub fn open_best(
     }
     open(&Backend::Local { program: None }, cols, rows)
 }
+
+/// The local socket that reaches a Rex server at `endpoint`: `unix:///path` as it is, or `ssh://[user@]host` through
+/// the system ssh, which forwards a socket of ours (under `$XDG_RUNTIME_DIR/seesaw`) to the host's own server
+/// socket for as long as the app runs. Tailscale and TCP endpoints aren't reached yet.
+pub fn reach(endpoint: &str, wait_ms: u64) -> Result<PathBuf, Error> {
+    if let Some(path) = endpoint.strip_prefix("unix://") {
+        return Ok(PathBuf::from(path));
+    }
+    let Some(host) = endpoint.strip_prefix("ssh://") else {
+        return Err(Error::Protocol(format!("can't reach {endpoint} yet")));
+    };
+    let ssh = |args: &[&str]| {
+        let mut c = std::process::Command::new("ssh");
+        c.args(["-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes"])
+            .args(args)
+            .stdin(std::process::Stdio::null());
+        c
+    };
+    let remote = ssh(&[
+        host,
+        "printf %s \"${REX_SERVER:-$XDG_RUNTIME_DIR/rex/server.sock}\"",
+    ])
+    .output()?;
+    let remote = String::from_utf8_lossy(&remote.stdout)
+        .trim_start_matches("unix://")
+        .to_owned();
+    if remote.is_empty() || !remote.starts_with('/') {
+        return Err(Error::Protocol(format!("no Rex found on {host}")));
+    }
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("seesaw");
+    std::fs::create_dir_all(&dir)?;
+    let local = dir.join(format!(
+        "{}.sock",
+        host.replace(|c: char| !c.is_ascii_alphanumeric(), "-")
+    ));
+    if local.exists() && std::os::unix::net::UnixStream::connect(&local).is_ok() {
+        return Ok(local);
+    }
+    let _ = std::fs::remove_file(&local);
+    let forward = format!("{}:{remote}", local.display());
+    ssh(&[
+        "-N",
+        "-o",
+        "StreamLocalBindUnlink=yes",
+        "-L",
+        &forward,
+        host,
+    ])
+    .spawn()?;
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(wait_ms);
+    while std::time::Instant::now() < end {
+        if std::os::unix::net::UnixStream::connect(&local).is_ok() {
+            return Ok(local);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    Err(Error::Protocol(format!(
+        "ssh to {host} didn't forward Rex in time"
+    )))
+}

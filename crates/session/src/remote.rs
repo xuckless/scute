@@ -164,11 +164,21 @@ impl Remote {
         self.term("ports", json!({})).await
     }
 
-    /// The terminal's default colours, so programs that ask see ours.
-    pub async fn set_theme(&self, c: &Colours) -> Result<(), Error> {
+    /// Gives the terminal our default colours, so programs that ask see ours. Nothing waits for it; a failure is logged.
+    pub fn set_theme(&self, c: &Colours) {
         let args = json!({"foreground": c.foreground, "background": c.background, "cursor": c.cursor,
             "palette": c.palette, "scheme": c.scheme});
-        self.term("set_theme", args).await.map(drop)
+        let me = self.clone();
+        let sent = crate::rex::runtime().map(|rt| {
+            rt.spawn(async move {
+                if let Err(e) = me.term("set_theme", args).await {
+                    log::warn!("Rex theme: {e}");
+                }
+            })
+        });
+        if let Err(e) = sent {
+            log::warn!("Rex theme: {e}");
+        }
     }
 
     /// Text a program copied (OSC 52), whole: the newest copy, or the one with `id` from a `clipboard_written` event.
