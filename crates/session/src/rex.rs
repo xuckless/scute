@@ -39,6 +39,19 @@ struct Control {
 
 impl Control {
     async fn call(&self, method: &str, payload: Value) -> Result<Value, Error> {
+        let answer = self.ask(method, payload)?;
+        answer
+            .await
+            .map_err(|_| Error::Protocol(format!("no answer to {method}")))?
+    }
+
+    /// Sends a request now and hands back where its answer will come. Requests leave in the order they are asked,
+    /// on one socket, so a caller that doesn't wait still keeps them in order.
+    fn ask(
+        &self,
+        method: &str,
+        payload: Value,
+    ) -> Result<oneshot::Receiver<Result<Value, Error>>, Error> {
         let id = {
             let mut n = self
                 .next
@@ -56,8 +69,7 @@ impl Control {
         self.send
             .send(Message::text(req.to_string()))
             .map_err(|_| Error::Protocol("control connection closed".into()))?;
-        rx.await
-            .map_err(|_| Error::Protocol(format!("no answer to {method}")))?
+        Ok(rx)
     }
 
     /// A terminal block method, with its own arguments under `args`.
@@ -317,38 +329,73 @@ async fn run(
         .map_err(|_| Error::Protocol("app closed".into()))?;
     let _ = ready.send(Ok(()));
 
-    // Input: our encoded keys go in as writes, sizes as resizes.
+    // Input: our encoded keys go in as writes, sizes as resizes. Nothing waits for Rex's answer before the next key:
+    // a held key repeats faster than a round trip, and waiting made typing trail the keyboard and catch up in bursts.
+    // What has piled up meanwhile goes as one write. Answers are only read for errors.
     let writer = control.clone();
     let target = at.clone();
     tokio::spawn(async move {
-        while let Ok(i) = input.recv().await {
-            let sent = match i {
-                Input::Bytes(b) => {
-                    writer
-                        .block(
-                            &target,
-                            "write",
-                            json!({"data": String::from_utf8_lossy(&b)}),
-                        )
-                        .await
+        let block = |method: &str, args: Value| {
+            let payload =
+                json!({"session_id": target.session, "block_id": target.block, "args": args});
+            match writer.ask(&format!("com.superlogical.terminal.{method}"), payload) {
+                Ok(answer) => {
+                    tokio::spawn(async move {
+                        if let Ok(Err(e)) = answer.await {
+                            eprintln!("seesaw: Rex input failed: {e}");
+                        }
+                    });
                 }
-                Input::Resize {
-                    cols,
-                    rows,
-                    cell_w,
-                    cell_h,
-                } => {
-                    let cells = (cell_w > 0 && cell_h > 0).then_some((cell_w, cell_h));
-                    let mut args = json!({"columns": cols, "rows": rows});
-                    if let Some((w, h)) = cells {
-                        args["cell_width_px"] = w.into();
-                        args["cell_height_px"] = h.into();
+                Err(e) => eprintln!("seesaw: Rex input failed: {e}"),
+            }
+        };
+        // The size we last asked for, asked again whenever we claim the block back.
+        let mut last: Option<Value> = None;
+        while let Ok(first) = input.recv().await {
+            let mut keys: Vec<u8> = Vec::new();
+            let mut next = Some(first);
+            while let Some(i) = next {
+                match i {
+                    Input::Bytes(b) => keys.extend_from_slice(&b),
+                    Input::Resize {
+                        cols,
+                        rows,
+                        cell_w,
+                        cell_h,
+                    } => {
+                        if !keys.is_empty() {
+                            block("write", json!({"data": String::from_utf8_lossy(&keys)}));
+                            keys.clear();
+                        }
+                        let mut args = json!({"columns": cols, "rows": rows});
+                        if cell_w > 0 && cell_h > 0 {
+                            args["cell_width_px"] = cell_w.into();
+                            args["cell_height_px"] = cell_h.into();
+                        }
+                        block("resize", args.clone());
+                        last = Some(args);
                     }
-                    writer.block(&target, "resize", args).await
+                    Input::Claim => {
+                        if !keys.is_empty() {
+                            block("write", json!({"data": String::from_utf8_lossy(&keys)}));
+                            keys.clear();
+                        }
+                        // Another client of this session may have taken the block (and its size) meanwhile.
+                        if let Err(e) = writer.ask(
+                            "session.own_block",
+                            json!({"session_id": target.session, "block_ids": [target.block], "mode": "take"}),
+                        ) {
+                            eprintln!("seesaw: Rex input failed: {e}");
+                        }
+                        if let Some(args) = &last {
+                            block("resize", args.clone());
+                        }
+                    }
                 }
-            };
-            if let Err(e) = sent {
-                eprintln!("seesaw: Rex input failed: {e}");
+                next = input.try_recv().ok();
+            }
+            if !keys.is_empty() {
+                block("write", json!({"data": String::from_utf8_lossy(&keys)}));
             }
         }
     });

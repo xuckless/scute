@@ -24,7 +24,7 @@ const CELL = vec2<f32>(6.0, 8.0);
 const GLYPH_PIXEL = 2.0;
 // What floats, and how high (logical px): the sheet well up, the pill just off the frame. The pill is frosted glass:
 // it stops part of the light, not all.
-const SHEET_HEIGHT = 18.0;
+const SHEET_HEIGHT = 10.0;
 const PILL_HEIGHT = 4.0;
 const PILL_RADIUS = 12.0;
 const PILL_STOPS = 0.5;
@@ -144,16 +144,11 @@ fn material(i: MaterialInput) -> vec4<f32> {
     let centred = uv * 2.0 - 1.0;
     colour *= 1.0 - i.params[2].y * smoothstep(0.5, 1.6, dot(centred, centred));
 
-    // The field calms over the rail (left of the sheet, below its top) so the tab names stay quiet.
-    let rail = select(0.0, smoothstep(sheet.x, sheet.x - 24.0, at.x) * smoothstep(sheet.y - 8.0, sheet.y + 16.0, at.y),
-        frame);
-    let calm = 1.0 - 0.45 * rail;
-
     // ASCII where the field is dense, one glyph per cell, read at the cell's centre.
     let glyph_block = floor(block / GLYPH_PIXEL);
     let cell = floor(glyph_block / CELL);
     let in_cell = glyph_block - cell * CELL;
-    let cell_density = calm * cloud((cell + 0.5) * CELL * GLYPH_PIXEL * to_logical, zoom, t, drift);
+    let cell_density = cloud((cell + 0.5) * CELL * GLYPH_PIXEL * to_logical, zoom, t, drift);
     let dots_from = i.params[5].x;
     let ascii_from = i.params[5].y;
     let ascii = frame && cell_density > ascii_from;
@@ -168,7 +163,7 @@ fn material(i: MaterialInput) -> vec4<f32> {
         }
     } else {
         // An ordered dither where it is thin: a dot when the density beats the block's Bayer threshold.
-        let density = calm * cloud((block + 0.5) * to_logical, zoom, t, drift);
+        let density = cloud((block + 0.5) * to_logical, zoom, t, drift);
         let coverage = clamp((density - dots_from) / max(ascii_from - dots_from, 0.001), 0.0, 1.0) * 0.5;
         if (coverage > bayer(vec2<u32>(block) & vec2<u32>(7u))) {
             colour = mix(colour, i.params[3].rgb, i.params[3].a);
@@ -177,8 +172,13 @@ fn material(i: MaterialInput) -> vec4<f32> {
 
     if (frame) {
         let light = lit(i.local, sheet, i.params[5].z, i.params[7]);
-        let shade = 1.0 - i.params[5].w * (1.0 - (0.6 * light.x + 0.4 * light.y));
+        // Mostly the key light: the sky's occlusion alone darkens every narrow gap into a stripe.
+        let shade = 1.0 - i.params[5].w * (1.0 - (0.85 * light.x + 0.15 * light.y));
         colour *= shade;
     }
+    // The colour is worked out in float and shown in 8 bits a channel: a smooth ramp there steps into bands. An
+    // ordered dither of half a step per device pixel spreads each step over its neighbours, so no band shows.
+    let pixel = vec2<u32>(floor(i.local * i.scale)) & vec2<u32>(7u);
+    colour += (bayer(pixel) - 0.5) / 255.0;
     return vec4<f32>(colour, 1.0);
 }

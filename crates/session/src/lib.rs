@@ -25,6 +25,8 @@ pub enum Input {
         cell_w: u16,
         cell_h: u16,
     },
+    /// This window is in front: take the terminal back (its size follows the client that owns it). Rex only.
+    Claim,
 }
 
 #[derive(Clone, Debug, PartialEq)]

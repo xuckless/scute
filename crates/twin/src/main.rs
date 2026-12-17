@@ -9,6 +9,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn main() -> anyhow::Result<()> {
+    // The twin draws a local shell, never the owner's Rex sessions: attaching would take their terminal over at the
+    // twin's size. An empty socket path doesn't exist, so the session falls back to local.
+    // SAFETY: first thing in main, before any other thread exists.
+    unsafe { std::env::set_var("REX_SERVER", "") };
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |i: usize, d: f32| args.get(i).and_then(|a| a.parse().ok()).unwrap_or(d);

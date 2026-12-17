@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 libghostty-vt = { git = "https://github.com/uzaaft/libghostty-rs", rev = "675952476a348431c333f1c9013e18cfe5e0c640", features = ["vendored"] }
+serde_json = "1"
 
 [dev-dependencies]
 libghostty-vt = { git = "https://github.com/uzaaft/libghostty-rs", rev = "675952476a348431c333f1c9013e18cfe5e0c640", features = ["vendored"] }

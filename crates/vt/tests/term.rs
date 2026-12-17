@@ -370,3 +370,40 @@ fn theme_colors_apply() {
         "cube colour 196 is xterm's"
     );
 }
+
+/// Rex's resize message sizes the screen where it sits in the stream; one with another nonce is a program's print.
+#[test]
+fn rex_resize_applies_in_stream() {
+    let cases: &[(&str, u64, &[u8], (u16, u16))] = &[
+        (
+            "ours",
+            7,
+            b"\x1b_rex1;7;{\"type\":\"resize\",\"cols\":33,\"rows\":9}\x1b\\",
+            (33, 9),
+        ),
+        (
+            "wrong nonce",
+            7,
+            b"\x1b_rex1;8;{\"type\":\"resize\",\"cols\":33,\"rows\":9}\x1b\\",
+            (20, 5),
+        ),
+        (
+            "not a resize",
+            7,
+            b"\x1b_rex1;7;{\"type\":\"theme\"}\x1b\\",
+            (20, 5),
+        ),
+        (
+            "zero size",
+            7,
+            b"\x1b_rex1;7;{\"type\":\"resize\",\"cols\":0,\"rows\":9}\x1b\\",
+            (20, 5),
+        ),
+    ];
+    for (name, nonce, bytes, want) in cases {
+        let mut t = Term::new(20, 5, 100, Replies::Drop).unwrap();
+        t.set_nonce(*nonce);
+        t.feed(bytes);
+        assert_eq!(t.size(), *want, "{name}");
+    }
+}

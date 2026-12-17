@@ -6,8 +6,8 @@ use crate::pane::{PaneEvent, TermPane};
 use parallax::gpui::{
     App, AppContext, BackdropMaterial, Bounds, Context, CornerShape, CustomMaterial, Entity,
     FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role,
-    ShaderId, SharedString, StatefulInteractiveElement, Styled, Task, Window, WindowBounds,
-    WindowOptions, canvas, div, px, size,
+    ShaderId, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window,
+    WindowBounds, WindowOptions, canvas, div, px, size,
 };
 use parallax::icons::icon;
 use parallax::motion::chain::AnimateExt as _;
@@ -40,6 +40,8 @@ pub struct Seesaw {
     _tick: Option<Task<()>>,
     /// Where the body, the sheet and the pill landed last frame (`measure`).
     seen: Rc<Cell<[[f32; 4]; 3]>>,
+    /// Claims the shown pane's terminal back whenever this window comes to the front.
+    _activation: Option<Subscription>,
 }
 
 type Action = fn(&mut Seesaw, &mut Window, &mut Context<Seesaw>);
@@ -69,8 +71,8 @@ const ACTIONS: &[(&str, Action)] = &[
     }),
 ];
 
-/// The type Seesaw is drawn in, bundled so it looks the same everywhere: Geist Plus for the interface, GeistMono Nerd
-/// Font for the grid and the prompt's icons (SIL OFL 1.1 and MIT, assets/fonts).
+/// The type Seesaw is drawn in, bundled so it looks the same everywhere: Geist Plus for the interface, Geist Mono for
+/// the grid, Symbols Nerd Font for the prompt's icons (SIL OFL 1.1 and MIT, assets/fonts).
 const FONTS: &[&[u8]] = &[
     include_bytes!("../../../assets/fonts/GeistPlus-Regular.ttf"),
     include_bytes!("../../../assets/fonts/GeistPlus-Medium.ttf"),
@@ -79,11 +81,11 @@ const FONTS: &[&[u8]] = &[
     include_bytes!("../../../assets/fonts/GeistPlusRounded-Regular.ttf"),
     include_bytes!("../../../assets/fonts/GeistPlusRounded-Medium.ttf"),
     include_bytes!("../../../assets/fonts/GeistPlusRounded-SemiBold.ttf"),
-    include_bytes!("../../../assets/fonts/GeistMonoNerdFontMono-Regular.otf"),
-    include_bytes!("../../../assets/fonts/GeistMonoNerdFontMono-Medium.otf"),
-    include_bytes!("../../../assets/fonts/GeistMonoNerdFontMono-Bold.otf"),
-    include_bytes!("../../../assets/fonts/GeistMonoNerdFontMono-Italic.otf"),
-    include_bytes!("../../../assets/fonts/GeistMonoNerdFontMono-BoldItalic.otf"),
+    include_bytes!("../../../assets/fonts/GeistMono-Regular.ttf"),
+    include_bytes!("../../../assets/fonts/GeistMono-Medium.ttf"),
+    include_bytes!("../../../assets/fonts/GeistMono-Bold.ttf"),
+    include_bytes!("../../../assets/fonts/GeistMono-Italic.ttf"),
+    include_bytes!("../../../assets/fonts/GeistMono-BoldItalic.ttf"),
     include_bytes!("../../../assets/fonts/SymbolsNerdFontMono-Regular.ttf"),
 ];
 
@@ -150,7 +152,15 @@ impl Seesaw {
                 .ok(),
             _tick: None,
             seen: Rc::new(Cell::new([[0.; 4]; 3])),
+            _activation: None,
         };
+        // A Rex terminal takes its size from the client that owns it, and another window (or device) on the same
+        // session may have taken it: coming to the front takes it back.
+        this._activation = Some(cx.observe_window_activation(window, |s, window, cx| {
+            if window.is_window_active() {
+                s.with_pane(cx, |p, _| p.claim());
+            }
+        }));
         let fps = this.design.ui.backdrop.fps;
         let reduce = cx.theme().motion.reduce_motion.resolve(cx.reduce_motion());
         if fps > 0. && !reduce {
@@ -216,6 +226,7 @@ impl Seesaw {
             return;
         }
         self.active = i % self.tabs.len();
+        self.with_pane(cx, |p, _| p.claim());
         let focus = self.tabs[self.active].pane.read(cx).focus.clone();
         window.focus(&focus, cx);
         cx.notify();
@@ -373,8 +384,8 @@ impl Render for Seesaw {
             .shine(0.)
             .edge(0.)
             .shadow(0.)
-            .tint(hsla(r.raised_hover))
-            .milk(0.5)
+            .tint(hsla(mix(r.raised_hover, r.ink, 0.1)))
+            .milk(0.72)
             .fallback(hsla(r.raised));
 
         let tabs = self.tabs.iter().enumerate().map(|(i, t)| {
@@ -525,36 +536,6 @@ impl Render for Seesaw {
             .child(Text::body("New tab").text_color(hsla(r.ink3)))
             .transition(Props::COLORS, hover.clone());
 
-        let via = self
-            .tabs
-            .get(self.active)
-            .map(|t| t.pane.read(cx).via())
-            .unwrap_or("local");
-        let status = div()
-            .mt_auto()
-            .flex()
-            .items_center()
-            .gap(g(2.))
-            .h(g(9.))
-            .pl(g(3.))
-            .child(
-                div()
-                    .flex_none()
-                    .size(g(4.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(div().size(px(6.)).rounded_full().bg(hsla(if via == "rex" {
-                        r.green
-                    } else {
-                        r.ink3
-                    }))),
-            )
-            .child(
-                Text::caption(if via == "rex" { "Rex" } else { "Local shell" })
-                    .text_color(hsla(r.ink3)),
-            );
-
         // The tabs sit straight on the field (it calms under them); the rail slides, and what it holds keeps its
         // width, so nothing reflows while it moves.
         let rail_w = g(58.);
@@ -575,8 +556,7 @@ impl Render for Seesaw {
                     .flex_col()
                     .gap(g(1.))
                     .children(tabs)
-                    .child(new_tab)
-                    .child(status),
+                    .child(new_tab),
             )
             .transition(Props::OPACITY | Props::SIZE, spatial.clone());
 

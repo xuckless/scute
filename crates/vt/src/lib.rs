@@ -8,6 +8,10 @@ use libghostty_vt::color::{Palette, Rgb as GhosttyRgb};
 use libghostty_vt::effect::OnPtyWrite;
 use libghostty_vt::key::{Action, Encoder, Event, Mods as GhosttyMods};
 use libghostty_vt::mode::Mode;
+use libghostty_vt::mouse::{
+    Action as MouseAction, Button, Encoder as MouseEncoder, EncoderSize, Event as MouseEvent,
+    Position,
+};
 use libghostty_vt::point::{Coordinate, Point};
 use libghostty_vt::render::{CellIterator, Dirty, RowIterator};
 use libghostty_vt::screen::{CellWide, Screen};
@@ -127,6 +131,8 @@ pub struct Term {
     scrollback: usize,
     stage: Stage,
     keys: Encoder<'static>,
+    mouse: MouseEncoder<'static>,
+    wheel: MouseEvent<'static>,
     key: Event<'static>,
 }
 
@@ -142,6 +148,8 @@ impl Term {
             scrollback,
             stage: Stage::Opening(Vec::new()),
             keys: Encoder::new()?,
+            mouse: MouseEncoder::new()?,
+            wheel: MouseEvent::new()?,
             key: Event::new()?,
         })
     }
@@ -212,6 +220,28 @@ impl Term {
             match piece {
                 Piece::Bytes(b) => self.term.vt_write(&b),
                 Piece::Signal { kind, body } => {
+                    // Rex's resize sits in the stream exactly where the size changed: applied here, in order, our
+                    // screen stays in step with Rex's byte for byte. Sizing ahead of it (when we asked) reflowed
+                    // output that was still written for the old width, and left pieces of prompts behind.
+                    if kind == Kind::Rex
+                        && let Ok(m) = serde_json::from_slice::<serde_json::Value>(&body)
+                        && m["type"] == "resize"
+                    {
+                        let n = |k: &str| m[k].as_u64().unwrap_or(0);
+                        let (cols, rows) = (
+                            u16::try_from(n("cols")).unwrap_or(0),
+                            u16::try_from(n("rows")).unwrap_or(0),
+                        );
+                        if cols > 0 && rows > 0 {
+                            let cell = |k: &str| u32::try_from(n(k)).unwrap_or(0);
+                            let _ = self.term.resize(
+                                cols,
+                                rows,
+                                cell("cell_width_px"),
+                                cell("cell_height_px"),
+                            );
+                        }
+                    }
                     let (col, row) = self.cursor_on_screen();
                     signals.push(Signal {
                         kind,
@@ -285,6 +315,43 @@ impl Term {
     /// True while a full-screen program (vim, htop) has the alternate screen.
     pub fn alternate_screen(&self) -> bool {
         matches!(self.term.active_screen(), Ok(Screen::Alternate))
+    }
+    /// What one wheel step at cell (`col`, `row`) of a `cols` x `rows` grid sends the program, if it wants it: a
+    /// wheel event when it reports the mouse, an arrow key when it asked for alternate scroll (mode 1007) on the
+    /// alternate screen. `None`: the program doesn't want it, so the wheel scrolls our own history.
+    pub fn encode_wheel(
+        &mut self,
+        up: bool,
+        (col, row): (u16, u16),
+        (cols, rows): (u16, u16),
+    ) -> Result<Option<Vec<u8>>> {
+        if self.mouse_tracking() {
+            // One pixel per cell: the encoder only needs to know which cell the pointer is on.
+            self.mouse
+                .set_options_from_terminal(&self.term)
+                .set_size(EncoderSize {
+                    screen_width: u32::from(cols.max(1)),
+                    screen_height: u32::from(rows.max(1)),
+                    cell_width: 1,
+                    cell_height: 1,
+                    ..EncoderSize::default()
+                })?;
+            self.wheel
+                .set_action(MouseAction::Press)
+                .set_button(Some(if up { Button::Four } else { Button::Five }))
+                .set_position(Position {
+                    x: f32::from(col) + 0.5,
+                    y: f32::from(row) + 0.5,
+                });
+            let mut out = Vec::new();
+            self.mouse.encode_to_vec(&self.wheel, &mut out)?;
+            return Ok(Some(out));
+        }
+        if self.alternate_screen() && self.term.mode(Mode::ALT_SCROLL)? {
+            let key = if up { "up" } else { "down" };
+            return self.encode_key(key, keys::Mods::default(), None).map(Some);
+        }
+        Ok(None)
     }
     pub fn mouse_tracking(&self) -> bool {
         self.term.is_mouse_tracking().unwrap_or(false)

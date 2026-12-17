@@ -13,11 +13,7 @@ use seesaw_config::{Chord, Design, Icons, Rgb, Roles, Ui};
 use std::time::Duration;
 
 /// The bundled mono face first, then the usual fallbacks (Parallax's `mono_families` is a static list).
-const MONO: &[&str] = &[
-    "GeistMono Nerd Font Mono",
-    "Symbols Nerd Font Mono",
-    "DejaVu Sans Mono",
-];
+const MONO: &[&str] = &["Geist Mono", "Symbols Nerd Font Mono", "DejaVu Sans Mono"];
 const BAR_HEIGHT: f32 = 40.;
 const BAR_INSET: f32 = 12.;
 

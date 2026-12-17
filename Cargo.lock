@@ -5595,6 +5595,7 @@ name = "seesaw-vt"
 version = "0.1.0"
 dependencies = [
  "libghostty-vt",
+ "serde_json",
 ]
 
 [[package]]

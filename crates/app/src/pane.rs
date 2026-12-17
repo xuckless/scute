@@ -5,9 +5,9 @@ use crate::look::{Look, caps, hsla, to_vt, vt};
 use base64::Engine as _;
 use parallax::gpui::{
     App, Bounds, Context, EventEmitter, FocusHandle, FontStyle, FontWeight, Hsla, IntoElement,
-    KeyDownEvent, MouseButton, ObjectFit, ParentElement, Pixels, Render, ScrollEvent, SharedString,
-    Size, StrikethroughStyle, Styled, StyledImage, Task, TextAlign, TextRun, UnderlineStyle,
-    Window, canvas, div, fill, img, point, px, size,
+    KeyDownEvent, MouseButton, ObjectFit, ParentElement, Pixels, Point, Render, ScrollEvent,
+    SharedString, Size, StrikethroughStyle, Styled, StyledImage, Task, TextAlign, TextRun,
+    UnderlineStyle, Window, canvas, div, fill, img, point, px, size,
 };
 use parallax::icons::icon;
 use parallax::motion::{Curves, Timing};
@@ -62,6 +62,9 @@ pub struct TermPane {
     pub grid: (u16, u16),
     /// The grid's area as last laid out.
     area: Size<Pixels>,
+    /// Where the grid starts in the window, and a cell's size, as last laid out (the wheel finds its cell by them).
+    origin: Point<Pixels>,
+    cell_size: (Pixels, Pixels),
     scroll_rows: f32,
     pub status: Status,
     pub life: Life,
@@ -161,6 +164,8 @@ impl TermPane {
             zoom: 1.0,
             grid: (0, 0),
             area: Size::default(),
+            origin: Point::default(),
+            cell_size: (px(1.), px(1.)),
             scroll_rows: 0.0,
             status: Status::default(),
             life: Life::Running,
@@ -296,6 +301,11 @@ impl TermPane {
         }
     }
 
+    /// Takes the terminal back from any other client of its session, at this pane's size.
+    pub fn claim(&self) {
+        self.send(Input::Claim);
+    }
+
     fn send(&self, input: Input) {
         if self.pane.input.try_send(input).is_err() {
             log::warn!("the session is gone; input dropped");
@@ -349,16 +359,25 @@ impl TermPane {
             return;
         }
         self.scroll_rows -= rows;
-        if self.term.alternate_screen() {
-            // A full-screen program scrolls itself: give it arrow keys (mouse reporting comes with the mouse encoder).
-            let key = if rows > 0.0 { "up" } else { "down" };
-            for _ in 0..rows.abs() as usize {
-                if let Ok(b) = self.term.encode_key(key, Default::default(), None) {
-                    self.send(Input::Bytes(b));
+        // The cell under the pointer, for a program that reports the mouse.
+        let at = ev.position - self.origin;
+        let (cell_w, line) = self.cell_size;
+        let cell = (
+            (f32::from(at.x) / f32::from(cell_w).max(1.))
+                .clamp(0., f32::from(self.grid.0.max(1) - 1)) as u16,
+            (f32::from(at.y) / f32::from(line).max(1.)).clamp(0., f32::from(self.grid.1.max(1) - 1))
+                as u16,
+        );
+        for _ in 0..rows.abs() as usize {
+            match self.term.encode_wheel(rows > 0.0, cell, self.grid) {
+                Ok(Some(b)) => self.send(Input::Bytes(b)),
+                Ok(None) => {
+                    if let Err(e) = self.term.scroll(-(rows.signum() as isize)) {
+                        log::warn!("scroll: {e:?}");
+                    }
                 }
+                Err(e) => log::warn!("wheel: {e:?}"),
             }
-        } else if let Err(e) = self.term.scroll(-(rows as isize)) {
-            log::warn!("scroll: {e:?}");
         }
         cx.notify();
     }
@@ -386,6 +405,8 @@ impl TermPane {
     /// The pane was laid out at `bounds`: fit the grid to it and tell the session.
     fn fit(&mut self, bounds: Bounds<Pixels>, cell_w: Pixels, line: Pixels) {
         self.area = bounds.size;
+        self.origin = bounds.origin;
+        self.cell_size = (cell_w, line);
         let cols = (f32::from(bounds.size.width) / f32::from(cell_w))
             .floor()
             .max(2.0) as u16;
@@ -400,7 +421,10 @@ impl TermPane {
             f32::from(cell_w).round() as u16,
             f32::from(line).round() as u16,
         );
-        if let Err(e) = self.term.resize(cols, rows, u32::from(w), u32::from(h)) {
+        // A Rex screen resizes when Rex says it did, in its stream (seesaw-vt); a local one at once.
+        if self.pane.answers != Answers::Server
+            && let Err(e) = self.term.resize(cols, rows, u32::from(w), u32::from(h))
+        {
             log::warn!("resize: {e:?}");
         }
         self.send(Input::Resize {

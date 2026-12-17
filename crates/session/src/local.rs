@@ -79,6 +79,8 @@ pub fn open(program: Option<&str>, cols: u16, rows: u16) -> Result<Pane, Error> 
                             pixel_height: rows * cell_h,
                         })
                         .is_ok(),
+                    // A local shell has no other client to take it back from.
+                    Input::Claim => true,
                 };
                 if !ok {
                     break;
