@@ -1118,6 +1118,8 @@ impl Render for TermPane {
                 None => true,
             });
         let mut pictures = Vec::new();
+        let remote = self.pane.remote.clone();
+        let remote = remote.as_ref();
         let ground = frame.as_ref().map(|f| vt(f.bg));
         for (i, s) in self.shown.iter_mut().enumerate() {
             let runs = s
@@ -1144,6 +1146,7 @@ impl Render for TermPane {
                     corner,
                     &look,
                     &me,
+                    remote,
                     window,
                     cx,
                 )),
