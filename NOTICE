@@ -9,4 +9,4 @@ Bundled third-party work:
 | Geist Mono (Vercel) | assets/fonts/GeistMono-*.ttf | SIL OFL 1.1, assets/fonts/GeistMono-OFL.txt |
 | Geist Plus Rounded (cut from the owner's Geist Plus) | assets/fonts/GeistPlusRounded-*.ttf | SIL OFL 1.1, assets/fonts/GeistPlus-OFL.txt |
 | Symbols Nerd Font Mono | assets/fonts/SymbolsNerdFontMono-Regular.ttf | MIT, assets/fonts/NerdFonts-Symbols-LICENSE.txt |
-| Powerline glyph shapes, ported from Ghostty `src/font/sprite/draw/powerline.zig` | crates/app/src/pane.rs (`SPRITES`, `sprite`) | MIT, licenses/Ghostty-LICENSE.txt |
+| Sprite glyphs (box drawing, blocks, sextants, braille, Powerline, corner triangles) and cell metrics rules, ported from Ghostty `src/font/sprite/draw/*.zig` and `src/font/Metrics.zig` | crates/app/src/sprites.rs, crates/app/src/metrics.rs | MIT, licenses/Ghostty-LICENSE.txt |
