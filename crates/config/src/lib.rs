@@ -2,6 +2,8 @@
 //! `Theme::roles` turns nine colours into every colour the interface uses; it is a port of seesaw's
 //! `derive.ts` (the-wallpaper-project, src/seesaw) and must give the same answers (tests/roles.golden.json).
 
+pub mod see;
+
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -48,10 +50,18 @@ impl<'de> Deserialize<'de> for Rgb {
 
 type V3 = [f64; 3];
 fn to_lin(c: f64) -> f64 {
-    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
 }
 fn to_s(c: f64) -> f64 {
-    if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+    if c <= 0.0031308 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    }
 }
 fn lin(c: Rgb) -> V3 {
     c.0.map(|v| to_lin(f64::from(v) / 255.0))
@@ -166,7 +176,11 @@ impl Theme {
         let base = legible(self.ink, self.ground, strong, 9.0); // the surfaces step toward an ink that can be read
         let step = |n: f64| mix(self.ground, base, n);
         let frame = step(pick(0.1, 0.125));
-        let raised = if light { mix(self.ground, WHITE, 0.7) } else { step(0.2) };
+        let raised = if light {
+            mix(self.ground, WHITE, 0.7)
+        } else {
+            step(0.2)
+        };
         let worst = if light { step(0.16) } else { raised }; // the surface quiet text has the hardest time on
         let ink = legible(base, worst, strong, 7.0);
         let accent = legible(self.accent, self.ground, ink, 4.5);
@@ -184,7 +198,11 @@ impl Theme {
             ink2: legible(mix(ink, self.ground, 0.32), worst, ink, 4.6),
             ink3: legible(mix(ink, self.ground, 0.5), step(0.09), ink, 4.5),
             line: step(pick(0.16, 0.2)),
-            on_accent: if contrast(self.ground, accent) > contrast(ink, accent) { self.ground } else { ink },
+            on_accent: if contrast(self.ground, accent) > contrast(ink, accent) {
+                self.ground
+            } else {
+                ink
+            },
             select: mix(self.ground, accent, 0.26),
             red: program(self.red),
             green: program(self.green),
@@ -199,7 +217,9 @@ impl Theme {
     /// of the way toward the ink, so they stay in the theme's family. Black and white are the frame and the ink.
     pub fn ansi(&self) -> [Rgb; 16] {
         let r = self.roles();
-        let normal = [r.frame, r.red, r.green, r.yellow, r.blue, r.magenta, r.cyan, r.ink2];
+        let normal = [
+            r.frame, r.red, r.green, r.yellow, r.blue, r.magenta, r.cyan, r.ink2,
+        ];
         let bright = normal.map(|c| mix(c, r.ink, 0.2));
         let mut out = [BLACK; 16];
         out[..8].copy_from_slice(&normal);
@@ -213,6 +233,8 @@ impl Theme {
 /// `ui.json`: type, layout, motion and keys.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ui {
+    /// The Parallax look the chrome wears (`laptop-liquid27`, `doors11`, `donux`, ...); our colours go over it.
+    pub look: String,
     #[serde(rename = "type")]
     pub kind: Type,
     pub tabs: Tabs,
@@ -224,8 +246,12 @@ pub struct Ui {
     pub keys: BTreeMap<String, String>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Type {
     pub mono: String,
+    /// Fonts tried, in order, for what `mono` lacks (prompt icons, emoji).
+    #[serde(default)]
+    pub mono_fallbacks: Vec<String>,
     pub text: String,
     pub size: f32,
     pub row: f32,
@@ -357,7 +383,12 @@ impl Design {
     pub fn defaults() -> Result<Self, serde_json::Error> {
         Self::parse(DEFAULT_THEMES, DEFAULT_UI, DEFAULT_COMMANDS, DEFAULT_TRUST)
     }
-    pub fn parse(themes: &str, ui: &str, commands: &str, trust: &str) -> Result<Self, serde_json::Error> {
+    pub fn parse(
+        themes: &str,
+        ui: &str,
+        commands: &str,
+        trust: &str,
+    ) -> Result<Self, serde_json::Error> {
         Ok(Self {
             themes: serde_json::from_str(themes)?,
             ui: serde_json::from_str(ui)?,
@@ -374,7 +405,9 @@ impl Trust {
     /// The rules for `host`: its overrides on top of the defaults.
     pub fn rules_for(&self, host: &str) -> TrustRules {
         let d = &self.rules;
-        let Some(o) = self.hosts.get(host) else { return d.clone() };
+        let Some(o) = self.hosts.get(host) else {
+            return d.clone();
+        };
         TrustRules {
             local_files: o.local_files.unwrap_or(d.local_files),
             remote_images: o.remote_images.unwrap_or(d.remote_images),
@@ -383,5 +416,87 @@ impl Trust {
             controls: o.controls.unwrap_or(d.controls),
             follow_links: o.follow_links.unwrap_or(d.follow_links),
         }
+    }
+}
+
+/// Where the app runs, for what `mod` means in a key binding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Platform {
+    Mac,
+    /// Linux and Windows: plain Ctrl belongs to the program, so `mod` is Ctrl+Shift.
+    Other,
+}
+
+impl Platform {
+    pub fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Platform::Mac
+        } else {
+            Platform::Other
+        }
+    }
+}
+
+/// A key with the modifiers that must be held, nothing more and nothing less. `key` is GPUI's name for it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Chord {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub super_: bool,
+    pub key: String,
+}
+
+impl Chord {
+    /// `"mod+shift+b"` → the chord. `mod` is Cmd on a Mac and Ctrl+Shift elsewhere; there, `shift` beside `mod`
+    /// becomes Alt, because Shift is already taken. `None` for an empty or unknown part.
+    pub fn parse(spec: &str, platform: Platform) -> Option<Chord> {
+        let mut parts: Vec<&str> = spec.split('+').collect();
+        // A binding on the plus key itself ends in an empty part ("mod++").
+        if spec.ends_with("++") {
+            parts.truncate(parts.len() - 2);
+            parts.push("+");
+        }
+        let (key, mods) = parts.split_last()?;
+        if key.is_empty() {
+            return None;
+        }
+        let has_mod = mods.contains(&"mod");
+        let mut c = Chord {
+            key: (*key).to_owned(),
+            ..Chord::default()
+        };
+        for m in mods {
+            match (*m, platform, has_mod) {
+                ("mod", Platform::Mac, _) => c.super_ = true,
+                ("mod", Platform::Other, _) => (c.ctrl, c.shift) = (true, true),
+                ("shift", Platform::Other, true) => c.alt = true,
+                ("shift", _, _) => c.shift = true,
+                ("ctrl", _, _) => c.ctrl = true,
+                ("alt", _, _) => c.alt = true,
+                ("super" | "cmd", _, _) => c.super_ = true,
+                _ => return None,
+            }
+        }
+        Some(c)
+    }
+}
+
+impl Ui {
+    /// Every key binding as (action, chord). Bindings that don't parse are left out and named in the error list.
+    pub fn chords(&self, platform: Platform) -> (Vec<(String, Chord)>, Vec<String>) {
+        let mut bad = Vec::new();
+        let ok = self
+            .keys
+            .iter()
+            .filter_map(|(action, spec)| {
+                let chord = Chord::parse(spec, platform);
+                if chord.is_none() {
+                    bad.push(format!("{action}: {spec}"));
+                }
+                chord.map(|c| (action.clone(), c))
+            })
+            .collect();
+        (ok, bad)
     }
 }

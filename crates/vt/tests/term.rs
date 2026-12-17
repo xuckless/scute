@@ -18,51 +18,137 @@ fn scan_all(nonce: Option<u64>, chunks: &[&[u8]]) -> (Vec<u8>, Vec<(Kind, Vec<u8
 
 #[test]
 fn scanner_splits_streams() {
-    type Row = (&'static str, &'static [u8], &'static [u8], &'static [(Kind, &'static [u8])]);
+    type Row = (
+        &'static str,
+        &'static [u8],
+        &'static [u8],
+        &'static [(Kind, &'static [u8])],
+    );
     let rows: &[Row] = &[
         ("plain text", b"hello\r\n", b"hello\r\n", &[]),
-        ("csi passes", b"\x1b[1;32mhi\x1b[0m", b"\x1b[1;32mhi\x1b[0m", &[]),
-        ("our osc, ST", b"a\x1b]7337;kind=image:cols=40\x1b\\b", b"ab", &[(Kind::See, b"kind=image:cols=40")]),
-        ("our osc, BEL", b"\x1b]7337;kind=web\x07", b"", &[(Kind::See, b"kind=web")]),
-        ("133 is teed", b"\x1b]133;A\x07$ ", b"\x1b]133;A\x07$ ", &[(Kind::Prompt, b"A")]),
-        ("7501 is teed", b"\x1b]7501;state=working\x1b\\", b"\x1b]7501;state=working\x1b\\", &[(Kind::Status, b"state=working")]),
-        ("iterm 1337 passes", b"\x1b]1337;File=x\x07", b"\x1b]1337;File=x\x07", &[]),
-        ("title osc passes", b"\x1b]0;title\x07", b"\x1b]0;title\x07", &[]),
-        ("kitty apc passes", b"\x1b_Ga=T;AAAA\x1b\\", b"\x1b_Ga=T;AAAA\x1b\\", &[]),
-        ("rex with nonce", b"\x1b_rex1;42;{\"type\":\"resize\"}\x1b\\x", b"x", &[(Kind::Rex, b"{\"type\":\"resize\"}")]),
-        ("rex wrong nonce dropped", b"\x1b_rex1;7;{}\x1b\\x", b"x", &[]),
+        (
+            "csi passes",
+            b"\x1b[1;32mhi\x1b[0m",
+            b"\x1b[1;32mhi\x1b[0m",
+            &[],
+        ),
+        (
+            "our osc, ST",
+            b"a\x1b]7337;kind=image:cols=40\x1b\\b",
+            b"ab",
+            &[(Kind::See, b"kind=image:cols=40")],
+        ),
+        (
+            "our osc, BEL",
+            b"\x1b]7337;kind=web\x07",
+            b"",
+            &[(Kind::See, b"kind=web")],
+        ),
+        (
+            "133 is teed",
+            b"\x1b]133;A\x07$ ",
+            b"\x1b]133;A\x07$ ",
+            &[(Kind::Prompt, b"A")],
+        ),
+        (
+            "7501 is teed",
+            b"\x1b]7501;state=working\x1b\\",
+            b"\x1b]7501;state=working\x1b\\",
+            &[(Kind::Status, b"state=working")],
+        ),
+        (
+            "iterm 1337 passes",
+            b"\x1b]1337;File=x\x07",
+            b"\x1b]1337;File=x\x07",
+            &[],
+        ),
+        (
+            "title osc passes",
+            b"\x1b]0;title\x07",
+            b"\x1b]0;title\x07",
+            &[],
+        ),
+        (
+            "kitty apc passes",
+            b"\x1b_Ga=T;AAAA\x1b\\",
+            b"\x1b_Ga=T;AAAA\x1b\\",
+            &[],
+        ),
+        (
+            "rex with nonce",
+            b"\x1b_rex1;42;{\"type\":\"resize\"}\x1b\\x",
+            b"x",
+            &[(Kind::Rex, b"{\"type\":\"resize\"}")],
+        ),
+        (
+            "rex wrong nonce dropped",
+            b"\x1b_rex1;7;{}\x1b\\x",
+            b"x",
+            &[],
+        ),
         ("rex bad nonce dropped", b"\x1b_rex1;abc;{}\x1b\\", b"", &[]),
         ("double esc", b"\x1b\x1b[A", b"\x1b\x1b[A", &[]),
-        ("esc inside body kept", b"\x1b]7337;a=\x1bb\x07", b"", &[(Kind::See, b"a=\x1bb")]),
+        (
+            "esc inside body kept",
+            b"\x1b]7337;a=\x1bb\x07",
+            b"",
+            &[(Kind::See, b"a=\x1bb")],
+        ),
         ("lone esc at end held", b"ab\x1b", b"ab", &[]),
     ];
     for (name, input, want_bytes, want_sigs) in rows {
         let want: Vec<(Kind, Vec<u8>)> = want_sigs.iter().map(|(k, b)| (*k, b.to_vec())).collect();
-        assert_eq!(scan_all(Some(42), &[input]), (want_bytes.to_vec(), want.clone()), "{name}: one chunk");
+        assert_eq!(
+            scan_all(Some(42), &[input]),
+            (want_bytes.to_vec(), want.clone()),
+            "{name}: one chunk"
+        );
         // Every split point, and byte by byte, must give the same answer.
         for at in 0..input.len() {
-            assert_eq!(scan_all(Some(42), &[&input[..at], &input[at..]]), (want_bytes.to_vec(), want.clone()), "{name}: split at {at}");
+            assert_eq!(
+                scan_all(Some(42), &[&input[..at], &input[at..]]),
+                (want_bytes.to_vec(), want.clone()),
+                "{name}: split at {at}"
+            );
         }
         let singles: Vec<&[u8]> = input.chunks(1).collect();
-        assert_eq!(scan_all(Some(42), &singles), (want_bytes.to_vec(), want), "{name}: byte by byte");
+        assert_eq!(
+            scan_all(Some(42), &singles),
+            (want_bytes.to_vec(), want),
+            "{name}: byte by byte"
+        );
     }
 }
 
 #[test]
 fn rex_without_nonce_is_dropped() {
-    assert_eq!(scan_all(None, &[b"\x1b_rex1;0;{}\x1b\\ok"]), (b"ok".to_vec(), vec![]));
+    assert_eq!(
+        scan_all(None, &[b"\x1b_rex1;0;{}\x1b\\ok"]),
+        (b"ok".to_vec(), vec![])
+    );
 }
 
 #[test]
 fn field_lists() {
     let rows: &[(&str, &[u8], &[(&str, &str)])] = &[
-        ("two", b"state=blocked:kind=permission", &[("state", "blocked"), ("kind", "permission")]),
+        (
+            "two",
+            b"state=blocked:kind=permission",
+            &[("state", "blocked"), ("kind", "permission")],
+        ),
         ("empty", b"", &[]),
-        ("no value skipped", b"a=1:junk:b=2", &[("a", "1"), ("b", "2")]),
+        (
+            "no value skipped",
+            b"a=1:junk:b=2",
+            &[("a", "1"), ("b", "2")],
+        ),
         ("base64 padding kept", b"msg=aGk=", &[("msg", "aGk=")]),
     ];
     for (name, body, want) in rows {
-        let want: Vec<(String, String)> = want.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let want: Vec<(String, String)> = want
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         assert_eq!(fields(body), want, "{name}");
     }
 }
@@ -74,7 +160,11 @@ fn term_prints_and_places_signals() {
     assert_eq!(t.row_text(0), "one");
     assert_eq!(t.row_text(1), "two");
     assert_eq!(sig.len(), 1);
-    assert_eq!((sig[0].kind, sig[0].row, sig[0].col), (Kind::See, 2, 0), "signal sits where the cursor was");
+    assert_eq!(
+        (sig[0].kind, sig[0].row, sig[0].col),
+        (Kind::See, 2, 0),
+        "signal sits where the cursor was"
+    );
     // Rows counted from the top of the scrollback, so they stay put as the screen scrolls.
     let sig = t.feed(b"a\r\nb\r\nc\r\nd\r\ne\r\n\x1b]7337;x=1\x07");
     assert_eq!(sig[0].row, 7);
@@ -82,7 +172,10 @@ fn term_prints_and_places_signals() {
 
 #[test]
 fn term_answers_only_when_asked() {
-    let rows = [("send", Replies::Send, true), ("drop", Replies::Drop, false)];
+    let rows = [
+        ("send", Replies::Send, true),
+        ("drop", Replies::Drop, false),
+    ];
     for (name, replies, want) in rows {
         let mut t = Term::new(20, 5, 100, replies).unwrap();
         t.feed(b"\x1b[6n"); // cursor position report
@@ -96,8 +189,19 @@ fn frame_runs() {
     let mut t = Term::new(10, 2, 0, Replies::Drop).unwrap();
     t.feed("ab\x1b[1mcd\x1b[0m界x".as_bytes());
     let f = t.frame().unwrap().expect("first frame is dirty");
-    let runs: Vec<(u16, u16, &str, bool)> = f.rows[0].iter().map(|r| (r.col, r.cols, r.text.as_str(), r.look.bold)).collect();
-    assert_eq!(&runs[..4], &[(0, 2, "ab", false), (2, 2, "cd", true), (4, 2, "界", false), (6, 4, "x   ", false)]);
+    let runs: Vec<(u16, u16, &str, bool)> = f.rows[0]
+        .iter()
+        .map(|r| (r.col, r.cols, r.text.as_str(), r.look.bold))
+        .collect();
+    assert_eq!(
+        &runs[..4],
+        &[
+            (0, 2, "ab", false),
+            (2, 2, "cd", true),
+            (4, 2, "界", false),
+            (6, 4, "x   ", false)
+        ]
+    );
     assert!(t.frame().unwrap().is_none(), "clean after drawing");
     t.feed(b"!");
     assert!(t.frame().unwrap().is_some(), "dirty after output");
@@ -112,7 +216,17 @@ fn snapshot_restores_in_any_chunks() {
     source.encode_snapshot(&mut stream).unwrap();
     let snapshot_len = stream.len();
     stream.extend_from_slice(b"after\r\n\x1b]7337;kind=x\x07");
-    for cut in [1, 5, 8, 9, snapshot_len / 2, snapshot_len - 1, snapshot_len, snapshot_len + 3, stream.len()] {
+    for cut in [
+        1,
+        5,
+        8,
+        9,
+        snapshot_len / 2,
+        snapshot_len - 1,
+        snapshot_len,
+        snapshot_len + 3,
+        stream.len(),
+    ] {
         let mut t = Term::new(30, 6, 100, Replies::Drop).unwrap();
         let mut sigs = t.feed(&stream[..cut]);
         sigs.extend(t.feed(&stream[cut..]));
@@ -134,4 +248,125 @@ fn plain_stream_is_not_held() {
         t.feed(input);
         assert_eq!(t.row_text(0), *want, "{name}");
     }
+}
+
+#[test]
+fn keys_encode() {
+    use seesaw_vt::keys::Mods;
+    let none = Mods::default();
+    let ctrl = Mods { ctrl: true, ..none };
+    let alt = Mods { alt: true, ..none };
+    let shift = Mods {
+        shift: true,
+        ..none
+    };
+    type Row = (
+        &'static str,
+        &'static [u8],
+        &'static str,
+        Mods,
+        Option<&'static str>,
+        &'static [u8],
+    );
+    let rows: &[Row] = &[
+        ("letter", b"", "a", none, Some("a"), b"a"),
+        ("shifted letter", b"", "a", shift, Some("A"), b"A"),
+        ("ctrl c", b"", "c", ctrl, None, b"\x03"),
+        ("alt b", b"", "b", alt, Some("b"), b"\x1bb"),
+        ("enter", b"", "enter", none, None, b"\r"),
+        ("backspace", b"", "backspace", none, None, b"\x7f"),
+        ("tab", b"", "tab", none, None, b"\t"),
+        ("escape", b"", "escape", none, None, b"\x1b"),
+        ("arrow up", b"", "up", none, None, b"\x1b[A"),
+        (
+            "arrow up, app cursor",
+            b"\x1b[?1h",
+            "up",
+            none,
+            None,
+            b"\x1bOA",
+        ),
+        ("ctrl left", b"", "left", ctrl, None, b"\x1b[1;5D"),
+        ("page down", b"", "pagedown", none, None, b"\x1b[6~"),
+        ("f5", b"", "f5", none, None, b"\x1b[15~"),
+        ("unicode text", b"", "e", none, Some("é"), "é".as_bytes()),
+        (
+            "kitty protocol ctrl c",
+            b"\x1b[>1u",
+            "c",
+            ctrl,
+            None,
+            b"\x1b[99;5u",
+        ),
+    ];
+    for (name, setup, key, mods, text, want) in rows {
+        let mut t = Term::new(20, 3, 10, Replies::Drop).unwrap();
+        t.feed(setup);
+        let got = t.encode_key(key, *mods, *text).unwrap();
+        assert_eq!(
+            got,
+            want.to_vec(),
+            "{name}: {:?}",
+            String::from_utf8_lossy(&got)
+        );
+    }
+}
+
+#[test]
+fn paste_follows_mode() {
+    let rows: &[(&str, &[u8], &str, &[u8])] = &[
+        ("plain", b"", "ls\nx", b"ls\rx"),
+        (
+            "bracketed",
+            b"\x1b[?2004h",
+            "ls\nx",
+            b"\x1b[200~ls\nx\x1b[201~",
+        ),
+        (
+            "bracket end cannot escape: ESC becomes a space",
+            b"\x1b[?2004h",
+            "a\x1b[201~b",
+            b"\x1b[200~a [201~b\x1b[201~",
+        ),
+    ];
+    for (name, setup, text, want) in rows {
+        let mut t = Term::new(20, 3, 10, Replies::Drop).unwrap();
+        t.feed(setup);
+        let got = t.paste(text).unwrap();
+        assert_eq!(
+            got,
+            want.to_vec(),
+            "{name}: {:?}",
+            String::from_utf8_lossy(&got)
+        );
+    }
+}
+
+#[test]
+fn theme_colors_apply() {
+    let mut t = Term::new(10, 2, 0, Replies::Drop).unwrap();
+    let ansi = std::array::from_fn(|i| seesaw_vt::Rgb(i as u8, 0, 0));
+    t.set_colors(
+        seesaw_vt::Rgb(1, 2, 3),
+        seesaw_vt::Rgb(4, 5, 6),
+        seesaw_vt::Rgb(7, 8, 9),
+        ansi,
+    )
+    .unwrap();
+    t.feed(b"\x1b[31mr\x1b[38;5;196mx");
+    let f = t.frame().unwrap().unwrap();
+    assert_eq!(
+        (f.fg, f.bg),
+        (seesaw_vt::Rgb(1, 2, 3), seesaw_vt::Rgb(4, 5, 6))
+    );
+    assert_eq!(
+        f.rows[0][0].look.fg,
+        Some(seesaw_vt::Rgb(1, 0, 0)),
+        "ANSI red is the theme's"
+    );
+    assert_eq!(
+        f.rows[0][1].look.fg,
+        Some(seesaw_vt::Rgb(255, 0, 0)),
+        "cube colour 196 is xterm's"
+    );
 }

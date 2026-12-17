@@ -1,0 +1,97 @@
+//! Key names as GPUI reports them (`"a"`, `"enter"`, `"pageup"`) to libghostty's keys, so its encoder (legacy,
+//! xterm modifyOtherKeys and the Kitty keyboard protocol) writes the bytes. One table, no branches.
+
+use libghostty_vt::key::Key;
+
+/// Every key we name. A key not here still types its text through the encoder as `Unidentified`.
+pub const KEYS: &[(&str, Key)] = &[
+    ("a", Key::A),
+    ("b", Key::B),
+    ("c", Key::C),
+    ("d", Key::D),
+    ("e", Key::E),
+    ("f", Key::F),
+    ("g", Key::G),
+    ("h", Key::H),
+    ("i", Key::I),
+    ("j", Key::J),
+    ("k", Key::K),
+    ("l", Key::L),
+    ("m", Key::M),
+    ("n", Key::N),
+    ("o", Key::O),
+    ("p", Key::P),
+    ("q", Key::Q),
+    ("r", Key::R),
+    ("s", Key::S),
+    ("t", Key::T),
+    ("u", Key::U),
+    ("v", Key::V),
+    ("w", Key::W),
+    ("x", Key::X),
+    ("y", Key::Y),
+    ("z", Key::Z),
+    ("0", Key::Digit0),
+    ("1", Key::Digit1),
+    ("2", Key::Digit2),
+    ("3", Key::Digit3),
+    ("4", Key::Digit4),
+    ("5", Key::Digit5),
+    ("6", Key::Digit6),
+    ("7", Key::Digit7),
+    ("8", Key::Digit8),
+    ("9", Key::Digit9),
+    ("`", Key::Backquote),
+    ("\\", Key::Backslash),
+    ("[", Key::BracketLeft),
+    ("]", Key::BracketRight),
+    (",", Key::Comma),
+    ("=", Key::Equal),
+    ("-", Key::Minus),
+    (".", Key::Period),
+    ("'", Key::Quote),
+    (";", Key::Semicolon),
+    ("/", Key::Slash),
+    ("enter", Key::Enter),
+    ("backspace", Key::Backspace),
+    ("tab", Key::Tab),
+    ("escape", Key::Escape),
+    ("space", Key::Space),
+    ("delete", Key::Delete),
+    ("insert", Key::Insert),
+    ("home", Key::Home),
+    ("end", Key::End),
+    ("pageup", Key::PageUp),
+    ("pagedown", Key::PageDown),
+    ("up", Key::ArrowUp),
+    ("down", Key::ArrowDown),
+    ("left", Key::ArrowLeft),
+    ("right", Key::ArrowRight),
+    ("f1", Key::F1),
+    ("f2", Key::F2),
+    ("f3", Key::F3),
+    ("f4", Key::F4),
+    ("f5", Key::F5),
+    ("f6", Key::F6),
+    ("f7", Key::F7),
+    ("f8", Key::F8),
+    ("f9", Key::F9),
+    ("f10", Key::F10),
+    ("f11", Key::F11),
+    ("f12", Key::F12),
+];
+
+pub fn key(name: &str) -> Key {
+    KEYS.iter()
+        .find(|(n, _)| *n == name)
+        .map_or(Key::Unidentified, |(_, k)| *k)
+}
+
+/// Modifiers held with a key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mods {
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub super_: bool,
+}

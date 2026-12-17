@@ -1,0 +1,16 @@
+[package]
+name = "see"
+description = "Show a picture, film or page in a Seesaw terminal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+imagesize = "0.15.0"
+seesaw-config = { path = "../config" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[lints]
+workspace = true

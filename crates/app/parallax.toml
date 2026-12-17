@@ -1,0 +1,4 @@
+# cargo parallax reads this (keys: parallax docs/cli.md).
+[app]
+name = "Seesaw"
+id = "dev.seesaw.Seesaw"

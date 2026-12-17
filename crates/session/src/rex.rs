@@ -40,15 +40,24 @@ struct Control {
 impl Control {
     async fn call(&self, method: &str, payload: Value) -> Result<Value, Error> {
         let id = {
-            let mut n = self.next.lock().map_err(|_| Error::Protocol("lock poisoned".into()))?;
+            let mut n = self
+                .next
+                .lock()
+                .map_err(|_| Error::Protocol("lock poisoned".into()))?;
             *n += 1;
             n.to_string()
         };
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().map_err(|_| Error::Protocol("lock poisoned".into()))?.insert(id.clone(), tx);
+        self.pending
+            .lock()
+            .map_err(|_| Error::Protocol("lock poisoned".into()))?
+            .insert(id.clone(), tx);
         let req = json!({"type": "request", "id": id, "method": method, "payload": payload});
-        self.send.send(Message::text(req.to_string())).map_err(|_| Error::Protocol("control connection closed".into()))?;
-        rx.await.map_err(|_| Error::Protocol(format!("no answer to {method}")))?
+        self.send
+            .send(Message::text(req.to_string()))
+            .map_err(|_| Error::Protocol("control connection closed".into()))?;
+        rx.await
+            .map_err(|_| Error::Protocol(format!("no answer to {method}")))?
     }
 
     /// A terminal block method, with its own arguments under `args`.
@@ -89,7 +98,10 @@ fn field<'a>(v: &'a Value, path: &[&str]) -> Result<&'a Value, Error> {
         .ok_or_else(|| Error::Protocol(format!("missing {}", path.join("."))))
 }
 fn text(v: &Value, path: &[&str]) -> Result<String, Error> {
-    field(v, path)?.as_str().map(str::to_owned).ok_or_else(|| Error::Protocol(format!("{} is not text", path.join("."))))
+    field(v, path)?
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| Error::Protocol(format!("{} is not text", path.join("."))))
 }
 
 pub fn open(socket: &Path, label: &str, cols: u16, rows: u16) -> Result<Pane, Error> {
@@ -99,28 +111,50 @@ pub fn open(socket: &Path, label: &str, cols: u16, rows: u16) -> Result<Pane, Er
     let socket = socket.to_owned();
     let label = label.to_owned();
     let place = label.clone();
-    std::thread::Builder::new().name("seesaw-rex".into()).spawn(move || {
-        let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-            Ok(rt) => rt,
-            Err(e) => {
-                let _ = ready_tx.send(Err(e.into()));
-                return;
-            }
-        };
-        rt.block_on(async move {
-            let why = match run(&socket, &label, cols, rows, out_tx.clone(), in_rx, &ready_tx).await {
-                Ok(()) => "closed".to_owned(),
+    std::thread::Builder::new()
+        .name("seesaw-rex".into())
+        .spawn(move || {
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
                 Err(e) => {
-                    let message = e.to_string();
-                    let _ = ready_tx.send(Err(e));
-                    message
+                    let _ = ready_tx.send(Err(e.into()));
+                    return;
                 }
             };
-            let _ = out_tx.send(Output::Closed(why)).await;
-        });
-    })?;
-    ready_rx.recv().map_err(|_| Error::Protocol("Rex thread ended".into()))??;
-    Ok(Pane { input: in_tx, output: out_rx, answers: Answers::Server, place })
+            rt.block_on(async move {
+                let why = match run(
+                    &socket,
+                    &label,
+                    cols,
+                    rows,
+                    out_tx.clone(),
+                    in_rx,
+                    &ready_tx,
+                )
+                .await
+                {
+                    Ok(()) => "closed".to_owned(),
+                    Err(e) => {
+                        let message = e.to_string();
+                        let _ = ready_tx.send(Err(e));
+                        message
+                    }
+                };
+                let _ = out_tx.send(Output::Closed(why)).await;
+            });
+        })?;
+    ready_rx
+        .recv()
+        .map_err(|_| Error::Protocol("Rex thread ended".into()))??;
+    Ok(Pane {
+        input: in_tx,
+        output: out_rx,
+        answers: Answers::Server,
+        place,
+    })
 }
 
 async fn run(
@@ -141,7 +175,9 @@ async fn run(
     });
     sink.send(Message::text(hello.to_string())).await?;
     let welcome: Value = match stream.next().await {
-        Some(Ok(Message::Text(t))) => serde_json::from_str(&t).map_err(|e| Error::Protocol(e.to_string()))?,
+        Some(Ok(Message::Text(t))) => {
+            serde_json::from_str(&t).map_err(|e| Error::Protocol(e.to_string()))?
+        }
         other => return Err(Error::Protocol(format!("no welcome: {other:?}"))),
     };
     if welcome["type"] != "welcome" || welcome["protocol"] != CONTROL {
@@ -149,7 +185,11 @@ async fn run(
     }
 
     let (send, mut outbox) = mpsc::unbounded_channel::<Message>();
-    let control = Control { send, pending: Arc::default(), next: Arc::default() };
+    let control = Control {
+        send,
+        pending: Arc::default(),
+        next: Arc::default(),
+    };
     tokio::spawn(async move {
         while let Some(m) = outbox.recv().await {
             if sink.send(m).await.is_err() {
@@ -162,7 +202,9 @@ async fn run(
     tokio::spawn(async move {
         while let Some(Ok(msg)) = stream.next().await {
             let Message::Text(t) = msg else { continue };
-            let Ok(v) = serde_json::from_str::<Value>(&t) else { continue };
+            let Ok(v) = serde_json::from_str::<Value>(&t) else {
+                continue;
+            };
             match v["type"].as_str() {
                 Some("response") => {
                     let id = v["id"].as_str().unwrap_or_default().to_owned();
@@ -213,7 +255,9 @@ async fn run(
             text(&made, &["session_id"])?
         }
     };
-    let attached = control.call("session.attach", json!({"session_id": session})).await?;
+    let attached = control
+        .call("session.attach", json!({"session_id": session}))
+        .await?;
     let view = field(&attached, &["view"])?;
     let active = view["active_window_id"].clone();
     let block = view["windows"]
@@ -222,9 +266,19 @@ async fn run(
         .and_then(|w| w["focused_block_id"].as_str())
         .map(str::to_owned)
         .ok_or_else(|| Error::Protocol("the session has no terminal".into()))?;
-    let at = Block { session: session.clone(), block: block.clone() };
-    control.call("session.own_block", json!({"session_id": session, "block_ids": [block], "mode": "take"})).await?;
-    control.block(&at, "resize", json!({"columns": cols, "rows": rows})).await?;
+    let at = Block {
+        session: session.clone(),
+        block: block.clone(),
+    };
+    control
+        .call(
+            "session.own_block",
+            json!({"session_id": session, "block_ids": [block], "mode": "take"}),
+        )
+        .await?;
+    control
+        .block(&at, "resize", json!({"columns": cols, "rows": rows}))
+        .await?;
 
     // Data connection: ticket, HELLO, WELCOME, then the stream.
     let ticket = control
@@ -245,13 +299,22 @@ async fn run(
         other => return Err(Error::Protocol(format!("no data welcome: {other:?}"))),
     };
     if welcome.first() == Some(&0x82) {
-        return Err(Error::Protocol(format!("data connection refused, reason {:?}", welcome.get(1))));
+        return Err(Error::Protocol(format!(
+            "data connection refused, reason {:?}",
+            welcome.get(1)
+        )));
     }
     if welcome.len() != 32 || welcome[0] != 0x81 {
         return Err(Error::Protocol("malformed data welcome".into()));
     }
-    let nonce = u64::from_le_bytes(welcome[24..32].try_into().map_err(|_| Error::Protocol("nonce".into()))?);
-    out.send(Output::Nonce(nonce)).await.map_err(|_| Error::Protocol("app closed".into()))?;
+    let nonce = u64::from_le_bytes(
+        welcome[24..32]
+            .try_into()
+            .map_err(|_| Error::Protocol("nonce".into()))?,
+    );
+    out.send(Output::Nonce(nonce))
+        .await
+        .map_err(|_| Error::Protocol("app closed".into()))?;
     let _ = ready.send(Ok(()));
 
     // Input: our encoded keys go in as writes, sizes as resizes.
@@ -261,9 +324,20 @@ async fn run(
         while let Ok(i) = input.recv().await {
             let sent = match i {
                 Input::Bytes(b) => {
-                    writer.block(&target, "write", json!({"data": String::from_utf8_lossy(&b)})).await
+                    writer
+                        .block(
+                            &target,
+                            "write",
+                            json!({"data": String::from_utf8_lossy(&b)}),
+                        )
+                        .await
                 }
-                Input::Resize { cols, rows, cell_w, cell_h } => {
+                Input::Resize {
+                    cols,
+                    rows,
+                    cell_w,
+                    cell_h,
+                } => {
                     let cells = (cell_w > 0 && cell_h > 0).then_some((cell_w, cell_h));
                     let mut args = json!({"columns": cols, "rows": rows});
                     if let Some((w, h)) = cells {

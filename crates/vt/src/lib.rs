@@ -1,10 +1,13 @@
 //! One terminal: libghostty-vt parses the bytes, Seesaw's own sequences come out as signals, the renderer gets
 //! rows of styled runs. libghostty types are `!Send`, so a `Term` lives on the thread that draws it.
 
+pub mod keys;
 pub mod scan;
 
-use libghostty_vt::color::Rgb as GhosttyRgb;
+use libghostty_vt::color::{Palette, Rgb as GhosttyRgb};
 use libghostty_vt::effect::OnPtyWrite;
+use libghostty_vt::key::{Action, Encoder, Event, Mods as GhosttyMods};
+use libghostty_vt::mode::Mode;
 use libghostty_vt::point::{Coordinate, Point};
 use libghostty_vt::render::{CellIterator, Dirty, RowIterator};
 use libghostty_vt::screen::{CellWide, Screen};
@@ -123,6 +126,8 @@ pub struct Term {
     replies: Replies,
     scrollback: usize,
     stage: Stage,
+    keys: Encoder<'static>,
+    key: Event<'static>,
 }
 
 impl Term {
@@ -136,10 +141,16 @@ impl Term {
             replies,
             scrollback,
             stage: Stage::Opening(Vec::new()),
+            keys: Encoder::new()?,
+            key: Event::new()?,
         })
     }
 
-    fn prepare(mut term: Terminal<'static>, scrollback: usize, replies: Replies) -> Result<Terminal<'static>> {
+    fn prepare(
+        mut term: Terminal<'static>,
+        scrollback: usize,
+        replies: Replies,
+    ) -> Result<Terminal<'static>> {
         term.set_scrollback_max_lines(Some(scrollback))?;
         let effects = term.register_effects(Effects::default())?;
         if replies == Replies::Send {
@@ -183,15 +194,13 @@ impl Term {
         });
         match decoded {
             // The snapshot carries the server's size; Rex follows with a resize message and we send ours.
-            Ok((term, used)) => {
-                match Self::prepare(term, self.scrollback, self.replies) {
-                    Ok(t) => {
-                        self.term = t;
-                        (Stage::Live, held.get(used..).unwrap_or_default().to_vec())
-                    }
-                    Err(_) => (Stage::Live, Vec::new()),
+            Ok((term, used)) => match Self::prepare(term, self.scrollback, self.replies) {
+                Ok(t) => {
+                    self.term = t;
+                    (Stage::Live, held.get(used..).unwrap_or_default().to_vec())
                 }
-            }
+                Err(_) => (Stage::Live, Vec::new()),
+            },
             Err(_) if held.len() < MAX_SNAPSHOT => (Stage::Opening(held), Vec::new()),
             Err(_) => (Stage::Live, Vec::new()), // never decoded: drop it rather than print binary
         }
@@ -204,7 +213,12 @@ impl Term {
                 Piece::Bytes(b) => self.term.vt_write(&b),
                 Piece::Signal { kind, body } => {
                     let (col, row) = self.cursor_on_screen();
-                    signals.push(Signal { kind, body, row, col });
+                    signals.push(Signal {
+                        kind,
+                        body,
+                        row,
+                        col,
+                    });
                 }
             }
         }
@@ -220,7 +234,10 @@ impl Term {
 
     /// Bytes the terminal wants to send back to the program (answers to queries). Empty with `Replies::Drop`.
     pub fn take_replies(&mut self) -> Vec<u8> {
-        self.term.effect_handler_mut::<Effects>().map(|e| std::mem::take(&mut e.replies)).unwrap_or_default()
+        self.term
+            .effect_handler_mut::<Effects>()
+            .map(|e| std::mem::take(&mut e.replies))
+            .unwrap_or_default()
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16, cell_w: u32, cell_h: u32) -> Result<()> {
@@ -231,6 +248,14 @@ impl Term {
         (self.term.cols().unwrap_or(0), self.term.rows().unwrap_or(0))
     }
 
+    /// The screen row (counted from the top of the scrollback) shown at the top of the view.
+    pub fn viewport_top(&self) -> u32 {
+        self.term
+            .scrollbar()
+            .map(|s| u32::try_from(s.offset).unwrap_or(u32::MAX))
+            .unwrap_or(0)
+    }
+
     pub fn scroll(&mut self, rows: isize) -> Result<()> {
         self.term.scroll_viewport(ScrollViewport::Delta(rows))
     }
@@ -239,10 +264,16 @@ impl Term {
     }
 
     pub fn title(&self) -> String {
-        self.term.title().map(|t| String::from_utf8_lossy(t).into_owned()).unwrap_or_default()
+        self.term
+            .title()
+            .map(|t| String::from_utf8_lossy(t).into_owned())
+            .unwrap_or_default()
     }
     pub fn pwd(&self) -> String {
-        self.term.pwd().map(|t| String::from_utf8_lossy(t).into_owned()).unwrap_or_default()
+        self.term
+            .pwd()
+            .map(|t| String::from_utf8_lossy(t).into_owned())
+            .unwrap_or_default()
     }
     /// True while a full-screen program (vim, htop) has the alternate screen.
     pub fn alternate_screen(&self) -> bool {
@@ -251,6 +282,92 @@ impl Term {
     pub fn mouse_tracking(&self) -> bool {
         self.term.is_mouse_tracking().unwrap_or(false)
     }
+    /// The bytes a key press sends, in whatever key protocol the program asked for. `name` is the key as GPUI
+    /// names it; `text` is what it types, if anything.
+    pub fn encode_key(
+        &mut self,
+        name: &str,
+        mods: keys::Mods,
+        text: Option<&str>,
+    ) -> Result<Vec<u8>> {
+        let mut m = GhosttyMods::empty();
+        for (held, bit) in [
+            (mods.shift, GhosttyMods::SHIFT),
+            (mods.ctrl, GhosttyMods::CTRL),
+            (mods.alt, GhosttyMods::ALT),
+            (mods.super_, GhosttyMods::SUPER),
+        ] {
+            m.set(bit, held);
+        }
+        let text = text.filter(|t| !t.is_empty() && !t.chars().any(char::is_control));
+        // Shift that already shaped the text (A, !) is spent; the encoder must not add it again.
+        let consumed = if text.is_some() && mods.shift {
+            GhosttyMods::SHIFT
+        } else {
+            GhosttyMods::empty()
+        };
+        let key = keys::key(name);
+        self.key
+            .set_action(Action::Press)
+            .set_key(key)
+            .set_mods(m)
+            .set_consumed_mods(consumed)
+            .set_utf8(text);
+        if let Some(c) = name.chars().next().filter(|_| name.chars().count() == 1) {
+            self.key.set_unshifted_codepoint(c);
+        }
+        self.keys.set_options_from_terminal(&self.term);
+        let mut out = Vec::new();
+        self.keys.encode_to_vec(&self.key, &mut out)?;
+        Ok(out)
+    }
+
+    /// The colours a program gets when it doesn't choose: the theme's ink, ground, cursor and 16 ANSI colours.
+    /// The other 240 are xterm's cube and grey ramp, as every terminal has them.
+    pub fn set_colors(&mut self, fg: Rgb, bg: Rgb, cursor: Rgb, ansi: [Rgb; 16]) -> Result<()> {
+        let g = |c: Rgb| GhosttyRgb {
+            r: c.0,
+            g: c.1,
+            b: c.2,
+        };
+        let mut palette = [GhosttyRgb::default(); 256];
+        for (i, slot) in palette.iter_mut().enumerate() {
+            *slot = match i {
+                0..16 => g(ansi[i]),
+                16..232 => {
+                    let n = i - 16;
+                    let level = |v: usize| if v == 0 { 0 } else { (55 + v * 40) as u8 };
+                    GhosttyRgb {
+                        r: level(n / 36),
+                        g: level(n / 6 % 6),
+                        b: level(n % 6),
+                    }
+                }
+                _ => {
+                    let v = (8 + (i - 232) * 10) as u8;
+                    GhosttyRgb { r: v, g: v, b: v }
+                }
+            };
+        }
+        self.term
+            .set_default_fg_color(Some(g(fg)))?
+            .set_default_bg_color(Some(g(bg)))?
+            .set_default_cursor_color(Some(g(cursor)))?
+            .set_default_color_palette(Some(Palette(palette)))?;
+        Ok(())
+    }
+
+    /// The bytes pasting `text` sends: bracketed when the program asked for it, with anything that could end
+    /// the bracket early taken out (libghostty's paste encoder).
+    pub fn paste(&self, text: &str) -> Result<Vec<u8>> {
+        let bracketed = self.term.mode(Mode::BRACKETED_PASTE)?;
+        let mut data = text.as_bytes().to_vec();
+        let mut out = vec![0u8; data.len() + 16];
+        let n = libghostty_vt::paste::encode(&mut data, bracketed, &mut out)?;
+        out.truncate(n);
+        Ok(out)
+    }
+
     /// The libghostty terminal, for its key and mouse encoders.
     pub fn ghostty(&self) -> &Terminal<'static> {
         &self.term
@@ -262,7 +379,9 @@ impl Term {
         let mut text = String::new();
         let mut buf = ['\0'; 16];
         for x in 0..cols {
-            let Ok(cell) = self.term.grid_ref(Point::Screen(Coordinate { x, y: row })) else { break };
+            let Ok(cell) = self.term.grid_ref(Point::Screen(Coordinate { x, y: row })) else {
+                break;
+            };
             let n = cell.graphemes(&mut buf).unwrap_or(0);
             if n == 0 {
                 text.push(' ');
@@ -326,11 +445,20 @@ impl Term {
                 }
                 let width = if wide == CellWide::Wide { 2 } else { 1 };
                 match runs.last_mut() {
-                    Some(last) if last.look == look && width == 1 && last.cols == last.text.chars().count() as u16 => {
+                    Some(last)
+                        if last.look == look
+                            && width == 1
+                            && last.cols == last.text.chars().count() as u16 =>
+                    {
                         last.text.push_str(&text);
                         last.cols += 1;
                     }
-                    _ => runs.push(Run { col, cols: width, text: text.clone(), look }),
+                    _ => runs.push(Run {
+                        col,
+                        cols: width,
+                        text: text.clone(),
+                        look,
+                    }),
                 }
                 col += 1; // a wide cell's second column is its spacer, counted when we skip it
             }

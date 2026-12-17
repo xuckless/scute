@@ -19,7 +19,12 @@ pub enum Backend {
 pub enum Input {
     /// Keys, pastes and terminal replies, already encoded.
     Bytes(Vec<u8>),
-    Resize { cols: u16, rows: u16, cell_w: u16, cell_h: u16 },
+    Resize {
+        cols: u16,
+        rows: u16,
+        cell_w: u16,
+        cell_h: u16,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -28,7 +33,10 @@ pub enum Output {
     /// The Rex data connection's nonce, which marks Rex's own messages in the stream. Comes before any bytes.
     Nonce(u64),
     /// A Rex block event, such as `program_status_changed`, `pwd_changed` or `bell`.
-    Event { name: String, payload: serde_json::Value },
+    Event {
+        name: String,
+        payload: serde_json::Value,
+    },
     Exited(Option<i32>),
     /// The pane is gone; no more output follows.
     Closed(String),
@@ -72,9 +80,21 @@ pub fn open(backend: &Backend, cols: u16, rows: u16) -> Result<Pane, Error> {
 }
 
 /// Rex if its server answers at `socket`, else a local shell. This is the fallback the app starts with.
-pub fn open_best(socket: Option<PathBuf>, label: &str, cols: u16, rows: u16) -> Result<Pane, Error> {
+pub fn open_best(
+    socket: Option<PathBuf>,
+    label: &str,
+    cols: u16,
+    rows: u16,
+) -> Result<Pane, Error> {
     if let Some(socket) = socket.filter(|s| s.exists()) {
-        match open(&Backend::Rex { socket, label: label.to_owned() }, cols, rows) {
+        match open(
+            &Backend::Rex {
+                socket,
+                label: label.to_owned(),
+            },
+            cols,
+            rows,
+        ) {
             Ok(p) => return Ok(p),
             Err(e) => eprintln!("seesaw: Rex unavailable ({e}); using a local shell"),
         }

@@ -52,9 +52,17 @@ enum State {
     /// Saw ESC.
     Esc,
     /// Inside `ESC ]` or `ESC _`, still reading the name.
-    Head { intro: Intro, name: Vec<u8> },
+    Head {
+        intro: Intro,
+        name: Vec<u8>,
+    },
     /// Reading the body of a sequence we read; `esc` is a pending ESC that may start ST.
-    Body { intro: Intro, row: usize, body: Vec<u8>, esc: bool },
+    Body {
+        intro: Intro,
+        row: usize,
+        body: Vec<u8>,
+        esc: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -76,7 +84,10 @@ fn intro_byte(intro: Intro) -> u8 {
 
 impl Scanner {
     pub fn new(nonce: Option<u64>) -> Self {
-        Self { state: State::Ground, nonce }
+        Self {
+            state: State::Ground,
+            nonce,
+        }
     }
 
     /// Split `input` into pass-through bytes and signals, in stream order. State carries over to the next call.
@@ -97,8 +108,14 @@ impl Scanner {
                 State::Ground
             }
             State::Esc => match b {
-                b']' => State::Head { intro: Intro::Osc, name: Vec::new() },
-                b'_' => State::Head { intro: Intro::Apc, name: Vec::new() },
+                b']' => State::Head {
+                    intro: Intro::Osc,
+                    name: Vec::new(),
+                },
+                b'_' => State::Head {
+                    intro: Intro::Apc,
+                    name: Vec::new(),
+                },
                 ESC => {
                     out.bytes(&[ESC]);
                     State::Esc
@@ -110,10 +127,18 @@ impl Scanner {
             },
             State::Head { intro, mut name } => {
                 name.push(b);
-                let candidates = ROUTES.iter().enumerate().filter(|(_, r)| r.0 == intro && r.1.starts_with(&name));
+                let candidates = ROUTES
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| r.0 == intro && r.1.starts_with(&name));
                 let mut candidates = candidates.peekable();
                 match candidates.peek() {
-                    Some((row, r)) if r.1.len() == name.len() => State::Body { intro, row: *row, body: Vec::new(), esc: false },
+                    Some((row, r)) if r.1.len() == name.len() => State::Body {
+                        intro,
+                        row: *row,
+                        body: Vec::new(),
+                        esc: false,
+                    },
                     Some(_) => State::Head { intro, name },
                     None => {
                         // Not ours: hand back what we held and read the breaking byte afresh.
@@ -125,7 +150,12 @@ impl Scanner {
                     }
                 }
             }
-            State::Body { intro, row, mut body, esc } => {
+            State::Body {
+                intro,
+                row,
+                mut body,
+                esc,
+            } => {
                 let end = (esc && b == b'\\') || (!esc && b == BEL);
                 if end {
                     self.finish(intro, row, body, b == BEL, out);
@@ -140,13 +170,23 @@ impl Scanner {
                     if esc {
                         body.push(ESC);
                     }
-                    State::Body { intro, row, body, esc: true }
+                    State::Body {
+                        intro,
+                        row,
+                        body,
+                        esc: true,
+                    }
                 } else {
                     if esc {
                         body.push(ESC);
                     }
                     body.push(b);
-                    State::Body { intro, row, body, esc: false }
+                    State::Body {
+                        intro,
+                        row,
+                        body,
+                        esc: false,
+                    }
                 }
             }
         };
@@ -196,6 +236,9 @@ impl Out {
 pub fn fields(body: &[u8]) -> Vec<(String, String)> {
     String::from_utf8_lossy(body)
         .split(':')
-        .filter_map(|kv| kv.split_once('=').map(|(k, v)| (k.to_owned(), v.to_owned())))
+        .filter_map(|kv| {
+            kv.split_once('=')
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        })
         .collect()
 }

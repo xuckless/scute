@@ -1,0 +1,5 @@
+# Parallax builds with this toolchain; keep them in step.
+[toolchain]
+channel = "1.100.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

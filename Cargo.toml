@@ -6,4 +6,7 @@ members = ["crates/*"]
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-repository = "https://github.com/xuckless/seesaw"
+
+# Behaviour lives in tables of tuples on purpose (AGENTS.md rules).
+[workspace.lints.clippy]
+type_complexity = "allow"
