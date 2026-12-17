@@ -1099,7 +1099,7 @@ impl Render for TermPane {
                 .map(|(label, action, glyph)| match label {
                     "" => Row::Line,
                     _ => Row::Item {
-                        icon: glyph,
+                        icon: glyph.into(),
                         label: label.into(),
                         keys: caps(&self.chords, action).join(" "),
                         on: false,
@@ -1132,7 +1132,7 @@ impl Render for TermPane {
         let ask = self.asking.as_ref().map(|_| {
             let rows = std::iter::once(Row::Head("This paste can run commands".into()))
                 .chain(ASK.iter().map(|(label, yes)| Row::Item {
-                    icon: "",
+                    icon: "".into(),
                     label: (*label).into(),
                     keys: String::new(),
                     on: false,

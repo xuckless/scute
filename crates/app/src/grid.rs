@@ -165,8 +165,9 @@ pub fn paint(
         q.corner_shape = CornerShape::Continuous;
         q
     };
-    // The whole sheet in the terminal's own ground first (a program may change it, OSC 11).
-    window.paint_quad(round(bounds, vt(frame.bg)));
+    // The whole sheet in the terminal's own ground first (a program may change it, OSC 11), as see-through as
+    // `pane.opacity` (the sheet under it is frost then, shell.rs); cells with a colour of their own stay solid.
+    window.paint_quad(round(bounds, vt(frame.bg).opacity(look.ui.pane.opacity)));
     let at = |col: u16, row: usize| {
         point(
             origin.x + cell_w * f32::from(col),
