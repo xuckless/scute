@@ -906,6 +906,12 @@ impl Term {
         Ok(buf[..n].to_vec())
     }
 
+    /// True while plain typing is just its text (no Kitty keyboard flags): the input method may deliver it, so
+    /// dead keys, compose and IME work.
+    pub fn plain_typing(&self) -> bool {
+        self.term.kitty_keyboard_flags().is_ok_and(|f| f.is_empty())
+    }
+
     pub fn mouse_tracking(&self) -> bool {
         self.term.is_mouse_tracking().unwrap_or(false)
     }
@@ -913,6 +919,17 @@ impl Term {
     /// names it; `text` is what it types, if anything.
     pub fn encode_key(
         &mut self,
+        name: &str,
+        mods: keys::Mods,
+        text: Option<&str>,
+    ) -> Result<Vec<u8>> {
+        self.encode_stroke(keys::Stroke::Press, name, mods, text)
+    }
+
+    /// `encode_key` for a press, a repeat or a release.
+    pub fn encode_stroke(
+        &mut self,
+        stroke: keys::Stroke,
         name: &str,
         mods: keys::Mods,
         text: Option<&str>,
@@ -926,8 +943,13 @@ impl Term {
             GhosttyMods::empty()
         };
         let key = keys::key(name);
+        let action = match stroke {
+            keys::Stroke::Press => Action::Press,
+            keys::Stroke::Repeat => Action::Repeat,
+            keys::Stroke::Release => Action::Release,
+        };
         self.key
-            .set_action(Action::Press)
+            .set_action(action)
             .set_key(key)
             .set_mods(m)
             .set_consumed_mods(consumed)

@@ -79,12 +79,50 @@ pub const KEYS: &[(&str, Key)] = &[
     ("f10", Key::F10),
     ("f11", Key::F11),
     ("f12", Key::F12),
+    ("f13", Key::F13),
+    ("f14", Key::F14),
+    ("f15", Key::F15),
+    ("f16", Key::F16),
+    ("f17", Key::F17),
+    ("f18", Key::F18),
+    ("f19", Key::F19),
+    ("f20", Key::F20),
+    ("f21", Key::F21),
+    ("f22", Key::F22),
+    ("f23", Key::F23),
+    ("f24", Key::F24),
+    // The keypad, by the names GPUI gives it (its digits and arrows arrive as the main ones).
+    ("add", Key::NumpadAdd),
+    ("subtract", Key::NumpadSubtract),
+    ("multiply", Key::NumpadMultiply),
+    ("divide", Key::NumpadDivide),
+    ("decimal", Key::NumpadDecimal),
+    ("separator", Key::NumpadSeparator),
+    ("equal", Key::NumpadEqual),
+    ("begin", Key::NumpadBegin),
+    ("menu", Key::ContextMenu),
+    ("print", Key::PrintScreen),
+    ("pause", Key::Pause),
+    ("scroll_lock", Key::ScrollLock),
+    ("caps_lock", Key::CapsLock),
+    ("num_lock", Key::NumLock),
+    ("help", Key::Help),
 ];
 
 pub fn key(name: &str) -> Key {
     KEYS.iter()
         .find(|(n, _)| *n == name)
         .map_or(Key::Unidentified, |(_, k)| *k)
+}
+
+/// What a key did: went down, repeats while held, came up. Repeats and releases reach a program only when it
+/// asked (Kitty keyboard protocol); the encoder decides.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Stroke {
+    #[default]
+    Press,
+    Repeat,
+    Release,
 }
 
 /// Modifiers held with a key.

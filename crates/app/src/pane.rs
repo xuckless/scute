@@ -9,16 +9,18 @@ use crate::look::{Look, caps, to_vt, vt};
 use crate::menu::{Place, Row};
 use base64::Engine as _;
 use parallax::gpui::{
-    AppContext as _, Bounds, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle,
-    FontStyle, FontWeight, HitboxBehavior, Hsla, IntoElement, KeyDownEvent, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
-    ScrollEvent, Size, Styled, Task, Window, canvas, div, px,
+    AppContext as _, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler,
+    EntityInputHandler, EventEmitter, FocusHandle, FontStyle, FontWeight, HitboxBehavior, Hsla,
+    IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollEvent, Size, Styled,
+    Task, UTF16Selection, Window, canvas, div, px,
 };
 use parallax::motion::{Curves, Timing};
 use parallax::prelude::*;
 use seesaw_config::see::Show;
 use seesaw_config::{Allow, Chord, Platform};
 use seesaw_session::{Answers, Input, Output, Pane};
+use seesaw_vt::keys::Stroke;
 use seesaw_vt::links::path_and_place;
 use seesaw_vt::scan::{Kind, fields};
 use seesaw_vt::{
@@ -104,6 +106,8 @@ pub struct TermPane {
     _idle: Option<Task<()>>,
     /// Kitty graphics images made for drawing, and the next animation frame's wake-up.
     pictures: crate::kitty::Cache,
+    /// Text the input method is still composing, drawn underlined at the cursor.
+    preedit: Option<String>,
     /// The animations' clock starts here.
     born: Instant,
     _animate: Option<Task<()>>,
@@ -215,6 +219,7 @@ impl TermPane {
             _idle: None,
             pictures: crate::kitty::Cache::new(),
             born: Instant::now(),
+            preedit: None,
             _animate: None,
             _pump: pump,
         };
@@ -808,8 +813,7 @@ impl TermPane {
         cx.notify();
     }
 
-    fn key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
-        let k = &ev.keystroke;
+    fn key(&mut self, k: &Keystroke, stroke: Stroke, cx: &mut Context<Self>) {
         let m = &k.modifiers;
         let app_key = self.chords.iter().any(|(_, c)| {
             c.ctrl == m.control
@@ -821,10 +825,25 @@ impl TermPane {
         if app_key {
             return; // bubbles up to the window's shortcuts
         }
-        match self.term.encode_key(&k.key, mods(m), k.key_char.as_deref()) {
+        // Plain typing goes on to the input method, which hands back the text (dead keys, compose, IME).
+        let typing = k
+            .key_char
+            .as_deref()
+            .is_some_and(|t| !t.chars().any(char::is_control))
+            && !(m.control || m.alt || m.platform)
+            && self.term.plain_typing();
+        if typing || self.preedit.is_some() {
+            return;
+        }
+        match self
+            .term
+            .encode_stroke(stroke, &k.key, mods(m), k.key_char.as_deref())
+        {
             Ok(bytes) if !bytes.is_empty() => {
-                let _ = self.term.scroll_to_bottom();
-                let _ = self.term.clear_selection();
+                if stroke != Stroke::Release {
+                    let _ = self.term.scroll_to_bottom();
+                    let _ = self.term.clear_selection();
+                }
                 self.send(Input::Bytes(bytes));
                 cx.stop_propagation();
             }
@@ -1173,6 +1192,27 @@ impl Render for TermPane {
                 });
             })
         });
+        let (typing, keys) = (cx.entity().downgrade(), self.focus.clone());
+        // What the input method is composing, underlined at the cursor in the grid's type.
+        let composing = self
+            .preedit
+            .clone()
+            .zip(frame.as_ref().and_then(|f| f.cursor))
+            .map(|(text, c)| {
+                div()
+                    .absolute()
+                    .left(px(f32::from(c.col) * cw))
+                    .top(px(f32::from(c.row) * ch))
+                    .h(px(ch))
+                    .flex()
+                    .items_center()
+                    .bg(crate::look::hsla(look.roles.ground))
+                    .text_color(crate::look::hsla(look.roles.ink))
+                    .font_family(SharedString::from(look.ui.kind.mono.clone()))
+                    .text_size(font_size)
+                    .underline()
+                    .child(text)
+            });
         let pointer_shape = if self.link.is_some() {
             Some(CursorStyle::PointingHand)
         } else {
@@ -1190,8 +1230,18 @@ impl Render for TermPane {
             .flex_col()
             // Keys typed in the find bar bubble through here: only the grid's own go to the program.
             .on_key_down(cx.listener(|p, ev: &KeyDownEvent, window, cx| {
+                let stroke = if ev.is_held {
+                    Stroke::Repeat
+                } else {
+                    Stroke::Press
+                };
                 if p.focus.is_focused(window) {
-                    p.key(ev, cx)
+                    p.key(&ev.keystroke, stroke, cx)
+                }
+            }))
+            .on_key_up(cx.listener(|p, ev: &KeyUpEvent, window, cx| {
+                if p.focus.is_focused(window) {
+                    p.key(&ev.keystroke, Stroke::Release, cx)
                 }
             }))
             .on_scroll(cx.listener(move |p, ev: &ScrollEvent, _, cx| p.wheel(ev, line, cx)))
@@ -1225,6 +1275,13 @@ impl Render for TermPane {
                                         window.set_cursor_style(CursorStyle::IBeam, &hitbox)
                                     }
                                     None => {}
+                                }
+                                if let Some(me) = typing.upgrade() {
+                                    window.handle_input(
+                                        &keys,
+                                        ElementInputHandler::new(bounds, me),
+                                        cx,
+                                    );
                                 }
                                 // A press starts over the grid; its drag and release follow wherever they go.
                                 let (down, up, moved) =
@@ -1283,8 +1340,122 @@ impl Render for TermPane {
                     )
                     .children(pictures)
                     .children(marks)
+                    .children(composing)
                     .children(bar),
             )
+    }
+}
+
+/// The input method's view of the pane: no text of its own, only what it is composing, at the cursor.
+impl EntityInputHandler for TermPane {
+    fn text_for_range(
+        &mut self,
+        range: std::ops::Range<usize>,
+        actual: &mut Option<std::ops::Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let units: Vec<u16> = self
+            .preedit
+            .as_deref()
+            .unwrap_or("")
+            .encode_utf16()
+            .collect();
+        let r = range.start.min(units.len())..range.end.min(units.len());
+        actual.replace(r.clone());
+        Some(String::from_utf16_lossy(&units[r]))
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let end = self.preedit.as_deref().unwrap_or("").encode_utf16().count();
+        Some(UTF16Selection {
+            range: end..end,
+            reversed: false,
+        })
+    }
+
+    fn set_selected_text_range(
+        &mut self,
+        _: std::ops::Range<usize>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+    }
+
+    fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        Some(self.preedit.as_deref().unwrap_or("").encode_utf16().count())
+    }
+
+    fn marked_text_range(
+        &self,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<std::ops::Range<usize>> {
+        self.preedit.as_ref().map(|t| 0..t.encode_utf16().count())
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.preedit = None;
+        cx.notify()
+    }
+
+    /// Text the input method committed: typed, as the program hears typing.
+    fn replace_text_in_range(
+        &mut self,
+        _: Option<std::ops::Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.preedit = None;
+        if !text.is_empty() {
+            let _ = self.term.scroll_to_bottom();
+            let _ = self.term.clear_selection();
+            self.send(Input::Bytes(text.as_bytes().to_vec()));
+        }
+        cx.notify()
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<std::ops::Range<usize>>,
+        text: &str,
+        _: Option<std::ops::Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.preedit = (!text.is_empty()).then(|| text.to_owned());
+        cx.notify()
+    }
+
+    /// Where the composing text sits: the cursor's cell, so the input method's window opens beside it.
+    fn bounds_for_range(
+        &mut self,
+        _: std::ops::Range<usize>,
+        bounds: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let c = self.frame.as_ref()?.cursor?;
+        let (w, h) = self.cell_size;
+        Some(Bounds::new(
+            bounds.origin + parallax::gpui::point(w * f32::from(c.col), h * f32::from(c.row)),
+            parallax::gpui::size(w, h),
+        ))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
     }
 }
 

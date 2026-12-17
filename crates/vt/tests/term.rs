@@ -864,3 +864,55 @@ fn kitty_pictures_place_and_read() {
         assert_eq!(first, pixel, "{what}");
     }
 }
+
+#[test]
+fn key_strokes_encode() {
+    use seesaw_vt::keys::{Mods, Stroke};
+    // (what, modes set first, stroke, key, the bytes)
+    let rows: &[(&str, &[u8], Stroke, &str, &[u8])] = &[
+        (
+            "legacy release says nothing",
+            b"",
+            Stroke::Release,
+            "a",
+            b"",
+        ),
+        ("legacy repeat types again", b"", Stroke::Repeat, "a", b"a"),
+        (
+            "kitty events: release",
+            b"\x1b[>3u",
+            Stroke::Release,
+            "a",
+            b"\x1b[97;1:3u",
+        ),
+        (
+            "kitty events: a text key repeats as text",
+            b"\x1b[>3u",
+            Stroke::Repeat,
+            "a",
+            b"a",
+        ),
+        ("f13", b"", Stroke::Press, "f13", b"\x1b[25~"),
+        (
+            "keypad plus, kitty",
+            b"\x1b[>1u",
+            Stroke::Press,
+            "add",
+            b"\x1b[57413u",
+        ),
+    ];
+    for (what, setup, stroke, key, want) in rows {
+        let mut t = Term::new(20, 3, 10, Replies::Drop).unwrap();
+        t.feed(setup);
+        let text = (key.len() == 1).then_some(*key);
+        let got = t
+            .encode_stroke(*stroke, key, Mods::default(), text)
+            .unwrap();
+        assert_eq!(
+            got,
+            want.to_vec(),
+            "{what}: {:?}",
+            String::from_utf8_lossy(&got)
+        );
+    }
+}
