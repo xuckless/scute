@@ -446,9 +446,6 @@ enum Pick {
     Answer(usize, usize),
 }
 
-/// The palette's width for centring: the menu panel's widest (`menu.rs`, 90 grid units).
-const PALETTE_W: Pixels = g(90.);
-
 /// How narrow and how wide the side rail may be dragged.
 const RAIL_MIN: Pixels = g(40.);
 const RAIL_MAX: Pixels = g(120.);
@@ -1718,12 +1715,12 @@ impl Render for Seesaw {
         let palette = match &self.typing {
             Some(Typing::Palette { query, lit }) => {
                 let rows = self.palette_menu(query, *lit, cx);
-                let view = window.viewport_size();
-                let at = parallax::gpui::point(
-                    (view.width - PALETTE_W) / 2.,
-                    view.height * ui.palette.top,
-                );
-                Some(self.menu_panel(rows, Place::At(at), cx))
+                let top = window.viewport_size().height * ui.palette.top;
+                Some(div().absolute().top(top).left_1_2().child(self.menu_panel(
+                    rows,
+                    Place::Hang(Anchor::TopCenter),
+                    cx,
+                )))
             }
             _ => None,
         };

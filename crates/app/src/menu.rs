@@ -100,13 +100,19 @@ pub fn panel<T: Clone + 'static>(
                     .justify_center()
                     .child(icon("search").color(hsla(r.ink2))),
             )
-            .when(text.is_empty(), |d| {
-                d.child(div().flex_none().w(caret).h(g(4.)).bg(hsla(r.accent)))
-                    .child(div().truncate().text_color(hsla(r.ink3)).child(placeholder))
-            })
-            .when(!text.is_empty(), |d| {
-                d.child(div().truncate().text_color(hsla(r.ink)).child(text))
-                    .child(div().flex_none().w(caret).h(g(4.)).bg(hsla(r.accent)))
+            // The caret sits right after what's typed, or before the placeholder.
+            .child({
+                let caret = div().flex_none().w(caret).h(g(4.)).bg(hsla(r.accent));
+                let words = div().truncate();
+                div().flex().items_center().min_w_0().map(|d| {
+                    if text.is_empty() {
+                        d.child(caret)
+                            .child(words.text_color(hsla(r.ink3)).child(placeholder))
+                    } else {
+                        d.child(words.text_color(hsla(r.ink)).child(text))
+                            .child(caret)
+                    }
+                })
             })
             .into_any_element(),
         Row::Item {

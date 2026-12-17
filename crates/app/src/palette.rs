@@ -46,7 +46,7 @@ pub fn score(query: &str, text: &str) -> Option<i32> {
         }
         let found = text[at..].iter().position(|c| *c == q)? + at;
         let start = found == 0 || !text[found - 1].is_alphanumeric();
-        total += 1 + 4 * i32::from(start) + 3 * i32::from(last.is_some_and(|l| l + 1 == found));
+        total += 1 + 4 * i32::from(start) + 5 * i32::from(last.is_some_and(|l| l + 1 == found));
         last = Some(found);
         at = found + 1;
     }
@@ -55,6 +55,9 @@ pub fn score(query: &str, text: &str) -> Option<i32> {
 
 /// `rows` ranked best first against `query` (all of them, in order, when it's empty), at most `most`.
 pub fn rank<T>(query: &str, rows: Vec<(String, T)>, most: usize) -> Vec<(String, T)> {
+    if query.trim().is_empty() {
+        return rows.into_iter().take(most).collect();
+    }
     let mut scored: Vec<(i32, usize, (String, T))> = rows
         .into_iter()
         .enumerate()
@@ -94,6 +97,10 @@ mod tests {
         assert_eq!(order("tab")[..2], ["New tab", "Close tab"]);
         assert_eq!(order("nt")[0], "New tab");
         assert_eq!(order("wal"), ["Use walnut"]);
+        let split = ["Show a picture with light", "Split down"]
+            .map(|r| (r.to_owned(), ()))
+            .to_vec();
+        assert_eq!(rank("spl", split, 1)[0].0, "Split down");
         assert_eq!(order("").len(), 4);
         assert_eq!(rank("", rows, 2).len(), 2);
     }
