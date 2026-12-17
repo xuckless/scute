@@ -252,9 +252,16 @@ impl TermPane {
             }
             loop {
                 cx.background_executor().timer(period).await;
+                // Only while something blinks (a focused blinking caret, SGR 5 text): an idle pane draws nothing.
                 let alive = this.update(cx, |p, cx| {
-                    p.caret_on = !p.caret_on;
-                    cx.notify();
+                    let blinks = p.frame.as_ref().is_some_and(|f| {
+                        (p.had_focus && f.cursor.is_some_and(|c| c.blinking))
+                            || f.rows.iter().flatten().any(|r| r.look.blink)
+                    });
+                    if blinks || !p.caret_on {
+                        p.caret_on = !p.caret_on;
+                        cx.notify();
+                    }
                 });
                 if alive.is_err() {
                     break;
@@ -1163,6 +1170,7 @@ impl Render for TermPane {
         );
         let id = cx.entity_id();
         let caret_on = self.caret_on || !focused;
+        let blink_on = self.caret_on;
         let cursor_at = frame
             .as_ref()
             .and_then(|f| f.cursor)
@@ -1586,6 +1594,7 @@ impl Render for TermPane {
                                         &metrics,
                                         focused,
                                         cursor_at,
+                                        blink_on,
                                         thumb,
                                         px(lift),
                                         window,
