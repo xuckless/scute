@@ -24,7 +24,7 @@ use parallax_style::layout_id::LayoutIdExt as _;
 use parallax_style::transition::{Props, TransitionExt as _};
 use seesaw_config::{Chord, Platform, Rgb, Side, mix};
 use seesaw_session::{
-    Layout, SessionRow, Tuning, default_socket, install_zsh, open_best, reach, windows,
+    Layout, Link, SessionRow, Tuning, default_socket, install_zsh, open_best, reach, windows,
 };
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -129,6 +129,8 @@ pub struct Seesaw {
     made: usize,
     /// The sessions on the Rex server, read again each time the sessions menu opens.
     rex: Vec<SessionRow>,
+    /// A question from a Rex action (`rex.ui` pick) on show: its link, call id and prompt.
+    prompt: Option<(Link, String, serde_json::Value)>,
     /// The frame's material, once registered; `None` draws the frame colour.
     frame_shader: Option<ShaderId>,
     /// Steps the frame's field (ui.json `backdrop.fps`) while the window is in front.
@@ -218,6 +220,8 @@ enum Menu {
     Activity,
     /// Every action with its keys.
     Commands,
+    /// A question from a Rex action, hung from the sessions button.
+    Prompt,
 }
 
 /// What a bar button does when pressed: an action, or a menu hung from a corner.
@@ -237,7 +241,12 @@ enum Pick {
     Session(usize),
     /// A machine from `ui.json` `rex.hosts`.
     Host(usize),
+    /// An item of Rex's question, by its place.
+    Answer(usize),
 }
+
+/// Rex's item pictures we draw with our own icons; the rest go without.
+const PROMPT_ICONS: [&str; 5] = ["terminal", "globe", "branch", "code", "package"];
 
 /// How narrow and how wide the side rail may be dragged.
 const RAIL_MIN: Pixels = g(40.);
@@ -362,6 +371,7 @@ impl Seesaw {
             menu: None,
             made: 0,
             rex: Vec::new(),
+            prompt: None,
             frame_shader: cx
                 .register_material_shader(include_str!("shaders/frame.wgsl"))
                 .inspect_err(|e| log::warn!("frame shader: {e}"))
@@ -689,6 +699,40 @@ impl Seesaw {
                     .collect()
             }
             Menu::Commands => ACTIONS.iter().filter_map(|(name, ..)| item(name)).collect(),
+            Menu::Prompt => {
+                let Some((_, _, p)) = &self.prompt else {
+                    return Vec::new();
+                };
+                let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_owned();
+                let items = p["items"].as_array().cloned().unwrap_or_default();
+                let rows = items.into_iter().enumerate().map(|(i, it)| Row::Item {
+                    icon: PROMPT_ICONS
+                        .into_iter()
+                        .find(|n| it["icon"] == *n)
+                        .unwrap_or(""),
+                    label: text(&it["title"]).into(),
+                    keys: text(&it["detail"]),
+                    on: false,
+                    pick: Pick::Answer(i),
+                });
+                [Row::Head(text(&p["title"]).into())]
+                    .into_iter()
+                    .chain(rows)
+                    .collect()
+            }
+        }
+    }
+
+    /// Answers Rex's question on show, if one is: `{"ids": [...]}`, or `{"cancelled": true}` when it is closed.
+    fn answer(&mut self, result: serde_json::Value, cx: &mut Context<Self>) {
+        if let Some((link, call, _)) = self.prompt.take() {
+            cx.background_executor()
+                .spawn(async move {
+                    if let Err(e) = link.reply(&call, Ok(result)).await {
+                        log::warn!("Rex prompt: {e}");
+                    }
+                })
+                .detach();
         }
     }
 
@@ -701,6 +745,12 @@ impl Seesaw {
                 cx.notify()
             }
             Pick::Tab(i) => self.select(i, window, cx),
+            Pick::Answer(i) => {
+                let id = (self.prompt.as_ref()).map(|(_, _, p)| p["items"][i]["id"].clone());
+                if let Some(id) = id {
+                    self.answer(serde_json::json!({ "ids": [id] }), cx);
+                }
+            }
             Pick::Session(i) => {
                 let Some(id) = self.rex.get(i).map(|s| s.id.clone()) else {
                     return;
@@ -742,8 +792,8 @@ impl Seesaw {
 
     /// Lets Rex drive this window: our actions as `seesaw.<name>` for its CLI and keymap, and `client.url.open`
     /// (`rex open`, and `$BROWSER` in Rex terminals): a web page opens in the browser, a file on the terminal's
-    /// machine comes over through its block first. Rex's prompts get `not_supported` until there is a panel for
-    /// them, so other apps keep showing them.
+    /// machine comes over through its block first; and Rex's questions: a pick of one item shows as a menu, the
+    /// rest get `not_supported`, so other apps keep showing them.
     fn serve_rex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         const OPEN: &str = "client.url.open";
         let link = (self.tabs.iter().flat_map(|t| t.root.panes()))
@@ -810,8 +860,30 @@ impl Seesaw {
                     ("client_perform_requested", None) => {
                         Err(("not_supported", "Seesaw has no such action"))
                     }
+                    // A pick of one item shows as a menu, answered when picked or closed; the rest we can't show yet.
+                    ("client_prompt_requested", _)
+                        if p["prompt"]["kind"] == "pick" && p["prompt"]["multiple"] != true =>
+                    {
+                        let ask = (link.clone(), call, p["prompt"].clone());
+                        let _ = this.update(cx, |s, cx| {
+                            s.answer(serde_json::json!({ "cancelled": true }), cx);
+                            (s.prompt, s.menu) = (Some(ask), Some(Menu::Prompt));
+                            cx.notify()
+                        });
+                        continue;
+                    }
+                    ("client_prompt_ended", _) => {
+                        let _ = this.update(cx, |s, cx| {
+                            if s.prompt.as_ref().is_some_and(|(_, c, _)| *c == call) {
+                                s.prompt = None;
+                                s.menu = s.menu.filter(|m| *m != Menu::Prompt);
+                                cx.notify()
+                            }
+                        });
+                        continue;
+                    }
                     ("client_prompt_requested", _) => {
-                        Err(("not_supported", "Seesaw shows no prompts yet"))
+                        Err(("not_supported", "Seesaw shows only pick prompts"))
                     }
                     _ => continue,
                 };
@@ -1287,9 +1359,15 @@ impl Render for Seesaw {
                       label: &'static str,
                       press: Press,
                       cx: &mut Context<Self>| {
-            let open = matches!(press, Press::Open(m, _) if self.menu == Some(m));
-            let menu = match press {
-                Press::Open(m, corner) if open => Some(crate::menu::panel(
+            // Rex's questions hang from the sessions button.
+            let shown = match (press, self.menu) {
+                (Press::Open(Menu::Sessions, _), Some(Menu::Prompt)) => Some(Menu::Prompt),
+                (Press::Open(m, _), Some(o)) if m == o => Some(o),
+                _ => None,
+            };
+            let open = shown.is_some();
+            let menu = match (press, shown) {
+                (Press::Open(_, corner), Some(m)) => Some(crate::menu::panel(
                     "menu",
                     &self.look,
                     self.menu_rows(m, cx),
@@ -1305,6 +1383,7 @@ impl Render for Seesaw {
                         move |_, cx| {
                             let _ = me.update(cx, |s, cx| {
                                 s.menu = None;
+                                s.answer(serde_json::json!({ "cancelled": true }), cx);
                                 cx.notify()
                             });
                         }
@@ -1539,6 +1618,7 @@ impl Render for Seesaw {
             .capture_key_down(cx.listener(|s, ev: &KeyDownEvent, _, cx| {
                 if s.menu.is_some() && ev.keystroke.key == "escape" {
                     s.menu = None;
+                    s.answer(serde_json::json!({ "cancelled": true }), cx);
                     cx.stop_propagation();
                     cx.notify()
                 }
