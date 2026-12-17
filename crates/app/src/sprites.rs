@@ -106,6 +106,10 @@ enum Sprite {
 /// The sprite for `ch`, if we draw it.
 fn sprite(ch: char) -> Option<Sprite> {
     let c = ch as u32;
+    // Most cells are text: out before any table is looked at.
+    if !matches!(c, 0x2500..=0x28FF | 0xE0B0..=0xE0BF | 0x1FB00..=0x1FB3B) {
+        return None;
+    }
     let weight = |b: u8| match b {
         b'l' => 1,
         b'h' => 2,

@@ -676,7 +676,7 @@ impl Render for TermPane {
                                 let _ = this.update(cx, |p, _| p.fit(bounds, &metrics));
                                 window.insert_hitbox(bounds, HitboxBehavior::Normal)
                             },
-                            move |bounds, hitbox, window, _cx| {
+                            move |bounds, hitbox, window, cx| {
                                 // Text under the pointer reads as selectable, unless the program has the mouse.
                                 if !tracking {
                                     window.set_cursor_style(CursorStyle::IBeam, &hitbox);
@@ -725,7 +725,7 @@ impl Render for TermPane {
                                 if let Some(frame) = frame {
                                     paint(
                                         &frame, &look, bounds, &metrics, focused, cursor_at, span,
-                                        window,
+                                        window, cx,
                                     );
                                 }
                             },

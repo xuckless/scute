@@ -6,8 +6,8 @@
 use crate::look::{Look, hsla, vt};
 use crate::metrics::Metrics;
 use parallax::gpui::{
-    Bounds, CornerShape, Corners, Hsla, PathBuilder, Pixels, Rgba, TextRun, Window, fill, point,
-    px, size,
+    App, Bounds, CornerShape, Corners, DecorationRun, Hsla, LineLayout, PathBuilder, Pixels, Rgba,
+    ShapedGlyph, ShapedRun, TextAlign, TextRun, Window, fill, point, px, size,
 };
 use seesaw_vt::{CursorShape, Frame, Line, Run};
 
@@ -71,6 +71,7 @@ pub fn paint(
     cursor_at: Option<(f32, f32)>,
     span: (u64, u64, u64),
     window: &mut Window,
+    cx: &mut App,
 ) {
     let started = std::time::Instant::now();
     let t = &look.ui.kind;
@@ -270,6 +271,9 @@ pub fn paint(
     // The text, a row at a time, and the lines over, under and through it.
     let sz = px(m.size);
     let stroke = m.stroke as f32;
+    // The four faces, made once a frame: plain, italic, bold, bold italic.
+    let fonts =
+        [(false, false), (false, true), (true, false), (true, true)].map(|(b, i)| look.mono(b, i));
     let mut text = String::new();
     // Where each cell's text starts in the row's text: (byte, column, columns, run).
     let mut marks: Vec<(usize, u16, u16, usize)> = Vec::new();
@@ -291,7 +295,7 @@ pub fn paint(
             text.push_str(&run.text);
             shaped.push(TextRun {
                 len: run.text.len(),
-                font: look.mono(run.look.bold, run.look.italic),
+                font: fonts[usize::from(run.look.bold) * 2 + usize::from(run.look.italic)].clone(),
                 color: inks[i],
                 background_color: None,
                 underline: None,
@@ -374,48 +378,81 @@ pub fn paint(
         if text.trim().is_empty() {
             continue;
         }
-        let layout = window
+        let shaped = window
             .text_system()
             .layout_line(text.as_str(), sz, &shaped, None);
-        for shaped_run in &layout.runs {
-            for glyph in shaped_run.glyphs.iter() {
-                let i = marks.partition_point(|mark| mark.0 <= glyph.index);
-                let Some(&(start, col, cols, r)) = i.checked_sub(1).and_then(|i| marks.get(i))
-                else {
-                    continue;
-                };
-                let ch = text[start..].chars().next().unwrap_or(' ');
-                if runs[r].look.invisible || ch == ' ' {
-                    continue;
-                }
-                let under_cursor = inked.is_some_and(|cur| {
-                    usize::from(cur.row) == y && cur.col >= col && cur.col < col + cols
-                });
-                let ink = if under_cursor { ink_under } else { inks[r] };
-                if crate::sprites::ours(ch) {
-                    continue;
-                }
-                let x = f32::from(col) * w;
-                // A glyph narrower or wider than its cells (a wide character, an emoji) sits centred in them.
-                let pad = if cols == 1 {
-                    m.pad as f32
-                } else {
-                    let advance = window
-                        .text_system()
-                        .advance(shaped_run.font_id, sz, ch)
-                        .map_or(w * f32::from(cols), |a| f32::from(a.width) * s);
-                    ((w * f32::from(cols) - advance) / 2.).round()
-                };
-                let origin = at(x + pad, y0 + m.baseline as f32) + point(px(0.), glyph.position.y);
-                let painted = if glyph.is_emoji {
-                    window.paint_emoji(origin, shaped_run.font_id, glyph.id, sz)
-                } else {
-                    window.paint_glyph(origin, shaped_run.font_id, glyph.id, sz, ink)
-                };
-                if let Err(e) = painted {
-                    log::warn!("glyph: {e:?}");
-                }
+        // The shaped glyphs, each moved to its own cell (whole device pixels), without the spaces and our sprites;
+        // the baseline is the row's (`Metrics`), so GPUI paints them where we say, a run at a time.
+        let place = |glyph: &ShapedGlyph, font_id| {
+            let i = marks.partition_point(|mark| mark.0 <= glyph.index);
+            let &(start, col, cols, r) = marks.get(i.checked_sub(1)?)?;
+            let ch = text[start..].chars().next()?;
+            if runs[r].look.invisible || ch == ' ' || crate::sprites::ours(ch) {
+                return None;
             }
+            // A glyph narrower or wider than its cells (a wide character, an emoji) sits centred in them.
+            let pad = if cols == 1 {
+                m.pad as f32
+            } else {
+                let advance = window
+                    .text_system()
+                    .advance(font_id, sz, ch)
+                    .map_or(w * f32::from(cols), |a| f32::from(a.width) * s);
+                ((w * f32::from(cols) - advance) / 2.).round()
+            };
+            Some(ShapedGlyph {
+                position: point(px((f32::from(col) * w + pad) / s), glyph.position.y),
+                ..glyph.clone()
+            })
+        };
+        let placed = LineLayout {
+            font_size: sz,
+            width: px(f32::from(frame.cols) * w / s),
+            ascent: px(m.baseline as f32 / s),
+            descent: px((h - m.baseline as f32) / s),
+            runs: shaped
+                .runs
+                .iter()
+                .map(|run| ShapedRun {
+                    font_id: run.font_id,
+                    glyphs: run
+                        .glyphs
+                        .iter()
+                        .filter_map(|g| place(g, run.font_id))
+                        .collect(),
+                })
+                .collect(),
+            len: text.len(),
+        };
+        // Each cell's ink, the cursor's cell in the colour under a block.
+        let mut decorations: Vec<DecorationRun> = Vec::with_capacity(runs.len() + 2);
+        for (n, &(start, col, cols, r)) in marks.iter().enumerate() {
+            let end = marks.get(n + 1).map_or(text.len(), |next| next.0);
+            let under_cursor = inked.is_some_and(|cur| {
+                usize::from(cur.row) == y && cur.col >= col && cur.col < col + cols
+            });
+            let color = if under_cursor { ink_under } else { inks[r] };
+            match decorations.last_mut() {
+                Some(last) if last.color == color => last.len += (end - start) as u32,
+                _ => decorations.push(DecorationRun {
+                    len: (end - start) as u32,
+                    color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                }),
+            }
+        }
+        if let Err(e) = placed.paint(
+            at(0., y0),
+            px(h / s),
+            TextAlign::Left,
+            None,
+            &decorations,
+            window,
+            cx,
+        ) {
+            log::warn!("row {y}: {e:?}");
         }
     }
     log::debug!(
