@@ -1,22 +1,32 @@
 //! The design every window draws, as one global: a setting changed here (or in its file) redraws the whole app.
 
-use parallax::gpui::{App, BorrowAppContext as _, Global};
+use parallax::gpui::{App, AppContext as _, BorrowAppContext as _, Global, Task};
 use seesaw_config::Design;
 use seesaw_config::store::{Store, config_dir};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::time::Duration;
 
-/// The settings store. Windows `observe_global::<Live>` and take `design(cx)` again.
-pub struct Live(Store);
+/// The settings store, and the save waiting to happen. Windows `observe_global::<Live>` and take `design(cx)` again.
+pub struct Live(Store, Option<Task<()>>);
 impl Global for Live {}
 
 /// How often the files are looked at for a change made in an editor.
 const LOOK_EVERY: Duration = Duration::from_millis(700);
+/// How long a change waits to be written, so a scrub writes once when it rests.
+const SAVE_AFTER: Duration = Duration::from_millis(300);
 
 /// Loads the person's config folder and follows changes to its files.
 pub fn start(cx: &mut App) -> Result<(), serde_json::Error> {
     install(config_dir(), cx)?;
+    // A change still waiting to be written goes out as the app quits.
+    cx.on_app_quit(|cx| {
+        if let Err(e) = cx.global_mut::<Live>().0.flush() {
+            log::warn!("settings not saved: {e}");
+        }
+        async {}
+    })
+    .detach();
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(LOOK_EVERY).await;
@@ -35,7 +45,7 @@ pub fn start(cx: &mut App) -> Result<(), serde_json::Error> {
 pub fn install(dir: Option<PathBuf>, cx: &mut App) -> Result<(), serde_json::Error> {
     let (store, bad) = Store::load(dir)?;
     warn(bad);
-    cx.set_global(Live(store));
+    cx.set_global(Live(store, None));
     Ok(())
 }
 
@@ -57,10 +67,21 @@ pub fn value<'a>(cx: &'a App, path: &str) -> (Option<&'a Value>, Option<&'a Valu
 
 /// Changes one setting everywhere and saves it; the error says why it can't be.
 pub fn set(cx: &mut App, path: &str, value: Value) -> Result<(), String> {
-    cx.update_global::<Live, _>(|s, _| s.0.set(path, value))
+    cx.update_global::<Live, _>(|s, _| s.0.set(path, value))?;
+    let save = cx.spawn(async move |cx| {
+        cx.background_executor().timer(SAVE_AFTER).await;
+        cx.update(|cx| {
+            if let Err(e) = cx.global_mut::<Live>().0.flush() {
+                log::warn!("settings not saved: {e}");
+            }
+        });
+    });
+    cx.global_mut::<Live>().1 = Some(save);
+    Ok(())
 }
 
 /// Back to the shipped value of a setting, a section or a whole file.
 pub fn reset(cx: &mut App, path: &str) -> Result<(), String> {
-    cx.update_global::<Live, _>(|s, _| s.0.reset(path))
+    let shipped = value(cx, path).1.cloned().unwrap_or(Value::Null);
+    set(cx, path, shipped)
 }

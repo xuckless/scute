@@ -1,0 +1,305 @@
+//! The settings pane as data: every value of every data file walked into rows, each with the control that edits it.
+//! A field another file grows shows up here by itself; `data/settings.json` only adds names, help, ranges and choices.
+
+use serde::Deserialize;
+use serde_json::{Map, Value};
+
+pub const DEFAULT_SETTINGS: &str = include_str!("../../../data/settings.json");
+
+/// The control a row wears.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Kind {
+    /// A heading over the rows under it (an object).
+    Group,
+    /// A list of items, added, removed and moved (an array); its items follow as rows of their own.
+    List,
+    Switch,
+    Number,
+    Text,
+    Colour,
+    Choice,
+    /// Four numbers: a cubic Bézier's two handles.
+    Bezier,
+    Key,
+    Font,
+    Icon,
+}
+
+/// What `settings.json` says about the paths a pattern matches (`*` is any one part).
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Meta {
+    pub name: Option<String>,
+    /// Shown on hover only.
+    pub help: Option<String>,
+    pub kind: Option<Kind>,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub step: Option<f64>,
+    pub choices: Vec<String>,
+    pub unit: Option<String>,
+    /// A number with a shuffle glyph that picks a random value.
+    pub shuffle: bool,
+    /// An object whose keys are the person's (hosts, commands): keys can be added and taken away.
+    pub map: bool,
+    /// Left out of the pane.
+    pub hidden: bool,
+}
+
+/// A section in the pane's rail.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Section {
+    /// The path its rows start with (`ui/backdrop`, `trust`).
+    pub path: String,
+    pub name: String,
+    pub icon: String,
+}
+
+/// `settings.json`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Settings {
+    /// The rail, top to bottom; a path in none of them goes in a section named after its file.
+    pub sections: Vec<Section>,
+    /// (pattern, meta), merged in order: a later match wins field by field.
+    pub paths: Vec<(String, Value)>,
+    /// Shortcut groups, in order: (name, the actions in it). An action in none goes under `general`.
+    pub groups: Vec<(String, Vec<String>)>,
+    pub general: String,
+}
+
+/// One line of the pane.
+#[derive(Clone, Debug)]
+pub struct Row {
+    /// Its place in the files (`ui/backdrop/seed`).
+    pub path: String,
+    pub depth: usize,
+    pub kind: Kind,
+    pub meta: Meta,
+    /// The plain name shown.
+    pub name: String,
+}
+
+impl Settings {
+    pub fn parse(text: &str) -> Result<Settings, serde_json::Error> {
+        serde_json::from_str(text)
+    }
+
+    /// What the patterns say about `path`.
+    pub fn meta(&self, path: &str) -> Meta {
+        let mut out = Value::Object(Map::new());
+        for (pattern, meta) in &self.paths {
+            if matches(pattern, path) {
+                out = crate::store::merge(&out, meta);
+            }
+        }
+        serde_json::from_value(out).unwrap_or_default()
+    }
+
+    /// The section a path is in: the longest section path it starts with, else its file.
+    pub fn section<'a>(&'a self, path: &'a str) -> &'a str {
+        self.sections
+            .iter()
+            .filter(|s| path == s.path || path.starts_with(&format!("{}/", s.path)))
+            .max_by_key(|s| s.path.len())
+            .map_or_else(|| path.split('/').next().unwrap_or(path), |s| &s.path)
+    }
+
+    /// Every row under `path`, whose value is `value`.
+    pub fn walk(&self, path: &str, value: &Value) -> Vec<Row> {
+        let mut rows = Vec::new();
+        self.walk_into(path, value, 0, None, &mut rows);
+        rows
+    }
+
+    fn walk_into(
+        &self,
+        path: &str,
+        value: &Value,
+        depth: usize,
+        name: Option<String>,
+        out: &mut Vec<Row>,
+    ) {
+        let meta = self.meta(path);
+        if meta.hidden {
+            return;
+        }
+        let key = path.rsplit('/').next().unwrap_or(path);
+        let name = meta.name.clone().or(name).unwrap_or_else(|| words(key));
+        let kind = meta.kind.unwrap_or(match value {
+            Value::Object(_) => Kind::Group,
+            Value::Array(_) => Kind::List,
+            Value::Bool(_) => Kind::Switch,
+            Value::Number(_) => Kind::Number,
+            _ if !meta.choices.is_empty() => Kind::Choice,
+            Value::String(s) if s.starts_with('#') && crate::Rgb::parse(s).is_some() => {
+                Kind::Colour
+            }
+            _ => Kind::Text,
+        });
+        out.push(Row {
+            path: path.to_owned(),
+            depth,
+            kind,
+            meta,
+            name,
+        });
+        let kids: Vec<(String, &Value)> = match (kind, value) {
+            (Kind::Group, Value::Object(m)) => m.iter().map(|(k, v)| (k.clone(), v)).collect(),
+            (Kind::List, Value::Array(a)) => a
+                .iter()
+                .enumerate()
+                .map(|(i, v)| (i.to_string(), v))
+                .collect(),
+            _ => Vec::new(),
+        };
+        for (k, v) in kids {
+            // An item of a list is named by its own `name` when it has one (a theme).
+            let named = v.get("name").and_then(Value::as_str).map(str::to_owned);
+            let item = (kind == Kind::List).then(|| format!("Item {}", k));
+            self.walk_into(&join(path, &k), v, depth + 1, named.or(item), out);
+        }
+    }
+}
+
+/// `path` and one more part, escaped as a JSON pointer escapes it.
+pub fn join(path: &str, key: &str) -> String {
+    format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"))
+}
+
+/// A key as plain words: `dotStrength` and `local_files` become "Dot strength" and "Local files".
+pub fn words(key: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in key.chars().enumerate() {
+        match c {
+            '_' | '-' => out.push(' '),
+            c if i == 0 => out.extend(c.to_uppercase()),
+            c if c.is_uppercase() => {
+                out.push(' ');
+                out.extend(c.to_lowercase())
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Whether `path` fits `pattern` part for part, `*` fitting any one part.
+pub fn matches(pattern: &str, path: &str) -> bool {
+    let (mut p, mut q) = (pattern.split('/'), path.split('/'));
+    loop {
+        match (p.next(), q.next()) {
+            (None, None) => return true,
+            (Some(a), Some(b)) if a == "*" || a == b => {}
+            _ => return false,
+        }
+    }
+}
+
+/// A number's (min, max, step) from its meta, else guessed from the value it ships with.
+pub fn range(meta: &Meta, shipped: f64) -> (f64, f64, f64) {
+    let whole = shipped.fract() == 0.;
+    let a = shipped.abs();
+    let guess = if a == 0. || (a <= 1. && !whole) {
+        1.
+    } else {
+        (a * 4.).max(1.)
+    };
+    let max = meta.max.unwrap_or(guess);
+    let min = meta.min.unwrap_or(if shipped < 0. { -guess } else { 0. });
+    let step = meta
+        .step
+        .unwrap_or(if whole && max - min > 2. { 1. } else { 0.01 });
+    (min, max, step)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::FILES;
+
+    fn leaves(path: String, v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::Object(m) if !m.is_empty() => {
+                m.iter().for_each(|(k, v)| leaves(join(&path, k), v, out))
+            }
+            Value::Array(a) if !a.is_empty() => a
+                .iter()
+                .enumerate()
+                .for_each(|(i, v)| leaves(join(&path, &i.to_string()), v, out)),
+            _ => out.push(path),
+        }
+    }
+
+    #[test]
+    fn every_leaf_is_a_row_with_a_control() {
+        let s = Settings::parse(DEFAULT_SETTINGS).unwrap();
+        for (file, text) in FILES {
+            let value: Value = serde_json::from_str(text).unwrap();
+            let rows = s.walk(file, &value);
+            let mut all = Vec::new();
+            leaves(file.to_owned(), &value, &mut all);
+            for path in all {
+                let parts: Vec<&str> = path.split('/').collect();
+                // Left out on purpose: the path, or one it is inside, is hidden.
+                let hidden = (1..=parts.len()).any(|n| s.meta(&parts[..n].join("/")).hidden);
+                // Edited whole by a row it is inside (a Bézier).
+                let whole = rows.iter().any(|r| {
+                    path.starts_with(&format!("{}/", r.path))
+                        && !matches!(r.kind, Kind::Group | Kind::List)
+                });
+                // An empty map takes new keys.
+                let row = rows.iter().find(|r| r.path == path);
+                assert!(
+                    hidden || whole || row.is_some_and(|r| r.kind != Kind::Group || r.meta.map),
+                    "{path} has no control"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rows_take_their_kind() {
+        let s = Settings::parse(DEFAULT_SETTINGS).unwrap();
+        let ui: Value = serde_json::from_str(crate::DEFAULT_UI).unwrap();
+        let themes: Value = serde_json::from_str(crate::DEFAULT_THEMES).unwrap();
+        let rows: Vec<Row> = [s.walk("ui", &ui), s.walk("themes", &themes)].concat();
+        let kind = |p: &str| rows.iter().find(|r| r.path == p).map(|r| r.kind);
+        let table = [
+            ("ui/type/size", Kind::Number),
+            ("ui/tabs/lastLine", Kind::Switch),
+            ("ui/tabs/side", Kind::Choice),
+            ("ui/motion/out", Kind::Bezier),
+            ("ui/keys/newTab", Kind::Key),
+            ("ui/type/text", Kind::Font),
+            ("ui/type/monoFallbacks", Kind::List),
+            ("themes/0/accent", Kind::Colour),
+            ("themes/0", Kind::Group),
+        ];
+        for (path, want) in table {
+            assert_eq!(kind(path), Some(want), "{path}");
+        }
+    }
+
+    #[test]
+    fn names_and_patterns() {
+        let table = [
+            ("dotStrength", "Dot strength"),
+            ("local_files", "Local files"),
+            ("fps", "Fps"),
+        ];
+        for (key, want) in table {
+            assert_eq!(words(key), want);
+        }
+        let table = [
+            ("ui/keys/*", "ui/keys/newTab", true),
+            ("ui/keys/*", "ui/keys", false),
+            ("themes/*/name", "themes/3/name", true),
+            ("ui/type", "ui/types", false),
+        ];
+        for (pattern, path, want) in table {
+            assert_eq!(matches(pattern, path), want, "{pattern} {path}");
+        }
+    }
+}

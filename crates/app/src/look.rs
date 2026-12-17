@@ -203,15 +203,25 @@ const CAPS: &[(fn(&Chord) -> bool, &str)] = &[
     (|c| c.super_, "⌘"),
 ];
 
-/// The keycaps for an action's binding, as `ui.json` names it; none when it has no binding.
-pub fn caps(chords: &[(String, Chord)], action: &str) -> Vec<String> {
-    let Some((_, chord)) = chords.iter().find(|(n, _)| n == action) else {
-        return Vec::new();
-    };
+/// The keycaps for one chord: its modifiers in order, then the key.
+pub fn keycaps(chord: &Chord) -> Vec<String> {
+    let mut key = chord.key.chars();
     CAPS.iter()
         .filter(|(on, _)| on(chord))
         .map(|(_, cap)| (*cap).to_owned())
         // A key's name as written on its cap: a letter as one capital, a word in sentence case ("Tab", "Enter").
-        .chain([chord.key[..1].to_uppercase() + &chord.key[1..]])
+        .chain(
+            key.next()
+                .map(|first| first.to_uppercase().chain(key).collect()),
+        )
         .collect()
+}
+
+/// The keycaps for an action's first binding, as `ui.json` names it; none when it has no binding.
+pub fn caps(chords: &[(String, Chord)], action: &str) -> Vec<String> {
+    chords
+        .iter()
+        .find(|(n, _)| n == action)
+        .map(|(_, chord)| keycaps(chord))
+        .unwrap_or_default()
 }

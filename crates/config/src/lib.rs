@@ -4,6 +4,7 @@
 
 pub mod see;
 pub mod store;
+pub mod walk;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -248,7 +249,29 @@ pub struct Ui {
     pub inlay: InlayUi,
     pub motion: Motion,
     pub backdrop: Backdrop,
-    pub keys: BTreeMap<String, String>,
+    /// Action → its bindings, one spec or several (`"mod+k"` or `["mod+k", "f1"]`); `""` leaves it unbound.
+    pub keys: BTreeMap<String, Keys>,
+}
+
+/// One action's key bindings in `ui.json`: a spec or a list of them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Keys {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl Keys {
+    /// The specs in order, empty ones (unbound) left out.
+    pub fn specs(&self) -> Vec<&str> {
+        match self {
+            Keys::One(s) => vec![s.as_str()],
+            Keys::Many(v) => v.iter().map(String::as_str).collect(),
+        }
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect()
+    }
 }
 
 /// The frame's living background (`shaders/frame.wgsl`): a cloud field, dithered where thin and ASCII where dense.
@@ -527,15 +550,50 @@ impl Chord {
         }
         Some(c)
     }
+
+    /// The spec `parse` reads back as this chord, in the portable `mod` form when it fits so one file serves
+    /// every platform.
+    pub fn spec(&self, platform: Platform) -> String {
+        let c = self;
+        let parts = match platform {
+            Platform::Other if c.ctrl && c.shift => [
+                (true, "mod"),
+                (c.alt, "shift"),
+                (c.super_, "super"),
+                (false, ""),
+            ],
+            Platform::Mac if c.super_ => [
+                (true, "mod"),
+                (c.ctrl, "ctrl"),
+                (c.alt, "alt"),
+                (c.shift, "shift"),
+            ],
+            _ => [
+                (c.ctrl, "ctrl"),
+                (c.alt, "alt"),
+                (c.shift, "shift"),
+                (c.super_, "super"),
+            ],
+        };
+        parts
+            .iter()
+            .filter(|(on, _)| *on)
+            .map(|(_, m)| *m)
+            .chain([c.key.as_str()])
+            .collect::<Vec<_>>()
+            .join("+")
+    }
 }
 
 impl Ui {
-    /// Every key binding as (action, chord). Bindings that don't parse are left out and named in the error list.
+    /// Every key binding as (action, chord), an action once per binding in order. Bindings that don't parse are
+    /// left out and named in the error list.
     pub fn chords(&self, platform: Platform) -> (Vec<(String, Chord)>, Vec<String>) {
         let mut bad = Vec::new();
         let ok = self
             .keys
             .iter()
+            .flat_map(|(action, keys)| keys.specs().into_iter().map(move |spec| (action, spec)))
             .filter_map(|(action, spec)| {
                 let chord = Chord::parse(spec, platform);
                 if chord.is_none() {
@@ -545,5 +603,52 @@ impl Ui {
             })
             .collect();
         (ok, bad)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn specs_round_trip() {
+        let design = Design::defaults().unwrap();
+        let bundled = design.ui.keys.values().flat_map(Keys::specs);
+        let extra = [
+            "ctrl+c",
+            "alt+x",
+            "shift+tab",
+            "ctrl+shift+escape",
+            "mod++",
+            "super+k",
+        ];
+        for spec in bundled.chain(extra) {
+            for platform in [Platform::Mac, Platform::Other] {
+                let chord = Chord::parse(spec, platform).unwrap();
+                let back = chord.spec(platform);
+                assert_eq!(
+                    Chord::parse(&back, platform),
+                    Some(chord),
+                    "{platform:?}: {spec} -> {back}"
+                );
+                if spec.starts_with("mod") {
+                    assert_eq!(back, spec, "{platform:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn keys_one_or_many() {
+        let rows: [(&str, &[&str]); 4] = [
+            (r#""mod+k""#, &["mod+k"]),
+            (r#""""#, &[]),
+            (r#"["mod+k", "", "f1"]"#, &["mod+k", "f1"]),
+            ("[]", &[]),
+        ];
+        for (json, want) in rows {
+            let keys: Keys = serde_json::from_str(json).unwrap();
+            assert_eq!(keys.specs(), want, "{json}");
+        }
     }
 }
