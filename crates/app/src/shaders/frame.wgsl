@@ -4,20 +4,35 @@
 // is a whole block of device pixels and the field is sampled once per block, so nothing is smeared at any scale; the
 // field moves in whole steps of time, so it ticks like a display instead of blurring.
 //
+// On the frame it also casts the shadows of what floats over it, by tracing rays: from each point of the frame toward
+// a soft light above (an area light, sampled), and over the sky (ambient occlusion, cosine-weighted). A ray is
+// blocked where it passes through a floating shape at that shape's height. Nothing is a blurred box: the penumbra
+// widens with height and the contact darkens where a shape is close, as it does under real light.
+//
 // params
-//   0  top colour, a x origin     1  bottom colour, a y origin (where this element sits in the window, logical px, so
-//                                    the frame and the sheet show one field)
-//   2  x light, y vignette, z 1 / zoom (field cycles per logical px), w unit (device px per block)
-//   3  dot tone rgb, a strength            4  glyph tone rgb, a strength (0: dots only)
-//   5  x time steps per second, y drift (logical px per second), z field threshold, w ascii threshold
-//   6  the calm rect (x, y, w, h, logical px): the field fades under it so labels there stay quiet
-//   7  rgb accent, a accent strength at the densest glyphs
+//   0  top colour, a unit (device px per block)        1  bottom colour, a 1 / field size (cycles per logical px)
+//   2  x light, y vignette, z time steps per second, w drift (logical px per second)
+//   3  dot tone rgb, a strength                         4  glyph tone rgb, a strength (0: dots only, the sheet)
+//   5  x dots from, y glyphs from (field density), z the sheet's corner radius, w shadow strength
+//   6  frame: the sheet (x, y, w, h, logical px, in this element)     sheet: x, y where this element sits in the frame
+//   7  frame: the tab pill (x, y, w, h)                                 sheet: unused
 
 const GLYPHS = array<u32, 10>(0u, 4194304u, 4194432u, 14336u, 459200u, 145536u, 4897444u, 11512810u, 20288345u,
     520838702u);
 const CELL = vec2<f32>(6.0, 8.0);
 // Blocks per glyph pixel: a glyph is 10 x 12 device px at 1x, big enough to read as a character, still whole pixels.
 const GLYPH_PIXEL = 2.0;
+// What floats, and how high (logical px): the sheet well up, the pill just off the frame. The pill is frosted glass:
+// it stops part of the light, not all.
+const SHEET_HEIGHT = 18.0;
+const PILL_HEIGHT = 4.0;
+const PILL_RADIUS = 12.0;
+const PILL_STOPS = 0.5;
+// The light: high and a little to the left (x right, y down, z up), as wide as a soft window light.
+const LIGHT = vec3<f32>(-0.18, -0.42, 1.0);
+const LIGHT_SPREAD = 0.2;
+const KEY_RAYS = 24;
+const SKY_RAYS = 16;
 
 fn hash(p: vec2<f32>) -> f32 {
     let q = fract(p * vec2<f32>(0.1031, 0.1030));
@@ -69,15 +84,58 @@ fn bayer(b: vec2<u32>) -> f32 {
     return (f32(v) + 0.5) / 64.0;
 }
 
+// How much of a ray from `p` along `dir` (z up) a rounded rect at `height` stops: 0 to 1, with the rect's edge
+// antialiased over one px where the ray crosses its plane.
+fn blocked(p: vec2<f32>, dir: vec3<f32>, rect: vec4<f32>, radius: f32, height: f32) -> f32 {
+    let q = p + dir.xy / max(dir.z, 0.05) * height;
+    let half = rect.zw * 0.5;
+    let d = sd_rounded_rect(q - rect.xy - half, half, min(radius, min(half.x, half.y)));
+    return clamp(0.5 - d, 0.0, 1.0);
+}
+
+// The light that reaches `p` past both shapes: the key light (rays spread over its disc, a golden-angle spiral) and
+// the sky (cosine-weighted rays over the hemisphere). 1 is fully lit.
+fn lit(p: vec2<f32>, sheet: vec4<f32>, sheet_radius: f32, pill: vec4<f32>) -> vec2<f32> {
+    let key_dir = normalize(LIGHT);
+    let side = normalize(cross(key_dir, vec3<f32>(0.0, 0.0, 1.0)) + vec3<f32>(1e-4, 0.0, 0.0));
+    let up = cross(side, key_dir);
+    var key = 0.0;
+    for (var i = 0; i < KEY_RAYS; i++) {
+        let f = f32(i) + 0.5;
+        let r = sqrt(f / f32(KEY_RAYS)) * LIGHT_SPREAD;
+        let a = f * 2.3999632;
+        let dir = normalize(key_dir + side * (r * cos(a)) + up * (r * sin(a)));
+        let stop = max(blocked(p, dir, sheet, sheet_radius, SHEET_HEIGHT),
+            PILL_STOPS * blocked(p, dir, pill, PILL_RADIUS, PILL_HEIGHT));
+        key += 1.0 - stop;
+    }
+    var sky = 0.0;
+    for (var i = 0; i < SKY_RAYS; i++) {
+        let f = f32(i) + 0.5;
+        let u = f / f32(SKY_RAYS);
+        let a = f * 2.3999632;
+        let s = sqrt(u);
+        let dir = vec3<f32>(s * cos(a), s * sin(a), sqrt(1.0 - u));
+        let stop = max(blocked(p, dir, sheet, sheet_radius, SHEET_HEIGHT),
+            PILL_STOPS * blocked(p, dir, pill, PILL_RADIUS, PILL_HEIGHT));
+        sky += 1.0 - stop;
+    }
+    return vec2<f32>(key / f32(KEY_RAYS), sky / f32(SKY_RAYS));
+}
+
 fn material(i: MaterialInput) -> vec4<f32> {
-    let unit = max(i.params[2].w, 1.0);
-    // Blocks of `unit` device pixels, measured in blocks; a block's centre in logical px.
-    let origin = vec2<f32>(i.params[0].a, i.params[1].a);
-    let block = floor((i.local + origin) * i.scale / unit);
+    let unit = max(i.params[0].a, 1.0);
+    let frame = i.params[4].a > 0.0;
+    let origin = select(i.params[6].xy, vec2<f32>(0.0), frame);
+    let at = i.local + origin;
+    // Blocks of `unit` device pixels, counted from the window's corner.
+    let block = floor(at * i.scale / unit);
     let to_logical = unit / i.scale;
-    let t = floor(i.time * i.params[5].x) / max(i.params[5].x, 1.0);
-    let zoom = i.params[2].z;
-    let drift = i.params[5].y;
+    let fps = i.params[2].z;
+    let t = floor(i.time * fps) / max(fps, 1.0);
+    let zoom = i.params[1].a;
+    let drift = i.params[2].w;
+    let sheet = i.params[6];
 
     // Ground: the two frame colours top to bottom, lit from above, darker at the corners.
     let uv = i.local / i.size;
@@ -86,39 +144,41 @@ fn material(i: MaterialInput) -> vec4<f32> {
     let centred = uv * 2.0 - 1.0;
     colour *= 1.0 - i.params[2].y * smoothstep(0.5, 1.6, dot(centred, centred));
 
-    // Calm under the rect (the tab list): the field fades over a soft edge.
-    let calm_rect = i.params[6];
-    let half = calm_rect.zw * 0.5;
-    let inside = sd_rounded_rect(i.local + origin - calm_rect.xy - half, half, 12.0);
-    let calm = mix(0.75, 1.0, smoothstep(-24.0, 24.0, inside));
+    // The field calms over the rail (left of the sheet, below its top) so the tab names stay quiet.
+    let rail = select(0.0, smoothstep(sheet.x, sheet.x - 24.0, at.x) * smoothstep(sheet.y - 8.0, sheet.y + 16.0, at.y),
+        frame);
+    let calm = 1.0 - 0.45 * rail;
 
     // ASCII where the field is dense, one glyph per cell, read at the cell's centre.
     let glyph_block = floor(block / GLYPH_PIXEL);
     let cell = floor(glyph_block / CELL);
     let in_cell = glyph_block - cell * CELL;
     let cell_density = calm * cloud((cell + 0.5) * CELL * GLYPH_PIXEL * to_logical, zoom, t, drift);
-    let ascii_from = i.params[5].w;
-    let ascii = i.params[4].a > 0.0 && cell_density > ascii_from;
-    if (ascii && in_cell.x < 5.0 && in_cell.y < 6.0) {
-        let level = clamp((cell_density - ascii_from) / (1.0 - ascii_from) * 1.6, 0.0, 1.0);
-        let glyph = GLYPHS[u32(clamp(1.0 + level * 9.0, 1.0, 9.0))];
-        let bit = u32(in_cell.y) * 5u + (4u - u32(in_cell.x));
-        if (((glyph >> bit) & 1u) == 1u) {
-            let tone = mix(i.params[4].rgb, i.params[7].rgb, i.params[7].a * level * level);
-            colour = mix(colour, tone, i.params[4].a * (0.55 + 0.45 * level));
-        }
-        return vec4<f32>(colour, 1.0);
-    }
+    let dots_from = i.params[5].x;
+    let ascii_from = i.params[5].y;
+    let ascii = frame && cell_density > ascii_from;
     if (ascii) {
-        return vec4<f32>(colour, 1.0);
+        if (in_cell.x < 5.0 && in_cell.y < 6.0) {
+            let level = clamp((cell_density - ascii_from) / (1.0 - ascii_from) * 1.6, 0.0, 1.0);
+            let glyph = GLYPHS[u32(clamp(1.0 + level * 9.0, 1.0, 9.0))];
+            let bit = u32(in_cell.y) * 5u + (4u - u32(in_cell.x));
+            if (((glyph >> bit) & 1u) == 1u) {
+                colour = mix(colour, i.params[4].rgb, i.params[4].a * (0.55 + 0.45 * level));
+            }
+        }
+    } else {
+        // An ordered dither where it is thin: a dot when the density beats the block's Bayer threshold.
+        let density = calm * cloud((block + 0.5) * to_logical, zoom, t, drift);
+        let coverage = clamp((density - dots_from) / max(ascii_from - dots_from, 0.001), 0.0, 1.0) * 0.5;
+        if (coverage > bayer(vec2<u32>(block) & vec2<u32>(7u))) {
+            colour = mix(colour, i.params[3].rgb, i.params[3].a);
+        }
     }
 
-    // An ordered dither where it is thin: a dot when the density beats the block's Bayer threshold.
-    let density = calm * cloud((block + 0.5) * to_logical, zoom, t, drift);
-    let dots_from = i.params[5].z;
-    let coverage = clamp((density - dots_from) / max(ascii_from - dots_from, 0.001), 0.0, 1.0) * 0.5;
-    if (coverage > bayer(vec2<u32>(block) & vec2<u32>(7u))) {
-        colour = mix(colour, i.params[3].rgb, i.params[3].a);
+    if (frame) {
+        let light = lit(i.local, sheet, i.params[5].z, i.params[7]);
+        let shade = 1.0 - i.params[5].w * (1.0 - (0.6 * light.x + 0.4 * light.y));
+        colour *= shade;
     }
     return vec4<f32>(colour, 1.0);
 }

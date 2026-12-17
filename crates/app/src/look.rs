@@ -19,6 +19,7 @@ const MONO: &[&str] = &[
     "DejaVu Sans Mono",
 ];
 const BAR_HEIGHT: f32 = 40.;
+const BAR_INSET: f32 = 12.;
 
 pub fn hsla(c: Rgb) -> Hsla {
     rgb(c.u32()).into()
@@ -100,7 +101,9 @@ impl Look {
         c.accent = hsla(r.hover);
         c.accent_foreground = hsla(r.ink);
         c.danger = hsla(r.red);
-        c.border = hsla(r.line);
+        // No drawn borders from the look: Parallax's title bar draws its seam in this token, and our surfaces draw
+        // their own one-device-pixel hairlines where an edge is needed.
+        c.border = Hsla::transparent_black();
         c.input = hsla(r.well);
         c.ring = hsla(r.accent);
         c.selection = hsla(r.select);
@@ -123,6 +126,8 @@ impl Look {
         theme.text.mono_families = MONO;
         // A terminal wants its rows: a slimmer bar than GNOME's 46 px header.
         theme.layout.scaffold.title_bar_height = px(BAR_HEIGHT);
+        // The bar's inset is the body's (shell.rs `g(3.)`), so the bar's controls and the tabs share one column.
+        theme.layout.scaffold.title_bar_padding = px(BAR_INSET);
         // Our icons: one grid unit is a whole number of device pixels and the stroke is one unit, so every edge
         // lands on a pixel edge (icons.json). Parallax reads a 24 grid: the numbers in each drawing scale to it.
         let unit = self.scale.round().max(1.);

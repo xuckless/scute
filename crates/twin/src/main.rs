@@ -1,5 +1,5 @@
-//! `seesaw-twin out.png [width height scale seconds]`: the real window, drawn offscreen by the wgpu renderer
-//! (shaders and glass included, unlike the software compositor of `cargo parallax shot`), after `seconds` of life.
+//! `seesaw-twin out.png [width height scale seconds]`: the real window, drawn offscreen by the wgpu renderer, after
+//! `seconds` of life. `seesaw-twin roles`: every theme's colour roles as JSON, for design mockups (design/).
 
 use parallax::gpui::{AppContext as _, HeadlessAppContext, px, size};
 use parallax::widgets::Root;
@@ -13,6 +13,16 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |i: usize, d: f32| args.get(i).and_then(|a| a.parse().ok()).unwrap_or(d);
     let out = args.first().cloned().unwrap_or_else(|| "twin.png".into());
+    if out == "roles" {
+        let design = Design::defaults()?;
+        let all: serde_json::Map<String, serde_json::Value> = design
+            .themes
+            .iter()
+            .map(|t| Ok((t.name.clone(), serde_json::to_value(t.roles())?)))
+            .collect::<Result<_, serde_json::Error>>()?;
+        println!("{}", serde_json::Value::Object(all));
+        return Ok(());
+    }
     let (w, h, scale, secs) = (arg(1, 1180.), arg(2, 760.), arg(3, 1.25), arg(4, 1.5));
 
     let text = Arc::new(gpui_wgpu::CosmicTextSystem::new("Geist Plus"));

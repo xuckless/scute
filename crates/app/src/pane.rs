@@ -67,10 +67,20 @@ pub struct TermPane {
     pub life: Life,
     pub place: String,
     shown: Vec<Shown>,
+    /// The caret's half of its blink: shown or not. Output brings it back at once.
+    caret_on: bool,
     _pump: Task<()>,
+    _blink: Task<()>,
 }
 
 impl EventEmitter<PaneEvent> for TermPane {}
+
+/// `ui.json` `prompt.caret` → the shape a program's block cursor is drawn as.
+const CARETS: &[(&str, CursorShape)] = &[
+    ("bar", CursorShape::Bar),
+    ("block", CursorShape::Block),
+    ("underline", CursorShape::Underline),
+];
 
 /// The pane's right-click menu: (label, action, icon); an empty label is a separator. Add a row to add an item; its
 /// shortcut comes from the action's binding in `ui.json`.
@@ -122,8 +132,26 @@ impl TermPane {
                 }
             }
         });
+        let period = Duration::from_millis(look.ui.prompt.blink as u64);
+        let blink = cx.spawn(async move |this, cx| {
+            if period.is_zero() {
+                return;
+            }
+            loop {
+                cx.background_executor().timer(period).await;
+                let alive = this.update(cx, |p, cx| {
+                    p.caret_on = !p.caret_on;
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
         Self {
             term,
+            caret_on: true,
+            _blink: blink,
             place: pane.place.clone(),
             pane,
             frame: None,
@@ -221,6 +249,7 @@ impl TermPane {
     fn take(&mut self, out: Output) {
         match out {
             Output::Bytes(b) => {
+                self.caret_on = true;
                 for s in self.term.feed(&b) {
                     match s.kind {
                         Kind::See => {
@@ -420,22 +449,27 @@ impl Render for TermPane {
             Curves::EASE_OUT,
         );
         let id = cx.entity_id();
-        let cursor_at = frame.as_ref().and_then(|f| f.cursor).map(|c| {
-            (
-                window.animated(
-                    ("cursor-x", id.as_u64()),
-                    f32::from(c.col),
-                    glide.clone(),
-                    cx,
-                ),
-                window.animated(
-                    ("cursor-y", id.as_u64()),
-                    f32::from(c.row),
-                    glide.clone(),
-                    cx,
-                ),
-            )
-        });
+        let caret_on = self.caret_on || !focused;
+        let cursor_at = frame
+            .as_ref()
+            .and_then(|f| f.cursor)
+            .filter(|_| caret_on)
+            .map(|c| {
+                (
+                    window.animated(
+                        ("cursor-x", id.as_u64()),
+                        f32::from(c.col),
+                        glide.clone(),
+                        cx,
+                    ),
+                    window.animated(
+                        ("cursor-y", id.as_u64()),
+                        f32::from(c.row),
+                        glide.clone(),
+                        cx,
+                    ),
+                )
+            });
         let span = self.term.span();
 
         // Pictures `see` asked for, wherever their rows are on screen now.
@@ -609,10 +643,15 @@ fn paint(
         let hair = px(1. / scale);
         let bar = px((2. * scale).round() / scale);
         let soft = px(2.);
-        let shape = if focused {
-            c.shape
-        } else {
-            CursorShape::Hollow
+        // A program's block becomes our caret (`prompt.caret`): a thin insert, as a text editor's. A program that
+        // asks for a bar or an underline gets it.
+        let shape = match (focused, c.shape) {
+            (false, _) => CursorShape::Hollow,
+            (true, CursorShape::Block) => CARETS
+                .iter()
+                .find(|(name, _)| *name == look.ui.prompt.caret)
+                .map_or(CursorShape::Bar, |(_, shape)| *shape),
+            (true, shape) => shape,
         };
         let quad = |b: Bounds<Pixels>| fill(b, colour).corner_radii(soft);
         match shape {

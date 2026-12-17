@@ -1,23 +1,24 @@
 //! The window: our frame, the tab list and the sheet the active pane sits on. Every app key is an action named in
 //! `ui.json`; `ACTIONS` maps each name to what it does.
 
-use crate::look::{Look, caps, hsla};
-use crate::pane::{Life, PaneEvent, TermPane};
+use crate::look::{Look, hsla};
+use crate::pane::{PaneEvent, TermPane};
 use parallax::gpui::{
-    App, AppContext, BackdropMaterial, Bounds, BoxShadow, Context, CornerShape, CustomMaterial,
-    Entity, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
-    Role, ShaderId, SharedString, StatefulInteractiveElement, Styled, Task, Window, WindowBounds,
-    WindowOptions, div, linear_color_stop, linear_gradient, point, px, size,
+    App, AppContext, BackdropMaterial, Bounds, Context, CornerShape, CustomMaterial, Entity,
+    FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role,
+    ShaderId, SharedString, StatefulInteractiveElement, Styled, Task, Window, WindowBounds,
+    WindowOptions, canvas, div, px, size,
 };
 use parallax::icons::icon;
 use parallax::motion::chain::AnimateExt as _;
 use parallax::prelude::*;
-use parallax::widgets::{Root, Scaffold, Space, Text, WindowChrome};
+use parallax::widgets::{Root, Scaffold, Text, WindowChrome};
 use parallax_style::aliases::{LoopExt as _, PING};
 use parallax_style::layout_id::LayoutIdExt as _;
 use parallax_style::transition::{Props, TransitionExt as _};
 use seesaw_config::{Chord, Design, Platform, Rgb, Roles, mix};
 use seesaw_session::{default_socket, open_best};
+use std::cell::Cell;
 use std::rc::Rc;
 
 struct Tab {
@@ -37,6 +38,8 @@ pub struct Seesaw {
     frame_shader: Option<ShaderId>,
     /// Steps the frame's field (ui.json `backdrop.fps`) while the window is in front.
     _tick: Option<Task<()>>,
+    /// Where the body, the sheet and the pill landed last frame (`measure`).
+    seen: Rc<Cell<[[f32; 4]; 3]>>,
 }
 
 type Action = fn(&mut Seesaw, &mut Window, &mut Context<Seesaw>);
@@ -73,6 +76,9 @@ const FONTS: &[&[u8]] = &[
     include_bytes!("../../../assets/fonts/GeistPlus-Medium.ttf"),
     include_bytes!("../../../assets/fonts/GeistPlus-SemiBold.ttf"),
     include_bytes!("../../../assets/fonts/GeistPlus-Bold.ttf"),
+    include_bytes!("../../../assets/fonts/GeistPlusRounded-Regular.ttf"),
+    include_bytes!("../../../assets/fonts/GeistPlusRounded-Medium.ttf"),
+    include_bytes!("../../../assets/fonts/GeistPlusRounded-SemiBold.ttf"),
     include_bytes!("../../../assets/fonts/GeistMonoNerdFontMono-Regular.otf"),
     include_bytes!("../../../assets/fonts/GeistMonoNerdFontMono-Medium.otf"),
     include_bytes!("../../../assets/fonts/GeistMonoNerdFontMono-Bold.otf"),
@@ -143,6 +149,7 @@ impl Seesaw {
                 .inspect_err(|e| log::warn!("frame shader: {e}"))
                 .ok(),
             _tick: None,
+            seen: Rc::new(Cell::new([[0.; 4]; 3])),
         };
         let fps = this.design.ui.backdrop.fps;
         let reduce = cx.theme().motion.reduce_motion.resolve(cx.reduce_motion());
@@ -305,20 +312,38 @@ fn rgba(c: Rgb) -> [f32; 4] {
     ]
 }
 
-/// A raised surface's light: the look's shadow under it and a bright hairline along its top edge, the gloss.
-fn lit(shadow: &[BoxShadow], light: bool) -> Vec<BoxShadow> {
-    let mut s = shadow.to_vec();
-    s.push(BoxShadow {
-        color: Hsla {
-            a: if light { 0.8 } else { 0.06 },
-            ..parallax::gpui::white()
+/// Where things landed on screen, by slot (`SEEN_*`), as (x, y, w, h) in window px: the frame's shader casts the
+/// shadows of what it can see, so it needs their real places. A change draws one more frame.
+fn measure(seen: &Rc<Cell<[[f32; 4]; 3]>>, slot: usize) -> impl IntoElement {
+    let seen = seen.clone();
+    canvas(
+        |_, _, _| (),
+        move |b, _, window, _| {
+            let at = [
+                b.origin.x.into(),
+                b.origin.y.into(),
+                b.size.width.into(),
+                b.size.height.into(),
+            ];
+            let mut all = seen.get();
+            if all[slot] != at {
+                all[slot] = at;
+                seen.set(all);
+                window.refresh();
+            }
         },
-        offset: point(px(0.), px(1.)),
-        blur_radius: px(0.),
-        spread_radius: px(0.),
-        inset: true,
-    });
-    s
+    )
+    .absolute()
+    .inset_0()
+}
+const SEEN_BODY: usize = 0;
+const SEEN_SHEET: usize = 1;
+const SEEN_PILL: usize = 2;
+
+/// The grid every gap and inset sits on, logical px: 4 is a whole 5 device px at 1.25x, 4 at 1x, 8 at 2x.
+const GRID: f32 = 4.;
+const fn g(n: f32) -> parallax::gpui::Pixels {
+    px(n * GRID)
 }
 
 impl Render for Seesaw {
@@ -332,30 +357,31 @@ impl Render for Seesaw {
         let r = self.look.roles.clone();
         let light = self.look.light;
         let ui = self.look.ui.clone();
-        let inline = Space::Inline.px(window, cx);
-        let tight = Space::Tight.px(window, cx);
-        let related = Space::Related.px(window, cx);
-        let rail_w = px((f32::from(ui.tabs.cols) * ui.kind.size * 0.6).round());
         let hover = theme.motion.hover.clone();
         let spatial = theme.motion.fast_spatial.clone();
         let squircle = CornerShape::Continuous;
-        let row_radius = theme.radius.md;
-        let mono = SharedString::from(ui.kind.mono.clone());
-        let hairline = |a: f32| tint(r.ink, if light { a * 1.6 } else { a });
-        // Glass over the living frame: clear, a breath of the ground, a bright rim. Solid ground where glass can't.
-        let glass = |milk: f32| {
-            BackdropMaterial::glass()
-                .tint(hsla(r.ground))
-                .milk(milk)
-                .shadow(0.16)
-                .fallback(hsla(r.raised))
-        };
+        // Wubble's sidebar on our grid: rows 9 high on a pitch of 10, inset 3 on the left, an icon box of 4.
+        let row_radius = g(3.);
+        let wash = |a: f32| tint(r.ink, if light { a * 1.6 } else { a });
+        let round = SharedString::from(ui.kind.round.clone());
+        // Flat milky frost (the owner's Glassy "Milk"): no bezel, no bending, no rim, no dispersion. Its shadow is
+        // traced by the frame, not drawn here.
+        let milk = BackdropMaterial::frosted(24.)
+            .bezel(0.)
+            .ior(1.)
+            .dispersion(0.)
+            .shine(0.)
+            .edge(0.)
+            .shadow(0.)
+            .tint(hsla(r.raised_hover))
+            .milk(0.5)
+            .fallback(hsla(r.raised));
 
         let tabs = self.tabs.iter().enumerate().map(|(i, t)| {
             let p = t.pane.read(cx);
             let on = i == self.active;
             let state = STATES.iter().find(|(s, ..)| *s == p.status.state);
-            let (name, under) = p.names();
+            let (name, _) = p.names();
             let program = name
                 .split_whitespace()
                 .next()
@@ -365,14 +391,6 @@ impl Render for Seesaw {
                 .iter()
                 .find(|(n, _)| *n == program)
                 .map_or("terminal", |(_, i)| *i);
-            let note = match &p.life {
-                Life::Running if !p.status.message.is_empty() => p.status.message.clone(),
-                Life::Running => under,
-                Life::Exited(code) => {
-                    format!("exited {}", code.map_or("?".into(), |c| c.to_string()))
-                }
-                Life::Closed(why) => why.clone(),
-            };
             let quiet = if on { r.ink2 } else { r.ink3 };
             let tone = state.map_or(quiet, |(_, f, ..)| f(&r));
             let glyph = match state {
@@ -407,20 +425,20 @@ impl Render for Seesaw {
                 .relative()
                 .flex()
                 .items_center()
-                .gap(tight)
-                .min_h(theme.size.min_touch_target)
-                .pl(related)
-                .pr(inline)
-                .py(inline)
+                .gap(g(2.))
+                .h(g(9.))
+                .pl(g(3.))
+                .pr(g(1.5))
                 .rounded(row_radius)
                 .corner_shape(squircle)
                 .cursor_pointer()
-                .when(!on, |d| d.hover(|d| d.bg(hairline(0.045))))
+                .font_family(round.clone())
+                .when(!on, |d| d.hover(|d| d.bg(wash(0.045))))
                 .role(Role::Tab)
-                .aria_label(SharedString::from(p.names().0))
+                .aria_label(SharedString::from(name.clone()))
                 .aria_selected(on)
                 .on_click(cx.listener(move |s, _, window, cx| s.select(i, window, cx)))
-                // The pill and its accent tick slide from the old tab to the new one: one layout id, two places.
+                // The pill slides from the old tab to the new one: one layout id, two places.
                 .when(on, |d| {
                     d.child(
                         div()
@@ -428,81 +446,48 @@ impl Render for Seesaw {
                             .inset_0()
                             .rounded(row_radius)
                             .corner_shape(squircle)
-                            .backdrop(glass(0.35))
-                            .border_1()
-                            .border_color(hairline(0.08))
-                            .shadow(lit(&theme.shadow.sm, light))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(px(0.))
-                                    .top(px(12.))
-                                    .bottom(px(12.))
-                                    .w(px(2.))
-                                    .rounded_full()
-                                    .bg(hsla(r.accent)),
-                            )
+                            .backdrop(milk)
+                            .child(measure(&self.seen, SEEN_PILL))
                             .layout_id("tab-pill")
                             .with_transition(spatial.clone()),
                     )
                 })
                 .child(
-                    div().relative().flex_none().w(px(16.)).child(
-                        Text::caption(format!("{}", i + 1))
-                            .font_family(mono.clone())
-                            .text_color(hsla(if on { r.accent } else { r.ink3 })),
-                    ),
-                )
-                .child(
                     div()
                         .relative()
                         .flex_none()
-                        .size(px(16.))
+                        .size(g(4.))
                         .flex()
                         .items_center()
                         .justify_center()
                         .child(glyph),
                 )
                 .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            Text::body(name)
-                                .truncate()
-                                .text_color(hsla(if on { r.ink } else { r.ink2 }))
-                                .font_weight(if on {
-                                    FontWeight::MEDIUM
-                                } else {
-                                    FontWeight::NORMAL
-                                }),
-                        )
-                        .when(ui.tabs.last_line && !note.is_empty(), |d| {
-                            d.child(
-                                Text::caption(note)
-                                    .truncate()
-                                    .font_family(mono.clone())
-                                    .text_color(hsla(r.ink3)),
-                            )
-                        }),
+                    div().relative().flex_1().min_w_0().child(
+                        Text::body(name)
+                            .truncate()
+                            .text_color(hsla(if on { r.ink } else { r.ink2 }))
+                            .font_weight(if on {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            }),
+                    ),
                 )
                 .child(
                     div()
                         .id(("close", i))
                         .relative()
                         .flex_none()
-                        .size(px(20.))
+                        .size(g(6.))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(theme.radius.sm)
+                        .rounded(g(2.))
                         .corner_shape(squircle)
                         .opacity(0.)
                         .group_hover("tab", |d| d.opacity(1.))
-                        .hover(|d| d.bg(hairline(0.08)))
+                        .hover(|d| d.bg(wash(0.1)))
                         .role(Role::Button)
                         .aria_label("Close tab")
                         .on_click(close_tab)
@@ -513,149 +498,66 @@ impl Render for Seesaw {
                 .starting_style(|s| s.opacity(0.))
         });
 
-        let keycap = |cap: String| {
-            div()
-                .px(inline)
-                .rounded(theme.radius.sm)
-                .corner_shape(squircle)
-                .border_1()
-                .border_color(hairline(0.1))
-                .bg(hairline(0.03))
-                .shadow(lit(&[], light))
-                .child(
-                    Text::caption(cap)
-                        .font_family(mono.clone())
-                        .text_color(hsla(r.ink3)),
-                )
-        };
         let new_tab = div()
             .id("new-tab")
-            .group("new")
-            .relative()
             .flex()
             .items_center()
-            .gap(tight)
-            .min_h(theme.size.min_touch_target)
-            .pl(related)
-            .pr(inline)
+            .gap(g(2.))
+            .h(g(9.))
+            .pl(g(3.))
             .rounded(row_radius)
             .corner_shape(squircle)
             .cursor_pointer()
-            .hover(|d| d.bg(hairline(0.045)))
+            .font_family(round.clone())
+            .hover(|d| d.bg(wash(0.045)))
             .role(Role::Button)
             .aria_label("New tab")
             .on_click(cx.listener(|s, _, window, cx| s.new_tab(window, cx)))
-            .child(div().flex_none().w(px(16.)))
             .child(
                 div()
                     .flex_none()
-                    .size(px(16.))
+                    .size(g(4.))
                     .flex()
                     .items_center()
                     .justify_center()
                     .child(icon("plus").color(hsla(r.ink3))),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Text::muted("New tab").truncate()),
-            )
-            .child(
-                div()
-                    .id("new-caps")
-                    .absolute()
-                    .right(inline)
-                    .flex()
-                    .gap(px(2.))
-                    .opacity(0.)
-                    .group_hover("new", |d| d.opacity(1.))
-                    .children(caps(&self.chords, "newTab").into_iter().map(keycap))
-                    .transition(Props::OPACITY, hover.clone()),
-            )
+            .child(Text::body("New tab").text_color(hsla(r.ink3)))
             .transition(Props::COLORS, hover.clone());
 
-        let heading = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .px(tight)
-            .pb(inline)
-            .child(
-                Text::caption("SESSIONS")
-                    .font_family(mono.clone())
-                    .text_color(hsla(r.ink3)),
-            )
-            .child(
-                Text::caption(format!("{:02}", self.tabs.len()))
-                    .font_family(mono.clone())
-                    .text_color(hsla(r.ink3)),
-            );
-
-        // The themes as swatches: each one's ground with its accent at the heart; the one in use is ringed in accent.
-        let swatches = self.design.themes.iter().enumerate().map(|(i, t)| {
-            let tr = t.roles();
-            let on = i == self.theme;
-            div()
-                .id(("swatch", i))
-                .size(px(18.))
-                .p(px(2.))
-                .rounded(px(6.))
-                .corner_shape(squircle)
-                .border_1()
-                .border_color(if on { hsla(r.accent) } else { tint(r.ink, 0.) })
-                .hover(|d| d.border_color(hairline(0.3)))
-                .cursor_pointer()
-                .role(Role::RadioButton)
-                .aria_label(SharedString::from(t.name.clone()))
-                .aria_selected(on)
-                .on_click(cx.listener(move |s, _, _, cx| s.set_theme(i, cx)))
-                .child(
-                    div()
-                        .size_full()
-                        .rounded(px(4.))
-                        .corner_shape(squircle)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(hsla(tr.ground))
-                        .border_1()
-                        .border_color(tint(tr.ink, 0.18))
-                        .child(div().size(px(4.)).rounded_full().bg(hsla(tr.accent))),
-                )
-                .transition(Props::COLORS, hover.clone())
-        });
         let via = self
             .tabs
             .get(self.active)
             .map(|t| t.pane.read(cx).via())
             .unwrap_or("local");
-        let footer = div()
+        let status = div()
             .mt_auto()
             .flex()
             .items_center()
-            .justify_between()
-            .px(tight)
-            .pb(tight)
-            .child(div().flex().gap(px(2.)).children(swatches))
+            .gap(g(2.))
+            .h(g(9.))
+            .pl(g(3.))
             .child(
                 div()
+                    .flex_none()
+                    .size(g(4.))
                     .flex()
                     .items_center()
-                    .gap(inline)
-                    .child(div().size(px(5.)).rounded_full().bg(hsla(if via == "rex" {
+                    .justify_center()
+                    .child(div().size(px(6.)).rounded_full().bg(hsla(if via == "rex" {
                         r.green
                     } else {
                         r.ink3
-                    })))
-                    .child(
-                        Text::caption(via)
-                            .font_family(mono.clone())
-                            .text_color(hsla(r.ink3)),
-                    ),
+                    }))),
+            )
+            .child(
+                Text::caption(if via == "rex" { "Rex" } else { "Local shell" })
+                    .text_color(hsla(r.ink3)),
             );
 
-        // The rail slides; what it holds keeps its width, so nothing reflows while it moves.
+        // The tabs sit straight on the field (it calms under them); the rail slides, and what it holds keeps its
+        // width, so nothing reflows while it moves.
+        let rail_w = g(58.);
         let rail = div()
             .id("rail")
             .flex_none()
@@ -671,52 +573,53 @@ impl Render for Seesaw {
                     .h_full()
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
-                    .pt(tight)
-                    .child(heading)
+                    .gap(g(1.))
                     .children(tabs)
                     .child(new_tab)
-                    .child(footer),
+                    .child(status),
             )
             .transition(Props::OPACITY | Props::SIZE, spatial.clone());
 
-        // The living field (shaders/frame.wgsl), one for the window: the frame shows it whole, the sheet only as faint
-        // dots, each told where it sits so the two line up. It calms under the rail so its labels stay quiet.
+        // The field (shaders/frame.wgsl): the frame shows it whole and casts the traced shadows of the sheet and the
+        // pill; the sheet carries it as faint dots on its ground. Each knows where it sits, so the two line up.
         let b = &ui.backdrop;
         let unit = window.scale_factor().round().max(1.);
+        let seen = self.seen.get();
         let bar_h = f32::from(theme.layout.scaffold.title_bar_height);
-        let sheet_at = [
-            if self.tabs_open {
-                f32::from(rail_w) + f32::from(related) * 2.
+        let (ox, oy) = (seen[SEEN_BODY][0], seen[SEEN_BODY][1] - bar_h);
+        let local = |s: usize| {
+            let [x, y, w, h] = seen[s];
+            if w > 0. {
+                [x - ox, y - oy, w, h]
             } else {
-                f32::from(related)
-            },
-            bar_h,
-        ];
-        let field =
-            |top: Rgb, bottom: Rgb, at: [f32; 2], look: [f32; 2], dots: f32, glyphs: f32| {
-                self.frame_shader.map(|id| {
-                    let [x, y] = at;
-                    CustomMaterial::new(id, hsla(top))
-                        .param(0, [rgba(top)[0], rgba(top)[1], rgba(top)[2], x])
-                        .param(1, [rgba(bottom)[0], rgba(bottom)[1], rgba(bottom)[2], y])
-                        .param(2, [look[0], look[1], 1. / b.size.max(1.), unit])
-                        .param(3, tone(mix(top, r.ink, 0.5), dots))
-                        .param(4, tone(r.ink2, glyphs))
-                        .param(5, [b.fps, b.drift, b.dots, b.glyphs])
-                        .param(
-                            6,
-                            if self.tabs_open {
-                                [0., bar_h, sheet_at[0], 9999.]
-                            } else {
-                                [-999., 0., 0., 0.]
-                            },
-                        )
-                        .param(7, tone(r.accent, b.accent))
-                })
-            };
+                [-1e4, -1e4, 0., 0.]
+            }
+        };
+        let field = |top: Rgb,
+                     bottom: Rgb,
+                     light_vignette: [f32; 2],
+                     dots: f32,
+                     glyphs: f32,
+                     six: [f32; 4],
+                     seven: [f32; 4]| {
+            self.frame_shader.map(|id| {
+                let [t0, t1, t2, _] = rgba(top);
+                let [b0, b1, b2, _] = rgba(bottom);
+                CustomMaterial::new(id, hsla(top))
+                    .param(0, [t0, t1, t2, unit])
+                    .param(1, [b0, b1, b2, 1. / b.size.max(1.)])
+                    .param(2, [light_vignette[0], light_vignette[1], b.fps, b.drift])
+                    .param(3, tone(mix(top, r.ink, 0.5), dots))
+                    .param(4, tone(r.ink2, glyphs))
+                    .param(5, [b.dots, b.glyphs, ui.pane.radius, b.shadow])
+                    .param(6, six)
+                    .param(7, seven)
+            })
+        };
+        let sheet_local = local(SEEN_SHEET);
 
-        // The sheet: the terminal's ground, lifted off the frame by the look's deepest shadow, edged and lit.
+        // The sheet: the terminal's ground. A backdrop draws under an element's background, so the sheet has none:
+        // the field paints the ground itself. Its edge is its traced shadow, no line.
         let sheet = div()
             .relative()
             .flex_1()
@@ -724,97 +627,39 @@ impl Render for Seesaw {
             .h_full()
             .rounded(px(ui.pane.radius))
             .corner_shape(squircle)
-            .bg(hsla(r.ground))
             .when_some(
-                field(r.ground, r.ground, sheet_at, [0., 0.], b.sheet_dots, 0.),
+                field(
+                    r.ground,
+                    r.ground,
+                    [0., 0.],
+                    b.sheet_dots,
+                    0.,
+                    [sheet_local[0], sheet_local[1], 0., 0.],
+                    [0.; 4],
+                ),
                 |d, m| d.backdrop(m),
             )
-            .border_1()
-            .border_color(hairline(0.09))
-            .shadow(lit(&theme.shadow.lg, light))
             .overflow_hidden()
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(56.))
-                    .bg(linear_gradient(
-                        180.,
-                        linear_color_stop(hairline(if light { 0.0 } else { 0.022 }), 0.),
-                        linear_color_stop(tint(r.ink, 0.), 1.),
-                    )),
-            )
+            .child(measure(&self.seen, SEEN_SHEET))
             .children(
                 self.tabs
                     .get(self.active)
                     .map(|t| div().absolute().inset_0().flex().child(t.pane.clone())),
             );
 
-        // The bar: the rail's toggle, then where you are, in the middle, on a glass capsule.
-        let (host, path, grid) = self
-            .tabs
-            .get(self.active)
-            .map(|t| {
-                let p = t.pane.read(cx);
-                let (host, path) = p.whereabouts();
-                (host, path, p.grid)
-            })
-            .unwrap_or_default();
-        let parts: Vec<String> = path
-            .split('/')
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .collect();
-        let last = parts.len().saturating_sub(1);
-        let crumbs = parts.into_iter().enumerate().flat_map(|(i, part)| {
-            let sep = (i > 0).then(|| icon("chevron-right").color(hsla(r.ink3)).into_any_element());
-            let word = Text::caption(part)
-                .font_family(mono.clone())
-                .text_color(hsla(if i == last { r.ink } else { r.ink2 }))
-                .into_any_element();
-            sep.into_iter().chain([word])
-        });
-        let dot = || div().size(px(3.)).rounded_full().bg(hairline(0.3));
-        let capsule = div()
-            .flex()
-            .items_center()
-            .gap(inline)
-            .h(px(26.))
-            .px(related)
-            .rounded_full()
-            .backdrop(glass(0.2))
-            .border_1()
-            .border_color(hairline(0.08))
-            .shadow(lit(&theme.shadow.sm, light))
-            .child(icon("terminal").color(hsla(r.accent)))
-            .when(!host.is_empty(), |d| {
-                d.child(
-                    Text::caption(host)
-                        .font_family(mono.clone())
-                        .text_color(hsla(r.ink3)),
-                )
-                .child(dot())
-            })
-            .children(crumbs)
-            .when(grid.0 > 0, |d| {
-                d.child(dot()).child(
-                    Text::caption(format!("{}×{}", grid.0, grid.1))
-                        .font_family(mono.clone())
-                        .text_color(hsla(r.ink3)),
-                )
-            });
+        // The bar holds the rail's toggle, centred over the tabs' icons (bar inset 3 + half the toggle 4 = body inset
+        // 2 + row inset 3 + half an icon 2 = 7 units), and the OS's window controls. Nothing else: where you are is
+        // the tab's name.
         let toggle = div()
             .id("tabs-toggle")
-            .size(px(28.))
+            .size(g(8.))
             .flex()
             .items_center()
             .justify_center()
-            .rounded(theme.radius.md)
+            .rounded(row_radius)
             .corner_shape(squircle)
             .cursor_pointer()
-            .hover(|d| d.bg(hairline(0.06)))
+            .hover(|d| d.bg(wash(0.07)))
             .role(Role::Button)
             .aria_label("Show or hide tabs")
             .on_click(cx.listener(|s, _, _, cx| {
@@ -823,42 +668,39 @@ impl Render for Seesaw {
             }))
             .child(icon("sidebar").color(hsla(if self.tabs_open { r.ink2 } else { r.ink3 })))
             .transition(Props::COLORS, hover.clone());
-        let bar = div()
-            .flex_1()
-            .h_full()
-            .flex()
-            .items_center()
-            .child(div().w(px(96.)).pl(inline).flex().child(toggle))
-            .child(div().flex_1().flex().justify_center().child(capsule))
-            .child(div().w(px(96.)));
 
         let body = div()
             .id("seesaw")
+            .relative()
             .size_full()
             .flex()
-            .gap(if self.tabs_open { related } else { px(0.) })
-            .p(related)
-            .pt(px(0.))
+            .gap(if self.tabs_open { g(2.) } else { px(0.) })
+            .px(g(2.))
+            .pb(g(2.))
             .font_family(SharedString::from(ui.kind.text.clone()))
             .text_color(hsla(r.ink))
             .on_key_down(cx.listener(|s, ev: &KeyDownEvent, window, cx| s.key(ev, window, cx)))
+            .child(measure(&self.seen, SEEN_BODY))
             .child(rail)
             .child(sheet);
 
-        let (light_amount, vignette) = if light { (0.0, 0.05) } else { (0.03, 0.24) };
+        let light_vignette = if light { [0.0, 0.05] } else { [0.03, 0.24] };
         let frame = field(
             r.frame,
             mix(r.frame, r.ground, 0.65),
-            [0., 0.],
-            [light_amount, vignette],
+            light_vignette,
             b.dot_strength,
             b.glyph_strength,
+            sheet_local,
+            local(SEEN_PILL),
         );
+        // The Scaffold's own ground would cover the field (a backdrop draws under its element's background).
         Scaffold::new("seesaw-frame")
             .window_chrome(WindowChrome::Client)
             .fixed()
+            .bg(parallax::gpui::transparent_black())
             .when_some(frame, |s, m| s.backdrop(m))
-            .title_bar_child(bar)
+            .title_bar_child(toggle)
             .child(body)
     }
 }

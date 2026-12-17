@@ -5587,6 +5587,7 @@ dependencies = [
  "parallax-gpui-wgpu",
  "seesaw",
  "seesaw-config",
+ "serde_json",
 ]
 
 [[package]]

@@ -261,12 +261,13 @@ pub struct Backdrop {
     /// Density where dots start, and where glyphs take over (0..1).
     pub dots: f32,
     pub glyphs: f32,
-    /// How strongly dots and glyphs show over the frame (0..1), and the accent in the densest glyphs.
+    /// How strongly dots and glyphs show over the frame (0..1).
     pub dot_strength: f32,
     pub glyph_strength: f32,
-    pub accent: f32,
     /// The dots over the terminal's own ground, where glyphs would read as text: dots only, faint.
     pub sheet_dots: f32,
+    /// How dark the traced shadows fall on the frame (0..1).
+    pub shadow: f32,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -276,6 +277,8 @@ pub struct Type {
     #[serde(default)]
     pub mono_fallbacks: Vec<String>,
     pub text: String,
+    /// The rounded voice of `text`, for what you press (tabs, buttons), as Wubble does.
+    pub round: String,
     pub size: f32,
     pub row: f32,
 }
@@ -308,6 +311,8 @@ pub struct Prompt {
     pub place: String,
     pub caret: String,
     pub glide: f32,
+    /// How long the caret shows, then hides (ms); 0 keeps it still.
+    pub blink: f32,
     pub suggest: u16,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
