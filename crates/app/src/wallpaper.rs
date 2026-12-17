@@ -5,14 +5,14 @@
 //! off. GPUI's `img` draws it under the frame; the frame's shader reads it through `backdrop`, blurs, greys and dims
 //! it there, and draws the field's dots and the traced shadows over it (`Look::frame_shader`).
 
-use crate::look::{Look, hsla};
 use crate::live;
+use crate::look::{Look, hsla};
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
     AnyElement, App, Bounds, CornerShape, InteractiveElement, IntoElement, MouseButton, ObjectFit,
-    ParentElement, PathFilter, Pixels, Size, StatefulInteractiveElement, Styled, StyledImage, Window,
-    div, img, point, px, size,
+    ParentElement, PathFilter, Pixels, Size, StatefulInteractiveElement, Styled, StyledImage,
+    Window, div, img, point, px, size,
 };
 use parallax_system::{FilePick, FileSource, pick_files};
 use seesaw_config::{Fit, Source, Wallpaper};
@@ -35,7 +35,10 @@ pub enum Shown {
 pub fn show(file: Option<&Path>, cx: &mut App) {
     let file = file.map(|f| ("ui/wallpaper/file", f.to_string_lossy().into_owned().into()));
     let source = if file.is_some() { "picture" } else { "field" };
-    for (path, value) in [("ui/wallpaper/source", source.into())].into_iter().chain(file) {
+    for (path, value) in [("ui/wallpaper/source", source.into())]
+        .into_iter()
+        .chain(file)
+    {
         if let Err(e) = live::set(cx, path, value) {
             log::warn!("wallpaper: {e}");
         }
@@ -47,7 +50,11 @@ pub fn take(files: Vec<PathBuf>, cx: &mut App) {
     let w = live::design(cx).ui.wallpaper.clone();
     let kinds = w.kinds.clone();
     let ours = |f: &PathBuf| {
-        let ext = f.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        let ext = f
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
         kinds.contains(&ext)
     };
     let files: Vec<PathBuf> = files.into_iter().filter(ours).collect();
@@ -102,7 +109,9 @@ pub fn choose(window: &mut Window, cx: &mut App) {
 pub fn next(cx: &mut App) {
     let all = pictures();
     let w = &live::design(cx).ui.wallpaper;
-    let at = all.iter().position(|p| w.source == Source::Picture && *p == Path::new(&w.file));
+    let at = all
+        .iter()
+        .position(|p| w.source == Source::Picture && *p == Path::new(&w.file));
     let next = at.map_or(0, |i| i + 1) % all.len().max(1);
     if let Some(p) = all.get(next) {
         show(Some(p), cx)
@@ -203,13 +212,17 @@ const MOVING: &[&str] = &["gif", "webp", "png"];
 
 /// A moving picture in the library is `<hash>.moving.<ext>`; its still is `<hash>.jpg` or `<hash>.png`.
 fn moving(p: &Path) -> bool {
-    p.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.ends_with(".moving"))
+    p.file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.ends_with(".moving"))
 }
 
 /// Whether a still in the library stands for a moving picture beside it.
 fn moving_beside(p: &Path) -> bool {
     let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-    MOVING.iter().any(|ext| p.with_file_name(format!("{stem}.moving.{ext}")).exists())
+    MOVING
+        .iter()
+        .any(|ext| p.with_file_name(format!("{stem}.moving.{ext}")).exists())
 }
 
 /// The still of a moving picture.
@@ -271,11 +284,19 @@ pub fn import(from: &Path, w: &Wallpaper) -> Result<PathBuf, String> {
         picture = picture.resize(w.most, w.most, image::imageops::FilterType::Lanczos3);
     }
     let see_through = picture.color().has_alpha();
-    let still = dir.join(format!("{stem}.{}", if see_through { "png" } else { "jpg" }));
+    let still = dir.join(format!(
+        "{stem}.{}",
+        if see_through { "png" } else { "jpg" }
+    ));
     save(&picture, &still, see_through, w.quality)?;
     let small = picture.thumbnail(w.thumb, w.thumb);
     let thumbs = dir.join("thumbs").join(format!("{stem}.jpg"));
-    save(&DynamicImage::ImageRgb8(small.to_rgb8()), &thumbs, false, w.quality)?;
+    save(
+        &DynamicImage::ImageRgb8(small.to_rgb8()),
+        &thumbs,
+        false,
+        w.quality,
+    )?;
     Ok(shown.unwrap_or(still))
 }
 
@@ -302,7 +323,8 @@ fn save(picture: &DynamicImage, to: &Path, see_through: bool, quality: u8) -> Re
     let done = if see_through {
         picture.write_to(&mut out, ImageFormat::Png)
     } else {
-        let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality.clamp(1, 100));
+        let encoder =
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality.clamp(1, 100));
         picture.to_rgb8().write_with_encoder(encoder)
     };
     done.map_err(|e| format!("{}: {e}", to.display()))
@@ -310,7 +332,12 @@ fn save(picture: &DynamicImage, to: &Path, see_through: bool, quality: u8) -> Re
 
 /// Where the picture lies in a window of `area` (logical px) at `scale` device px per logical px: one place, or the
 /// tiles of `Fit::Tile`.
-pub fn place(w: &Wallpaper, picture: Size<f32>, area: Size<Pixels>, scale: f32) -> Vec<Bounds<Pixels>> {
+pub fn place(
+    w: &Wallpaper,
+    picture: Size<f32>,
+    area: Size<Pixels>,
+    scale: f32,
+) -> Vec<Bounds<Pixels>> {
     let (aw, ah) = (f32::from(area.width), f32::from(area.height));
     let (pw, ph) = (picture.width.max(1.), picture.height.max(1.));
     let k = match w.fit {
@@ -340,10 +367,34 @@ mod tests {
         let design = seesaw_config::Design::defaults().expect("the bundled design");
         let rows: &[(Fit, [f32; 2], [f32; 2], f32, &[[f32; 4]])] = &[
             // fit, position, picture px, scale, places (x, y, w, h)
-            (Fit::Cover, [0.5, 0.5], [400., 100.], 1., &[[-100., 0., 400., 100.]]),
-            (Fit::Cover, [0., 0.5], [400., 100.], 1., &[[0., 0., 400., 100.]]),
-            (Fit::Contain, [0.5, 0.5], [400., 100.], 1., &[[0., 25., 200., 50.]]),
-            (Fit::Centre, [0.5, 0.5], [100., 50.], 2., &[[75., 37.5, 50., 25.]]),
+            (
+                Fit::Cover,
+                [0.5, 0.5],
+                [400., 100.],
+                1.,
+                &[[-100., 0., 400., 100.]],
+            ),
+            (
+                Fit::Cover,
+                [0., 0.5],
+                [400., 100.],
+                1.,
+                &[[0., 0., 400., 100.]],
+            ),
+            (
+                Fit::Contain,
+                [0.5, 0.5],
+                [400., 100.],
+                1.,
+                &[[0., 25., 200., 50.]],
+            ),
+            (
+                Fit::Centre,
+                [0.5, 0.5],
+                [100., 50.],
+                2.,
+                &[[75., 37.5, 50., 25.]],
+            ),
             (
                 Fit::Tile,
                 [0.5, 0.5],
@@ -367,9 +418,7 @@ mod tests {
             };
             let got: Vec<[f32; 4]> = place(&w, size(*pw, *ph), size(px(200.), px(100.)), *scale)
                 .iter()
-                .map(|b| {
-                    [b.origin.x, b.origin.y, b.size.width, b.size.height].map(f32::from)
-                })
+                .map(|b| [b.origin.x, b.origin.y, b.size.width, b.size.height].map(f32::from))
                 .collect();
             assert_eq!(&got, want, "{fit:?} at {position:?}");
         }

@@ -12,14 +12,14 @@ use crate::menu::{Place, Row};
 use crate::palette::Typing;
 use crate::pane::{PaneEvent, TermPane};
 use crate::programs::{app_icon, first_word};
-use crate::wallpaper;
 use crate::restore::{SavedTab, State};
+use crate::wallpaper;
 use parallax::gpui::{
     Anchor, AnyElement, App, AppContext, Bounds, Context, CornerShape, CustomMaterial, Entity,
-    EntityId, ExternalPaths, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, Pixels, Render, Role, ShaderId, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Task, Window, WindowBackgroundAppearance, WindowBounds, WindowOptions,
-    canvas, div, px, size,
+    EntityId, ExternalPaths, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement, Pixels, Render, Role, ShaderId, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowOptions, canvas, div, px, size,
 };
 use parallax::gpui::{Image, ObjectFit, img, transparent_black};
 use parallax::icons::icon;
@@ -2554,7 +2554,9 @@ impl Render for Seesaw {
             .window_chrome(WindowChrome::Client)
             .fixed()
             .bg(parallax::gpui::transparent_black())
-            .when_some(frame.map(|m| m.reach(ui.wallpaper.blur)), |s, m| s.backdrop(m))
+            .when_some(frame.map(|m| m.reach(ui.wallpaper.blur)), |s, m| {
+                s.backdrop(m)
+            })
             .title_bar_child(bar)
             .child(body);
         // The wallpaper lies under it all, on the frame colour (where a contained picture leaves room); the frame's
@@ -2564,16 +2566,16 @@ impl Render for Seesaw {
                 let area = window.viewport_size();
                 let places = wallpaper::place(&ui.wallpaper, *px_size, area, window.scale_factor());
                 let file: std::sync::Arc<std::path::Path> = file.as_path().into();
-                Some(div().absolute().size_full().bg(hsla(r.frame)).children(places.into_iter().map(
-                    move |b| {
+                Some(div().absolute().size_full().bg(hsla(r.frame)).children(
+                    places.into_iter().map(move |b| {
                         img(file.clone())
                             .absolute()
                             .left(b.origin.x)
                             .top(b.origin.y)
                             .w(b.size.width)
                             .h(b.size.height)
-                    },
-                )))
+                    }),
+                ))
             }
             _ => None,
         };
