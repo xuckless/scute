@@ -255,6 +255,11 @@ impl TermPane {
         if let Err(e) = self.term.set_scrollback(s.scrollback, bytes) {
             log::warn!("scrollback: {e:?}");
         }
+        let option = OPTION_AS_ALT
+            .iter()
+            .find(|(n, _)| *n == self.look.ui.keyboard.option_as_alt)
+            .map_or(seesaw_vt::OptionAsAlt::False, |(_, o)| *o);
+        self.term.set_option_as_alt(option);
         let images = (self.look.ui.pictures.memory * 1048576.) as u64;
         if let Err(e) = self.term.set_image_limit(images) {
             log::warn!("pictures: {e:?}");
@@ -1027,7 +1032,7 @@ impl Render for TermPane {
         let cursor_at = frame
             .as_ref()
             .and_then(|f| f.cursor)
-            .filter(|_| caret_on)
+            .filter(|c| caret_on || !c.blinking)
             .map(|c| {
                 (
                     window.animated(
@@ -1465,6 +1470,14 @@ const LINK_MENU: &[(&str, &str, &str, bool)] = &[
     ("Copy link", "copyLink", "copy", false),
     ("Copy path", "copyPath", "copy", true),
     ("Show here", "showHere", "eye", true),
+];
+
+/// `keyboard.optionAsAlt` by name.
+const OPTION_AS_ALT: &[(&str, seesaw_vt::OptionAsAlt)] = &[
+    ("none", seesaw_vt::OptionAsAlt::False),
+    ("both", seesaw_vt::OptionAsAlt::True),
+    ("left", seesaw_vt::OptionAsAlt::Left),
+    ("right", seesaw_vt::OptionAsAlt::Right),
 ];
 
 /// The question a paste that could run commands asks: (label, what it does).

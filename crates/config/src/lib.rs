@@ -254,6 +254,7 @@ pub struct Ui {
     pub find: Find,
     pub paste: Paste,
     pub pictures: Pictures,
+    pub keyboard: Keyboard,
     pub keys: BTreeMap<String, String>,
 }
 
@@ -315,6 +316,14 @@ pub struct Find {
 pub struct Pictures {
     /// Most memory their images may take, MiB; 0 turns them off.
     pub memory: f32,
+}
+
+/// The keyboard.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Keyboard {
+    /// Which Option keys type as Alt on a Mac: `none`, `both`, `left` or `right`.
+    pub option_as_alt: String,
 }
 
 /// Pasting.
