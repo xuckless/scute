@@ -10,3 +10,4 @@ Bundled third-party work:
 | Geist Plus Rounded (cut from the owner's Geist Plus) | assets/fonts/GeistPlusRounded-*.ttf | SIL OFL 1.1, assets/fonts/GeistPlus-OFL.txt |
 | Symbols Nerd Font Mono | assets/fonts/SymbolsNerdFontMono-Regular.ttf | MIT, assets/fonts/NerdFonts-Symbols-LICENSE.txt |
 | Sprite glyphs (box drawing, blocks, sextants, braille, Powerline, corner triangles) and cell metrics rules, ported from Ghostty `src/font/sprite/draw/*.zig` and `src/font/Metrics.zig` | crates/app/src/sprites.rs, crates/app/src/metrics.rs | MIT, licenses/Ghostty-LICENSE.txt |
+| Seesaw Emoji (Noto Color Emoji 2.051, CBDT build, renamed; Google) | assets/fonts/SeesawEmoji.ttf | SIL OFL 1.1, assets/fonts/SeesawEmoji-OFL.txt |

@@ -23,6 +23,7 @@ p "└─┴─┘ ┗━┻━┛ ╚═╩═╝ ╰─┴─╯ ┕━┙ ╙
 p "🬀🬁🬂🬃🬄🬅🬆🬇🬈🬉🬊🬋🬌🬍🬎🬏🬐🬑🬒🬓🬔🬕🬖🬗🬘🬙🬚🬛🬜🬝🬞🬟🬠🬡🬢🬣🬤🬥🬦🬧🬨🬩🬪🬫🬬🬭🬮🬯🬰🬱🬲🬳🬴🬵🬶🬷🬸🬹🬺🬻 ◢◣◤◥"
 p "⠁⠂⠄⡀⠈⠐⠠⢀ ⣿⣾⣽⣻⢿⡿⣟⣯⣷ ⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏ █▓▒░ ████████"
 p "Icons:    󰊢     Emoji: 😀 🎉 👍🏽 🇫🇷 Wide: 日本語 한국어 中文 Combining: é ñ ẽ̃"
+p "Emoji: 😀|👍🏽|👨‍👩‍👧‍👦|🇫🇷|1️⃣|❤︎|❤️|☺|☺️|🎉|end"
 printf '%s\n' "${e}[38;5;240mDim 240${e}[0m ${e}[38;2;40;40;60mNear ground${e}[0m ${e}[41m red ${e}[42m green ${e}[43m yellow ${e}[44m blue ${e}[45m magenta ${e}[46m cyan ${e}[0m ${e}[48;2;200;200;200;30m light ground ${e}[0m"
 printf '%s' "\$ cursor here: "
 exec sleep 600

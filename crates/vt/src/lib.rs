@@ -117,6 +117,8 @@ pub struct Run {
     pub cols: u16,
     pub text: String,
     pub look: Look,
+    /// One cell: a wide character or a grapheme cluster, drawn whole; otherwise a cell per character.
+    pub whole: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1406,13 +1408,9 @@ impl Term {
                     text.push(' ');
                 }
                 let width = if wide == CellWide::Wide { 2 } else { 1 };
+                let whole = width == 2 || text.chars().count() > 1;
                 match runs.last_mut() {
-                    Some(last)
-                        if last.look == look
-                            && width == 1
-                            && text.chars().count() == 1
-                            && last.cols == last.text.chars().count() as u16 =>
-                    {
+                    Some(last) if last.look == look && !whole && !last.whole => {
                         last.text.push_str(&text);
                         last.cols += 1;
                     }
@@ -1421,6 +1419,7 @@ impl Term {
                         cols: width,
                         text: text.clone(),
                         look,
+                        whole,
                     }),
                 }
                 col += 1; // a wide cell's second column is its spacer, counted when we skip it
@@ -1453,6 +1452,9 @@ fn configure(
         .set_terminfo_name(&setup.terminfo)?;
     term.set_kitty_image_storage_limit((setup.images > 0).then_some(setup.images))?
         .set_default_cursor_blink(Some(true))?;
+    // Grapheme clusters as one cell (mode 2027 on from the start, Ghostty's `grapheme-width-method = unicode`): a
+    // skin tone, a flag or a ZWJ family is one emoji two cells wide, not a row of pieces.
+    term.set_mode(Mode::GRAPHEME_CLUSTER, true)?;
     if let Some((fg, bg, cursor, ansi)) = setup.colors {
         set_colors(&mut term, fg, bg, cursor, ansi)?;
     }

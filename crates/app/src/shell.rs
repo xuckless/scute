@@ -355,6 +355,8 @@ const FONTS: &[&[u8]] = &[
     include_bytes!("../../../assets/fonts/GeistMono-Italic.ttf"),
     include_bytes!("../../../assets/fonts/GeistMono-BoldItalic.ttf"),
     include_bytes!("../../../assets/fonts/SymbolsNerdFontMono-Regular.ttf"),
+    // Noto Color Emoji's CBDT build, renamed so an installed COLRv1 one (which GPUI can't draw) never wins.
+    include_bytes!("../../../assets/fonts/SeesawEmoji.ttf"),
 ];
 
 /// Adds the bundled type to the app's text system.

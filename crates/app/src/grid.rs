@@ -6,8 +6,8 @@
 use crate::look::{Look, hsla, vt};
 use crate::metrics::Metrics;
 use parallax::gpui::{
-    App, Bounds, CornerShape, Corners, DecorationRun, Hsla, LineLayout, PathBuilder, Pixels, Rgba,
-    ShapedGlyph, ShapedRun, TextAlign, TextRun, Window, fill, point, px, size,
+    App, Bounds, CornerShape, Corners, DecorationRun, Font, Hsla, LineLayout, PathBuilder, Pixels,
+    Rgba, ShapedGlyph, ShapedRun, TextAlign, TextRun, Window, fill, point, px, size,
 };
 use seesaw_vt::{CursorShape, Frame, Line, Run};
 
@@ -285,7 +285,7 @@ pub fn paint(
         let inks: Vec<Hsla> = runs.iter().map(|run| colours(run).0).collect();
         for (i, run) in runs.iter().enumerate() {
             let start = text.len();
-            if run.text.chars().count() == usize::from(run.cols) {
+            if !run.whole {
                 for (n, (b, _)) in run.text.char_indices().enumerate() {
                     marks.push((start + b, run.col + n as u16, 1, i));
                 }
@@ -387,7 +387,7 @@ pub fn paint(
             let i = marks.partition_point(|mark| mark.0 <= glyph.index);
             let &(start, col, cols, r) = marks.get(i.checked_sub(1)?)?;
             let ch = text[start..].chars().next()?;
-            if runs[r].look.invisible || ch == ' ' || crate::sprites::ours(ch) {
+            if runs[r].look.invisible || ch == ' ' || crate::sprites::ours(ch) || glyph.is_emoji {
                 return None;
             }
             // A glyph narrower or wider than its cells (a wide character, an emoji) sits centred in them.
@@ -453,6 +453,40 @@ pub fn paint(
             cx,
         ) {
             log::warn!("row {y}: {e:?}");
+        }
+        // Emoji, fitted into their cells (Ghostty's constraint): no wider than the cells, no taller than the row,
+        // centred both ways, on whole device pixels.
+        for run in &shaped.runs {
+            for glyph in run.glyphs.iter().filter(|g| g.is_emoji) {
+                let i = marks.partition_point(|mark| mark.0 <= glyph.index);
+                let Some(&(start, col, cols, r)) = i.checked_sub(1).and_then(|i| marks.get(i))
+                else {
+                    continue;
+                };
+                let Some(ch) = text[start..].chars().next() else {
+                    continue;
+                };
+                if runs[r].look.invisible {
+                    continue;
+                }
+                let text_system = window.text_system();
+                let advance = text_system
+                    .advance(run.font_id, sz, ch)
+                    .map_or(w, |a| f32::from(a.width) * s);
+                let tall = f32::from(
+                    text_system.ascent(run.font_id, sz)
+                        + text_system.descent(run.font_id, sz).abs(),
+                ) * s;
+                let room = w * f32::from(cols);
+                let fit = (room / advance).min(h / tall).min(1.);
+                let size = px(m.size * fit);
+                let ascent = f32::from(text_system.ascent(run.font_id, size)) * s;
+                let x = f32::from(col) * w + ((room - advance * fit) / 2.).round();
+                let y = y0 + ((h - tall * fit) / 2.).round() + ascent.round();
+                if let Err(e) = window.paint_emoji(at(x, y), run.font_id, glyph.id, size) {
+                    log::warn!("emoji: {e:?}");
+                }
+            }
         }
     }
     log::debug!(
