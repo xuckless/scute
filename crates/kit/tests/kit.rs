@@ -1,0 +1,225 @@
+#![cfg(unix)]
+use seesaw_config::Design;
+use seesaw_kit::*;
+use serde_json::json;
+use std::path::{Path, PathBuf};
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("seesaw-kit-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    dir
+}
+
+/// (env, files under home, what is found).
+const HOSTS: &[(&[(&str, &str)], &[&str], &[Kit])] = &[
+    (&[("SHELL", "/bin/bash")], &[], &[Kit::Bash]),
+    (
+        &[("SHELL", "/usr/bin/zsh")],
+        &[".oh-my-zsh/oh-my-zsh.sh", ".p10k.zsh"],
+        &[Kit::Zsh, Kit::OhMyZsh, Kit::Powerlevel10k],
+    ),
+    (
+        &[("SHELL", "/usr/bin/zsh"), ("ZINIT_HOME", "/x")],
+        &[".zprezto/init.zsh"],
+        &[Kit::Zsh, Kit::Prezto, Kit::Zinit],
+    ),
+    (
+        &[("SHELL", "/opt/fish")],
+        &["bin/starship", ".config/sheldon/plugins.toml"],
+        &[Kit::Fish, Kit::Starship, Kit::Sheldon],
+    ),
+    (
+        &[("SHELL", "/usr/bin/nu"), ("STARSHIP_SHELL", "nu")],
+        &[],
+        &[Kit::Nu, Kit::Starship],
+    ),
+];
+
+#[test]
+fn detects_from_env_and_files_here_and_over_a_probe() {
+    for (i, (vars, files, want)) in HOSTS.iter().enumerate() {
+        let home = scratch(&format!("host{i}"));
+        for f in *files {
+            let p = home.join(f);
+            std::fs::create_dir_all(p.parent().expect("parent")).expect("dir");
+            std::fs::write(&p, "").expect("file");
+            // A program has to be one for `command -v`.
+            std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .expect("chmod");
+        }
+        let path = home.join("bin").display().to_string();
+        let env = |k: &str| match k {
+            "HOME" => Some(home.display().to_string()),
+            "PATH" => Some(path.clone()),
+            _ => vars.iter().find(|v| v.0 == k).map(|v| v.1.to_string()),
+        };
+        assert_eq!(detect(&env, &|p: &Path| p.exists()), *want, "host {i} here");
+
+        let mut sh = std::process::Command::new("/bin/sh");
+        sh.arg("-c")
+            .arg(probe_script())
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", &path);
+        for (k, v) in *vars {
+            sh.env(k, v);
+        }
+        let out = sh.output().expect("sh runs");
+        assert_eq!(
+            parse_probe(&String::from_utf8_lossy(&out.stdout)),
+            *want,
+            "host {i} over a probe"
+        );
+    }
+}
+
+#[test]
+fn offer_line_names_what_was_found() {
+    let kit = Design::defaults().expect("design").shell;
+    assert_eq!(found_line(&kit, &[Kit::Bash]), "A plain bash");
+    assert_eq!(
+        found_line(&kit, &[Kit::Zsh, Kit::OhMyZsh, Kit::Powerlevel10k]),
+        "Found Oh My Zsh, Powerlevel10k"
+    );
+}
+
+#[test]
+fn configs_come_from_the_data_and_the_theme() {
+    let design = Design::defaults().expect("design");
+    let roles = design.themes[0].roles();
+    let toml = starship_toml(&design.shell, &roles);
+    assert!(toml.contains(
+        "format = \"$directory$git_branch$git_status$cmd_duration$line_break$character\""
+    ));
+    assert!(
+        toml.contains(&format!("accent = \"{}\"", roles.accent.hex())),
+        "{toml}"
+    );
+    assert!(toml.contains("[directory]\nstyle = \"accent\""));
+    let plugins = sheldon_toml(&design.shell);
+    assert!(plugins.contains("[plugins.zsh-autosuggestions]\ngithub = \"zsh-users/zsh-autosuggestions\"\ntag = \"v0.7.1\""));
+    assert!(
+        !plugins.contains("fzf-tab"),
+        "plugins that are off stay out"
+    );
+    for tool in &design.shell.tools {
+        for a in tool.assets.values() {
+            assert!(
+                a.url.starts_with("https://github.com/") && a.sha256.len() == 64,
+                "{a:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn kit_switches_and_goes_away_whole() {
+    let design = Design::defaults().expect("design");
+    let data = scratch("data");
+    assert_eq!(state(&data), State::Missing);
+    std::fs::create_dir_all(data.join("kit")).expect("kit");
+    repaint(&design.shell, &design.themes[0].roles(), &data).expect("repaint");
+    assert_eq!(state(&data), State::Off);
+    switch(&data, true).expect("on");
+    assert_eq!(state(&data), State::On);
+    switch(&data, false).expect("off");
+    assert_eq!(state(&data), State::Off);
+    uninstall(&data).expect("uninstall");
+    assert_eq!(state(&data), State::Missing);
+    assert!(
+        install_plan(&design.shell, &data)
+            .iter()
+            .any(|(_, p)| p.ends_with("starship.toml"))
+    );
+}
+
+#[test]
+fn answers_are_kept_per_host() {
+    let dir = scratch("state");
+    assert_eq!(answer(&dir, "local"), None);
+    remember(&dir, "local", Answer::Later).expect("write");
+    remember(&dir, "box", Answer::Switched).expect("write");
+    assert_eq!(answer(&dir, "local"), Some(Answer::Later));
+    assert_eq!(answer(&dir, "box"), Some(Answer::Switched));
+}
+
+#[test]
+fn hooks_merge_into_theirs_and_come_out_clean() {
+    let theirs = json!({"model": "x", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "their.sh"}]}]}});
+    let with = with_hooks(theirs.clone(), "/d/claude-status.sh");
+    assert_eq!(
+        with_hooks(with.clone(), "/d/claude-status.sh"),
+        with,
+        "twice is once"
+    );
+    assert_eq!(with["hooks"]["Stop"].as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        with["hooks"]["UserPromptSubmit"].as_array().map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(without_hooks(with, "/d/claude-status.sh"), theirs);
+}
+
+#[test]
+fn agents_set_up_and_come_out_in_a_scratch_home() {
+    // Never the person's own ~/.claude, and never Rex's real setup: no rex on this PATH.
+    // SAFETY: the only test in this file that reads PATH, and it sets it before anything else here does.
+    unsafe { std::env::set_var("PATH", "/usr/bin:/bin") };
+    let (home, data) = (scratch("home"), scratch("agents"));
+    let settings = home.join(".claude/settings.json");
+    std::fs::create_dir_all(settings.parent().expect("parent")).expect("dir");
+    std::fs::write(&settings, r#"{"theme": "dark"}"#).expect("theirs");
+    assert!(
+        agents_plan(&home, &data)
+            .iter()
+            .any(|(_, p)| *p == settings)
+    );
+    setup_agents(&home, &data).expect("setup");
+    assert!(home.join(".claude/skills/seesaw/SKILL.md").exists());
+    let text = std::fs::read_to_string(&settings).expect("settings");
+    assert!(
+        text.contains("claude-status.sh") && text.contains("\"theme\": \"dark\""),
+        "{text}"
+    );
+    remove_agents(&home, &data).expect("remove");
+    let back: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&settings).expect("settings")).expect("json");
+    assert_eq!(back, json!({"theme": "dark"}));
+    assert!(
+        !home.join(".claude/skills/seesaw").exists()
+            && !data.join("agents/claude-status.sh").exists()
+    );
+}
+
+/// Downloads the pinned Starship and Sheldon into a scratch folder: `cargo test -p seesaw-kit -- --ignored`.
+#[test]
+#[ignore = "downloads from GitHub"]
+fn installs_the_pinned_tools_for_real() {
+    let design = Design::defaults().expect("design");
+    let data = scratch("install");
+    install(&design.shell, &design.themes[0].roles(), &data).expect("install");
+    assert_eq!(state(&data), State::On);
+    for tool in ["starship", "sheldon"] {
+        let out = std::process::Command::new(data.join("kit/bin").join(tool))
+            .arg("--version")
+            .output()
+            .expect(tool);
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains(tool),
+            "{tool} runs"
+        );
+    }
+    let out = std::process::Command::new(data.join("kit/bin/starship"))
+        .args(["prompt"])
+        .env("STARSHIP_CONFIG", data.join("kit/starship.toml"))
+        .output()
+        .expect("starship prompt");
+    assert!(
+        out.status.success() && !out.stdout.is_empty(),
+        "our config parses: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    uninstall(&data).expect("uninstall");
+    assert!(!data.join("kit").exists());
+}

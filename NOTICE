@@ -10,3 +10,11 @@ Bundled third-party work:
 | Geist Plus Rounded (cut from the owner's Geist Plus) | assets/fonts/GeistPlusRounded-*.ttf | SIL OFL 1.1, assets/fonts/GeistPlus-OFL.txt |
 | Symbols Nerd Font Mono | assets/fonts/SymbolsNerdFontMono-Regular.ttf | MIT, assets/fonts/NerdFonts-Symbols-LICENSE.txt |
 | Powerline glyph shapes, ported from Ghostty `src/font/sprite/draw/powerline.zig` | crates/app/src/pane.rs (`SPRITES`, `sprite`) | MIT, licenses/Ghostty-LICENSE.txt |
+
+Installed on the person's click (downloaded at a pinned version and checked against its sha256, not bundled):
+
+| What | Where | Licence |
+|---|---|---|
+| Starship 1.28.0 | `$XDG_DATA_HOME/seesaw/kit/bin/starship` (data/shell.json) | ISC, licenses/Starship-LICENSE.txt |
+| Sheldon 0.8.6 | `$XDG_DATA_HOME/seesaw/kit/bin/sheldon` (data/shell.json) | Apache-2.0 or MIT, licenses/Sheldon-LICENSE-APACHE.txt, licenses/Sheldon-LICENSE-MIT.txt |
+| zsh-autosuggestions, zsh-syntax-highlighting, fzf-tab (loaded by Sheldon from GitHub) | Sheldon's data folder | MIT, BSD-3-Clause, MIT |
