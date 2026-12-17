@@ -100,11 +100,13 @@
   "general": "General",
   "first": ["ui/pane/opacity", "ui/pane/frost"],
   "groups": [
-    ["Tabs", ["newTab", "closeTab", "nextTab", "prevTab", "tabs", "tabsPlace"]],
-    ["Panes", ["splitRight", "splitDown", "nextPane", "closePane", "zoomPane"]],
-    ["Text", ["copy", "paste", "selectAll", "copyOutput", "openLink", "copyLink", "copyPath", "zoomIn", "zoomOut", "zoomReset", "clear", "reset"]],
+    ["Tabs", ["newTab", "closeTab", "closeOthers", "reopenTab", "renameTab", "duplicateTab", "nextTab", "prevTab", "tab1", "tab2", "tab3", "tab4", "tab5", "tab6", "tab7", "tab8", "tab9", "tabs", "tabsPlace"]],
+    ["Panes", ["splitRight", "splitDown", "nextPane", "closePane", "zoomPane", "focusLeft", "focusRight", "focusUp", "focusDown", "growLeft", "growRight", "growUp", "growDown", "equalize", "swapPane"]],
+    ["Text", ["copy", "paste", "selectAll", "copyOutput", "openLink", "copyLink", "copyPath", "showHere", "zoomIn", "zoomOut", "zoomReset", "clear", "reset"]],
     ["Find", ["find", "findNext", "findPrev", "findClose"]],
     ["Scrolling", ["promptPrev", "promptNext", "scrollTop", "scrollBottom", "pageUp", "pageDown"]],
-    ["Window", ["newWindow", "theme", "interface", "shortcuts", "shuffle", "palette", "answer", "releaseKeys"]]
+    ["Window", ["newWindow", "theme", "interface", "shortcuts", "shuffle", "fullscreen", "answer", "releaseKeys", "inspect"]],
+    ["Menus", ["palette", "paletteNext", "palettePrev", "paletteRun", "menuClose", "fieldErase"]],
+    ["Setup", ["shellSetup", "shellRemove", "agentsSetup", "agentsRemove"]]
   ]
 }

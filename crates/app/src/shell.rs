@@ -229,6 +229,8 @@ pub struct Seesaw {
     /// A question from a Rex action (`rex.ui` pick) on show: its link, call id and prompt.
     prompt: Option<(Link, String, serde_json::Value)>,
     /// The field a text question is answered in, while one shows.
+    /// The command line's folder or program, until the first tab takes it.
+    launch: Option<crate::args::Launch>,
     prompt_field: Option<(Entity<Field>, Subscription)>,
     /// The windows of each Rex session opened whole, as last shown, to follow changes made elsewhere.
     followed: HashMap<String, Vec<RexWindow>>,
@@ -419,11 +421,6 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
     ("fullscreen", "Full screen", "expand", |_, w, _| {
         w.toggle_fullscreen()
     }),
-    ("interface", "Edit the interface", "pen", |_, _, cx| {
-        if let Some(dir) = seesaw_config::store::config_dir() {
-            cx.open_with_system(&dir)
-        }
-    }),
     ("tabs", "Show or hide tabs", "sidebar", |s, _, cx| {
         s.tabs_open = !s.tabs_open;
         cx.notify()
@@ -456,6 +453,9 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
     }),
     ("shortcuts", "Keyboard shortcuts", "keyboard", |s, w, cx| {
         s.settings(Some(crate::settings::SHORTCUTS), w, cx)
+    }),
+    ("inspect", "Inspect layout", "search", |_, w, cx| {
+        parallax::widgets::inspector::toggle(w, cx)
     }),
     ("copy", "Copy", "copy", |s, w, cx| {
         s.with_pane(w, cx, |p, cx| p.copy(cx))
@@ -730,6 +730,7 @@ impl Seesaw {
             title: String::new(),
             made: 0,
             rex: Vec::new(),
+            launch: None,
             prompt: None,
             prompt_field: None,
             followed: HashMap::new(),
@@ -792,7 +793,11 @@ impl Seesaw {
         for saved in &state.tabs {
             this.open_saved(saved, window, cx);
         }
-        if this.tabs.is_empty() {
+        let launch = crate::args::launch();
+        if launch.folder.is_some() || !launch.command.is_empty() {
+            this.launch = Some(launch);
+            this.new_tab(None, window, cx);
+        } else if this.tabs.is_empty() {
             this.new_tab(None, window, cx);
         } else {
             this.select(state.active, window, cx);
@@ -835,9 +840,19 @@ impl Seesaw {
             silence_ms: r.silence_ms,
             connect_ms: r.connect_ms,
         };
-        let pane = open_best(socket, folder, &label, block.as_deref(), &tuning, 80, 24)
-            .inspect_err(|e| log::error!("no session: {e}"))
-            .ok()?;
+        // What the command line asked for runs on this machine, never in a session already doing something.
+        let pane = match self.launch.take() {
+            Some(l) => seesaw_session::open(
+                &seesaw_session::Backend::Local {
+                    command: l.command,
+                    cwd: l.folder.or(folder),
+                },
+                80,
+                24,
+            ),
+            None => open_best(socket, folder, &label, block.as_deref(), &tuning, 80, 24),
+        };
+        let pane = pane.inspect_err(|e| log::error!("no session: {e}")).ok()?;
         let (look, chords) = (self.look.clone(), self.chords.clone());
         let pane = cx.new(|cx| TermPane::new(pane, look, chords, cx));
         cx.observe_in(&pane, window, |s, pane, window, cx| {

@@ -2,7 +2,7 @@
 //! leaves the result in [`LAUNCH`]; the window reads it with [`launch`] when it opens the first pane.
 
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::Mutex;
 
 /// What the first pane should start with.
 #[derive(Debug, Default, PartialEq, Eq, Clone)]
@@ -63,11 +63,17 @@ A terminal for more than text.
 Settings live in the config folder (see README). Logs are in the state folder, seesaw.log.";
 
 /// Set once by `main`, before the window opens.
-pub static LAUNCH: OnceLock<Launch> = OnceLock::new();
+pub static LAUNCH: Mutex<Launch> = Mutex::new(Launch {
+    folder: None,
+    command: Vec::new(),
+});
 
-/// The command line's launch, or the plain one when nothing was set (the twin, tests).
+/// Takes the command line's launch: the first window's, plain for every one after it (and for the twin, tests).
 pub fn launch() -> Launch {
-    LAUNCH.get().cloned().unwrap_or_default()
+    LAUNCH
+        .lock()
+        .map(|mut l| std::mem::take(&mut *l))
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
