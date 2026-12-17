@@ -793,7 +793,9 @@ impl Settings {
                         let near = (x - b[0]).hypot(y - b[1]) > (x - b[2]).hypot(y - b[3]);
                         let i = if near { 2 } else { 0 };
                         (b[i], b[i + 1]) = ((x * 100.).round() / 100., (y * 100.).round() / 100.);
-                        let _ = me.update(cx, |s, cx| s.apply(&path, json!(b), cx));
+                        // Through f64 so the file holds 0.53, not 0.5299999713897705.
+                        let b: Vec<Value> = b.iter().map(|v| number(f64::from(*v))).collect();
+                        let _ = me.update(cx, |s, cx| s.apply(&path, Value::Array(b), cx));
                     }
                 };
                 Some(
@@ -1256,7 +1258,8 @@ fn number(v: f64) -> Value {
     if v.fract() == 0. && v.abs() < 1e15 {
         json!(v as i64)
     } else {
-        json!((v * 1e4).round() / 1e4)
+        // Four places, read back through text so an f32's tail (0.5299999713897705) goes too.
+        json!(format!("{v:.4}").parse::<f64>().unwrap_or(v))
     }
 }
 
