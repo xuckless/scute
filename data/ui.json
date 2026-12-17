@@ -9,7 +9,7 @@
   "motion": {"open": 180, "close": 140, "move": 190, "arrive": 220, "hover": 90, "press": 0.97, "stagger": 30, "pulse": 900, "out": [0.22, 1, 0.36, 1], "inOut": [0.65, 0, 0.35, 1]},
   "backdrop": {"seed": 0, "fps": 12, "drift": 3, "size": 340, "dots": 0.36, "glyphs": 0.56, "dotStrength": 0.32, "glyphStrength": 0.42, "sheetDots": 0.06, "shadow": 0.35, "glow": [0, 0.03], "vignette": [0.05, 0.24], "bottom": 0.65, "dotTone": 0.7, "field": {}, "shader": {"cell": [6, 8], "glyphPixel": 2, "sheetHeight": 10, "pillHeight": 4, "pillRadius": 12, "pillStops": 0.5, "light": [-0.18, -0.42, 1], "spread": 0.2, "keyRays": 24, "skyRays": 16, "shares": [0.85, 0.15], "glyphGain": 1.6, "glyphTone": [0.55, 0.45], "coverage": 0.5}},
   "scroll": {"scrollback": 10000, "scrollbackBytes": 0, "speed": 1, "smooth": true, "bar": true, "grab": 12, "settle": 25, "idle": 2000},
-  "mouse": {"copyOnSelect": true, "middlePaste": true, "takeBack": "shift"},
+  "mouse": {"copyOnSelect": true, "middlePaste": true, "takeBack": "shift", "wordBreaks": " \t'\"│`|:;,()[]{}<>$", "click": 500, "autoscroll": 15},
   "links": {"open": "ctrl", "hover": "held", "schemes": ["https://", "http://", "file://", "ftp://", "ssh://", "mailto:"]},
   "find": {"width": 280, "highlight": 0.3},
   "paste": {"askUnsafe": true},

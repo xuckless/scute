@@ -1196,6 +1196,18 @@ impl Term {
             .filter(|s| *s != libghostty_vt::mouse::Shape::Default)
     }
 
+    /// How selecting by pointer goes: what ends a word for a double-click (and its drags), and how close two
+    /// clicks come to count as one double- or triple-click.
+    pub fn set_selecting(&mut self, word_breaks: &str, click: std::time::Duration) -> Result<()> {
+        let breaks: Vec<char> = word_breaks.chars().collect();
+        self.press
+            .set_word_boundary_codepoints(&breaks)?
+            .set_repeat_interval(click)?;
+        self.drag.set_word_boundary_codepoints(&breaks)?;
+        self.tick.set_word_boundary_codepoints(&breaks)?;
+        Ok(())
+    }
+
     /// Which Option keys type as Alt on a Mac.
     pub fn set_option_as_alt(&mut self, o: OptionAsAlt) {
         self.setup.option_as_alt = o;

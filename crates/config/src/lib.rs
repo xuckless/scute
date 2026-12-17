@@ -590,6 +590,12 @@ pub struct Mouse {
     pub middle_paste: bool,
     /// The modifier that takes the mouse back from a program that reports it (`shift`, `alt`, `ctrl`, `super`).
     pub take_back: String,
+    /// What ends a word when a double-click selects one.
+    pub word_breaks: String,
+    /// How close clicks come to make a double- or triple-click (ms).
+    pub click: f32,
+    /// How often a selection drag past the edge scrolls a row (ms).
+    pub autoscroll: f32,
 }
 
 /// Links in the terminal: the program's own (OSC 8) and URLs or paths written as text.

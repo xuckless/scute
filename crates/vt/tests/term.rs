@@ -934,3 +934,31 @@ fn looking_back_shows_the_row_under_the_screen() {
         );
     }
 }
+
+#[test]
+fn double_click_words_end_where_told() {
+    use seesaw_vt::keys::Mods;
+    use seesaw_vt::{Pointer, Press, Surface};
+    let surface = Surface {
+        cell_w: 10.,
+        cell_h: 20.,
+        width: 200.,
+        height: 40.,
+    };
+    let rows: &[(&str, &str)] = &[(" ", "src/main.rs:12"), (" /:", "main.rs"), (" .", "src/main")];
+    for (breaks, want) in rows {
+        let mut t = Term::new(20, 2, 10, Replies::Drop).unwrap();
+        t.set_selecting(breaks, std::time::Duration::from_millis(500))
+            .unwrap();
+        t.feed(b"src/main.rs:12");
+        let at = (55., 10.);
+        for what in [Pointer::Down(Press::Left), Pointer::Up(Press::Left)].repeat(2) {
+            t.pointer(what, at, Mods::default(), surface).unwrap();
+        }
+        assert_eq!(
+            t.selected_text().unwrap().as_deref(),
+            Some(*want),
+            "{breaks:?}"
+        );
+    }
+}

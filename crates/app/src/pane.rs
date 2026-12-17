@@ -266,6 +266,11 @@ impl TermPane {
             .find(|(n, _)| *n == self.look.ui.keyboard.option_as_alt)
             .map_or(seesaw_vt::OptionAsAlt::False, |(_, o)| *o);
         self.term.set_option_as_alt(option);
+        let m = &self.look.ui.mouse;
+        let click = Duration::from_millis(m.click as u64);
+        if let Err(e) = self.term.set_selecting(&m.word_breaks, click) {
+            log::warn!("selecting: {e:?}");
+        }
         let images = (self.look.ui.pictures.memory * 1048576.) as u64;
         if let Err(e) = self.term.set_image_limit(images) {
             log::warn!("pictures: {e:?}");
@@ -790,14 +795,13 @@ impl TermPane {
             Ok(_) => {}
             Err(e) => log::warn!("pointer: {e:?}"),
         }
-        // A drag past the top or bottom edge scrolls on its own, a row every 15 ms (libghostty's suggestion), until it
-        // comes back or ends.
+        // A drag past the top or bottom edge scrolls on its own, a row every `mouse.autoscroll` ms (libghostty
+        // suggests 15), until it comes back or ends.
+        let every = Duration::from_millis(self.look.ui.mouse.autoscroll.max(1.) as u64);
         if self.term.wants_autoscroll() && self._autoscroll.is_none() {
             self._autoscroll = Some(cx.spawn(async move |this, cx| {
                 loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(15))
-                        .await;
+                    cx.background_executor().timer(every).await;
                     let more = this.update(cx, |p, cx| {
                         let more = p.term.autoscroll(p.surface()).unwrap_or(false);
                         if !more {
