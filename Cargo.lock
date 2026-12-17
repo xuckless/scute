@@ -5836,6 +5836,7 @@ dependencies = [
  "futures-util",
  "log",
  "portable-pty",
+ "seesaw-config",
  "seesaw-vt",
  "serde",
  "serde_json",
