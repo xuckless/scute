@@ -5,7 +5,10 @@
 set -euo pipefail
 out=$(realpath -m "${1:?usage: bench.sh OUTDIR [runs]}"); runs=${2:-3}
 root=$(cd "$(dirname "$0")/.." && pwd)
-mkdir -p "$out"
+mkdir -p "$out/bin"
+# Ptyxis starts programs in a systemd scope, which the private session hasn't: this stand-in just runs them.
+printf '%s\n' '#!/usr/bin/env bash' 'while [[ ${1:-} == -* ]]; do a=$1; shift; [ "$a" = -- ] && break; done' 'exec "$@"' >"$out/bin/systemd-run"
+chmod +x "$out/bin/systemd-run"
 declare -A start=(
   [seesaw]="$root/target/release/seesaw -e"
   [seesaw-still]="$root/target/release/seesaw -e"
@@ -17,15 +20,15 @@ for run in $(seq "$runs"); do
     wrap=$(mktemp "$out/start.XXXX")
     cat >"$wrap" <<W
 #!/usr/bin/env bash
-export BENCH_DISPLAY=\$WAYLAND_DISPLAY GDK_BACKEND=wayland
+export BENCH_DISPLAY=\$WAYLAND_DISPLAY GDK_BACKEND=wayland PATH="$out/bin:\$PATH"
 exec ${start[$name]} python3 -I "$root/scripts/bench.py" "$out/$name-$run.json" \$\$ \$(date +%s.%N)
 W
     chmod +x "$wrap"
     config=
     [ "$name" = seesaw-still ] && { config=$out/still; mkdir -p "$config"; echo '{"backdrop":{"fps":0}}' >"$config/ui.json"; }
-    # Quiet: under 5% of all cores busy over five seconds (gives up waiting after five minutes).
+    # Quiet: under 5% of all cores at work (waiting for I/O is idle) over five seconds (gives up waiting after five minutes).
     for _ in $(seq 60); do
-      busy=$(vmstat 5 2 | awk 'END { print 100 - $15 }'); [ "$busy" -lt 5 ] && break
+      busy=$(vmstat 5 2 | awk 'END { print $13 + $14 }'); [ "$busy" -lt 5 ] && break
     done
     echo "$name $run: machine ${busy}% busy"
     SEESAW_CONFIG=$config SEESAW_BIN=$wrap "$root/scripts/shot.sh" "$out/$name-$run.png" 1400x900 3 "wait:${WAIT:-70000}" >"$out/$name-$run.log" 2>&1 || true
