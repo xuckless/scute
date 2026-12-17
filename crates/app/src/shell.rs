@@ -684,27 +684,26 @@ impl Seesaw {
                         .child(icon(*glyph).color(hsla(r.ink3)))
                         .transition(Props::COLORS, hover.clone())
                 });
-                // The pane's tools float in its top-right corner on a little frost, shown while the pointer is
-                // over the pane: they take no rows, so the whole sheet stays the terminal. They take their own
-                // clicks (the terminal below never sees them).
-                let group = SharedString::from(format!("sheet-{id}"));
+                let (name, _) = pane.read(cx).names();
+                let program = program(&name);
                 let header = div()
-                    .id(("tools", id))
-                    .absolute()
-                    .top(g(2.))
-                    .right(g(2.))
+                    .flex_none()
                     .flex()
                     .items_center()
-                    .gap(px(2.))
-                    .p(px(2.))
-                    .rounded(g(2.5))
-                    .corner_shape(CornerShape::Continuous)
-                    .backdrop(self.look.milk(0.6))
-                    .occlude()
-                    .opacity(0.)
-                    .group_hover(group.clone(), |d| d.opacity(1.))
-                    .children(utilities)
-                    .transition(Props::OPACITY, hover.clone());
+                    .gap(g(2.))
+                    .h(g(9.))
+                    .pl(g(3.))
+                    .pr(g(1.))
+                    .child(icon(program.1).color(hsla(r.ink3)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(hsla(if on { r.ink } else { r.ink2 }))
+                            .child(name),
+                    )
+                    .child(div().flex().items_center().gap(px(2.)).children(utilities));
                 let me = pane.clone();
                 let sheet = div()
                     .id(("sheet", id))
@@ -716,11 +715,11 @@ impl Seesaw {
                     .corner_shape(CornerShape::Continuous)
                     .bg(hsla(r.ground))
                     .overflow_hidden()
-                    .group(group)
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |s, _, window, cx| s.focus_pane(me.clone(), window, cx)),
                     )
+                    .when(ui.pane.header, |d| d.child(header))
                     .child(
                         div()
                             .relative()
@@ -729,7 +728,6 @@ impl Seesaw {
                             .flex()
                             .child(pane.clone()),
                     )
-                    .when(ui.pane.header, |d| d.child(header))
                     // A pane resting out of focus dims a little, as a tiler does (ui.json `pane.restDim`).
                     .opacity(if on || !ui.pane.rest_dim { 1. } else { 0.86 })
                     // A new pane pops in from a little smaller, as Hyprland's windows do; the others glide to their
