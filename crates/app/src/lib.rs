@@ -2,6 +2,7 @@
 //! offscreen on the GPU to check pixels.
 
 pub mod card;
+pub mod controls;
 pub mod field;
 pub mod find;
 pub mod grid;
@@ -10,6 +11,9 @@ pub mod kitty;
 pub mod live;
 pub mod look;
 pub mod menu;
+pub mod metrics;
 pub mod pane;
 pub mod programs;
+pub mod settings;
 pub mod shell;
+pub mod sprites;

@@ -59,6 +59,8 @@ pub struct Store {
     defaults: [Value; FILES.len()],
     values: [Value; FILES.len()],
     stamps: [Option<SystemTime>; FILES.len()],
+    /// Files changed in memory and not yet written (`flush`), so a scrub doesn't write sixty times a second.
+    dirty: [bool; FILES.len()],
     pub design: Design,
 }
 
@@ -101,6 +103,7 @@ impl Store {
             design: build(&defaults)?,
             defaults,
             stamps: [None; FILES.len()],
+            dirty: [false; FILES.len()],
         };
         let bad = store.read();
         Ok((store, bad))
@@ -138,9 +141,11 @@ impl Store {
         bad
     }
 
-    /// Whether a file changed on disk since we last read or wrote it (then `read` again).
+    /// Whether a file changed on disk since we last read or wrote it (then `read` again). Never while a change of ours
+    /// waits to be written.
     pub fn stale(&self) -> bool {
-        (0..FILES.len()).any(|i| self.file(i).is_some_and(|p| stamp(&p) != self.stamps[i]))
+        !self.dirty.contains(&true)
+            && (0..FILES.len()).any(|i| self.file(i).is_some_and(|p| stamp(&p) != self.stamps[i]))
     }
 
     fn take(&mut self, i: usize, value: Value) -> Result<(), String> {
@@ -169,7 +174,7 @@ impl Store {
         self.defaults[i].pointer(&rest)
     }
 
-    /// Puts `value` at `path` and saves. Refused, with the reason, when the design can't hold it. `null` takes an object's
+    /// Puts `value` at `path`, to be saved by the next `flush` (or when the store goes). Refused, with the reason, when the design can't hold it. `null` takes an object's
     /// key away; a key that isn't there yet is added.
     pub fn set(&mut self, path: &str, value: Value) -> Result<(), String> {
         let (i, rest) = split(path).ok_or_else(|| format!("no setting at {path}"))?;
@@ -198,7 +203,18 @@ impl Store {
             }
         }
         self.take(i, whole)?;
-        self.save(i)
+        self.dirty[i] = true;
+        Ok(())
+    }
+
+    /// Writes every file changed since the last flush.
+    pub fn flush(&mut self) -> Result<(), String> {
+        for i in 0..FILES.len() {
+            if std::mem::take(&mut self.dirty[i]) {
+                self.save(i)?;
+            }
+        }
+        Ok(())
     }
 
     /// Back to the shipped value at `path` (a file, a section or one setting).
@@ -224,6 +240,14 @@ impl Store {
         write().map_err(|e| format!("{}: {e}", path.display()))?;
         self.stamps[i] = stamp(&path);
         Ok(())
+    }
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        if let Err(e) = self.flush() {
+            log::warn!("settings not saved: {e}");
+        }
     }
 }
 

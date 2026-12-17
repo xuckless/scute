@@ -1,0 +1,299 @@
+//! What a Rex pane can ask of its terminal's machine beyond bytes: files, the directory, processes, ports, program
+//! status, the clipboard and colours; and the server's sessions. Every call runs on our runtime, so the app awaits
+//! it from its own executor.
+
+use crate::Error;
+use crate::rex::{Block, Link, on_rex, text};
+use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite::Message;
+
+const SHELL: &str = "com.superlogical.terminal.shell";
+
+/// A pane's block on a Rex server.
+#[derive(Clone)]
+pub struct Remote {
+    pub link: Link,
+    pub at: Block,
+}
+
+/// One status record a program reported with OSC 7501 (`program_status`).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Status {
+    /// Empty for the root record; `build/test` for a child.
+    pub id: String,
+    /// `idle`, `working`, `done`, `blocked` or `error`; anything else reads as idle.
+    pub state: String,
+    /// What a blocked program waits for: `permission`, `question` or `auth`.
+    pub kind: Option<String>,
+    pub progress: Option<u8>,
+    pub effective_app: Option<String>,
+    pub title: Option<String>,
+    pub msg: Option<String>,
+    pub updated_at: String,
+}
+
+/// A directory listing (`list_dir`).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Listing {
+    pub path: String,
+    pub home: String,
+    /// `ok`, `missing`, `not_dir` or `denied`.
+    pub status: String,
+    pub entries: Vec<Entry>,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Entry {
+    pub name: String,
+    pub symlink: bool,
+    pub file: bool,
+}
+
+/// A session on the server, for the sessions menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionRow {
+    pub id: String,
+    pub label: String,
+}
+
+/// The terminal's default colours, as Rex's `set_theme` takes them (`RRGGBB` or `#RRGGBB`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Colours {
+    pub foreground: String,
+    pub background: String,
+    pub cursor: String,
+    /// `index=RRGGBB` changes to the 256-colour palette.
+    pub palette: Vec<String>,
+    /// `light`, `dark`, or empty to let the terminal decide.
+    pub scheme: String,
+}
+
+impl Remote {
+    async fn term(&self, method: &str, args: Value) -> Result<Value, Error> {
+        self.link
+            .block(
+                &self.at,
+                &format!("com.superlogical.terminal.{method}"),
+                args,
+            )
+            .await
+    }
+
+    /// Splits this block in Rex with a new shell after it, side by side (`across`) or below, and focuses it.
+    pub async fn split(&self, across: bool) -> Result<(), Error> {
+        let direction = if across { "horizontal" } else { "vertical" };
+        self.link
+            .call(
+                "session.new_split",
+                json!({"session_id": self.at.session, "anchor_id": self.at.block, "direction": direction,
+                    "side": "after", "layout": {"block": {"flavor": SHELL}}, "focus": true}),
+            )
+            .await
+            .map(drop)
+    }
+
+    /// A new Rex window (our tab) with one shell in this block's session.
+    pub async fn new_window(&self) -> Result<(), Error> {
+        self.link
+            .call(
+                "session.new_window",
+                json!({"session_id": self.at.session, "layout": {"block": {"flavor": SHELL}}}),
+            )
+            .await
+            .map(drop)
+    }
+
+    /// Closes this block in Rex, as a person would (Rex can bring it back for a minute).
+    pub async fn close(&self) -> Result<(), Error> {
+        self.link
+            .call(
+                "block.close",
+                json!({"session_id": self.at.session, "block_id": self.at.block, "undoable": true}),
+            )
+            .await
+            .map(drop)
+    }
+
+    /// A file on the terminal's machine, whole. A relative path is from the foreground program's directory.
+    pub async fn download(&self, path: &str) -> Result<Vec<u8>, Error> {
+        let begun = self
+            .term(
+                "download_begin",
+                json!({"ref": format!("download:{}", uuid::Uuid::new_v4()), "path": path}),
+            )
+            .await?;
+        let link = self.link.clone();
+        on_rex(async move {
+            let mut ws = link.bytes(&begun).await?;
+            let mut got = Vec::with_capacity(begun["size"].as_u64().unwrap_or(0) as usize);
+            while let Some(msg) = ws.next().await {
+                match msg? {
+                    Message::Binary(b) => got.extend_from_slice(&b),
+                    Message::Close(f) => match f.map(|f| u16::from(f.code)) {
+                        Some(1000) | None => break,
+                        Some(code) => {
+                            return Err(Error::Protocol(format!("download ended with {code}")));
+                        }
+                    },
+                    _ => {}
+                }
+            }
+            Ok(got)
+        })
+        .await
+    }
+
+    /// Puts `bytes` on the terminal's machine as `name`; once it lands the terminal types its path, as a paste would.
+    pub async fn upload(&self, name: &str, bytes: Vec<u8>) -> Result<(), Error> {
+        let begun = self
+            .term(
+                "upload_begin",
+                json!({"ref": format!("upload:{}", uuid::Uuid::new_v4()), "name": name, "size": bytes.len()}),
+            )
+            .await?;
+        let link = self.link.clone();
+        on_rex(async move {
+            let mut ws = link.bytes(&begun).await?;
+            for chunk in bytes.chunks(64 * 1024) {
+                ws.send(Message::binary(chunk.to_vec())).await?;
+            }
+            ws.close(None).await?;
+            while let Some(Ok(_)) = ws.next().await {}
+            Ok(())
+        })
+        .await
+    }
+
+    /// The directory a program last reported (OSC 7), as a path or `file://` URL.
+    pub async fn pwd(&self) -> Result<Option<String>, Error> {
+        Ok(self.term("pwd", json!({})).await?["pwd"]
+            .as_str()
+            .map(str::to_owned))
+    }
+
+    /// Every status record programs in the terminal reported, root first.
+    pub async fn program_status(&self) -> Result<Vec<Status>, Error> {
+        let v = self.term("program_status", json!({})).await?;
+        serde_json::from_value(v["records"].clone()).map_err(|e| Error::Protocol(e.to_string()))
+    }
+
+    /// A directory on the terminal's machine; with `files`, its files too.
+    pub async fn list_dir(&self, path: &str, files: bool) -> Result<Listing, Error> {
+        let v = self
+            .term("list_dir", json!({"path": path, "files": files}))
+            .await?;
+        serde_json::from_value(v).map_err(|e| Error::Protocol(e.to_string()))
+    }
+
+    /// The terminal's processes and how its program exited, as Rex reports them.
+    pub async fn process(&self) -> Result<Value, Error> {
+        self.term("process", json!({})).await
+    }
+
+    /// The TCP ports programs in the terminal listen on, as Rex reports them.
+    pub async fn ports(&self) -> Result<Value, Error> {
+        self.term("ports", json!({})).await
+    }
+
+    /// Gives the terminal our default colours, so programs that ask see ours. Nothing waits for it; a failure is logged.
+    pub fn set_theme(&self, c: &Colours) {
+        let args = json!({"foreground": c.foreground, "background": c.background, "cursor": c.cursor,
+            "palette": c.palette, "scheme": c.scheme});
+        let me = self.clone();
+        let sent = crate::rex::runtime().map(|rt| {
+            rt.spawn(async move {
+                if let Err(e) = me.term("set_theme", args).await {
+                    log::warn!("Rex theme: {e}");
+                }
+            })
+        });
+        if let Err(e) = sent {
+            log::warn!("Rex theme: {e}");
+        }
+    }
+
+    /// Text a program copied (OSC 52), whole: the newest copy, or the one with `id` from a `clipboard_written` event.
+    pub async fn clipboard_read(&self, id: u64) -> Result<String, Error> {
+        let mut out = String::new();
+        let mut id = id;
+        loop {
+            let v = self
+                .term(
+                    "clipboard_read",
+                    json!({"id": id, "offset": out.len(), "max_bytes": 983_040}),
+                )
+                .await?;
+            out.push_str(v["data"].as_str().unwrap_or_default());
+            id = v["id"].as_u64().unwrap_or(id);
+            if v["eof"].as_bool().unwrap_or(true) {
+                return Ok(out);
+            }
+        }
+    }
+}
+
+impl Link {
+    /// Every session on the server, in its order.
+    pub async fn sessions(&self) -> Result<Vec<SessionRow>, Error> {
+        let v = self.call("session.list", json!({})).await?;
+        Ok(v["sessions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| {
+                Some(SessionRow {
+                    id: text(s, "session_id").ok()?,
+                    label: text(s, "label").unwrap_or_default(),
+                })
+            })
+            .collect())
+    }
+
+    /// A new session with one shell, labelled `label`; its id.
+    pub async fn create(&self, label: &str) -> Result<String, Error> {
+        let v = self
+            .call(
+                "session.create",
+                json!({"label": label, "initial_windows": [{"layout": {"block": {"flavor": SHELL}}}]}),
+            )
+            .await?;
+        text(&v, "session_id")
+    }
+
+    pub async fn rename(&self, session: &str, label: &str) -> Result<(), Error> {
+        self.call(
+            "session.set_label",
+            json!({"session_id": session, "label": label}),
+        )
+        .await
+        .map(drop)
+    }
+
+    /// Ends a session and every program in it.
+    pub async fn end(&self, session: &str) -> Result<(), Error> {
+        self.call("session.destroy", json!({"session_id": session}))
+            .await
+            .map(drop)
+    }
+
+    /// Tells Rex the actions we perform ourselves, `(name, title)`, so its CLI, keymap and `client.perform` can ask
+    /// for them by name; they arrive as `client_perform_requested` notices.
+    pub async fn declare(&self, actions: &[(&str, &str)]) -> Result<(), Error> {
+        let actions: Vec<Value> = actions
+            .iter()
+            .map(|(name, title)| json!({"name": name, "kind": "client", "title": title}))
+            .collect();
+        self.call(
+            "client.keymap",
+            json!({"actions": actions, "server_actions": "none"}),
+        )
+        .await
+        .map(drop)
+    }
+}

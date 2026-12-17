@@ -4,6 +4,7 @@
 
 pub mod see;
 pub mod store;
+pub mod walk;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -332,6 +333,7 @@ pub struct Ui {
     pub tabs: Tabs,
     pub pane: Pane,
     pub prompt: Prompt,
+    pub cursor: Cursor,
     pub inlay: InlayUi,
     pub motion: Motion,
     pub backdrop: Backdrop,
@@ -342,7 +344,8 @@ pub struct Ui {
     pub paste: Paste,
     pub pictures: Pictures,
     pub keyboard: Keyboard,
-    pub keys: BTreeMap<String, String>,
+    /// Action → its bindings, one spec or several (`"mod+k"` or `["mod+k", "f1"]`); `""` leaves it unbound.
+    pub keys: BTreeMap<String, Keys>,
     /// The grid every gap, inset and size of the chrome sits on, logical px.
     pub grid: f32,
     pub window: WindowUi,
@@ -356,6 +359,29 @@ pub struct Ui {
     /// What the menus call each action and its icon, by its name in `keys`; an action left out keeps its own.
     #[serde(default)]
     pub actions: BTreeMap<String, ActionLook>,
+    /// The Rex client: how it reconnects and paces itself, and the other machines the sessions menu offers.
+    pub rex: RexUi,
+}
+
+/// One action's key bindings in `ui.json`: a spec or a list of them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Keys {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl Keys {
+    /// The specs in order, empty ones (unbound) left out.
+    pub fn specs(&self) -> Vec<&str> {
+        match self {
+            Keys::One(s) => vec![s.as_str()],
+            Keys::Many(v) => v.iter().map(String::as_str).collect(),
+        }
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect()
+    }
 }
 
 /// An action's words and icon in the menus.
@@ -557,6 +583,38 @@ impl Programs {
     pub fn state(&self, state: &str) -> Option<&State> {
         self.states.iter().find(|s| s.state == state)
     }
+}
+
+/// How Seesaw talks to Rex (`crates/session`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RexUi {
+    /// Waits before each reconnect attempt, ms; the last one repeats.
+    pub backoff_ms: Vec<u64>,
+    /// Reconnect attempts before a pane shows it is gone.
+    pub attempts: u32,
+    /// How long terminal sizes gather before one resize goes to Rex, ms.
+    pub resize_batch_ms: u64,
+    /// How often we ping the server, ms.
+    pub ping_ms: u64,
+    /// Silence after which the connection counts as dropped, ms.
+    pub silence_ms: u64,
+    /// How long the first connection may take before a local shell opens instead, ms.
+    pub connect_ms: u64,
+    /// Whether the terminal colours go to Rex too, so programs that ask see ours (other clients of the session see
+    /// them as well).
+    pub push_theme: bool,
+    /// Other machines' Rex servers, picked in the sessions menu.
+    pub hosts: Vec<Host>,
+}
+
+/// A machine with a Rex server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Host {
+    /// Its name in the sessions menu.
+    pub label: String,
+    /// `ssh://[user@]host` (through the system ssh) or `unix:///path/to/server.sock`.
+    pub endpoint: String,
 }
 
 /// The scrollback and how the view moves through it.
@@ -819,6 +877,41 @@ pub struct Type {
     pub round: String,
     pub size: f32,
     pub row: f32,
+    /// Weight of plain grid text, 100 to 900 (400 regular, 500 medium).
+    pub weight: f32,
+    /// Weight of bold grid text.
+    pub bold: f32,
+    /// Logical px added to every cell's width (letter spacing); may be negative.
+    pub letter: f32,
+    /// Logical px the text sits lower in its row (negative: higher).
+    pub baseline: f32,
+    /// Shape runs so the font's ligatures show (`calt`, `liga`); off keeps one glyph per cell.
+    pub ligatures: bool,
+    /// OpenType features for the grid, as `ss01` (on) or `zero=0` (off).
+    pub features: Vec<String>,
+    /// How much faint text (SGR 2) keeps of its colour, 0 to 1.
+    pub faint: f32,
+    /// Minimum contrast between text and its ground (WCAG ratio, 1 to 21; 1 is off).
+    pub contrast: f32,
+    /// Underline, strike and box-drawing line thickness in device px; 0 takes it from the font.
+    pub stroke: f32,
+}
+/// The grid's cursor, as it is drawn.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Cursor {
+    /// A bar's width, logical px (rounded to device px).
+    pub bar: f32,
+    /// An underline cursor's height, logical px.
+    pub underline: f32,
+    /// How much of the row a bar or block fills, 0 to 1 (centred).
+    pub height: f32,
+    /// Corner radius, logical px.
+    pub radius: f32,
+    /// A hollow cursor's line, device px.
+    pub hollow: f32,
+    /// The block's glow: its opacity, 0 to 1, and its blur, logical px.
+    pub glow: f32,
+    pub blur: f32,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -919,10 +1012,73 @@ pub struct Prompt {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InlayUi {
+    /// Width in cells when the command doesn't say.
     pub cols: u16,
+    /// Corner radius of a shown thing, logical px.
     pub radius: f32,
+    /// A playing film scrolled off the screen sits in the pane's corner.
     pub follow_film: bool,
+    /// That corner film's width in cells.
     pub follow_cols: u16,
+    /// Gap between the corner film and the pane's edge, logical px.
+    pub follow_gap: f32,
+    /// Height of the bar under a film or song (play, scrub, time, sound), logical px.
+    pub bar: f32,
+    /// Seconds between time updates from a playing film.
+    pub tick: f64,
+    /// Rows of a table or page drawn at most; the rest says how many more.
+    pub max_rows: usize,
+    /// Bytes read from a text, table or diff file at most.
+    pub max_bytes: u64,
+    /// Bars in a song's waveform.
+    pub wave_bars: usize,
+    /// Volume a film starts at (0..1).
+    pub volume: f64,
+    /// Films start without sound.
+    pub muted: bool,
+    /// Films start again at the end.
+    pub looping: bool,
+    /// Films and songs play as soon as they show.
+    pub autoplay: bool,
+    /// How strongly a click-to-load placeholder shows its frost (0..1).
+    pub frost: f32,
+    /// Opacity of the cells' edge an inlay can be dragged by (0..1) while hovered.
+    pub edge: f32,
+    /// Width of that edge, logical px.
+    pub edge_width: f32,
+    /// Bytes the cache of remote files keeps at most.
+    pub cache_bytes: u64,
+    /// What to install when a kind's engine is missing, by kind (`web`, `pdf`, `film`).
+    pub missing: BTreeMap<String, String>,
+    /// A shown thing's right-click menu, top to bottom.
+    pub menu: Vec<InlayMenuRow>,
+    /// Space between things in a bar or placeholder, and around a table's cells, logical px.
+    pub gap: f32,
+    /// Space inside a placeholder, a plot and a page, logical px.
+    pub pad: f32,
+    /// Thickness of a film's scrub line, logical px.
+    pub scrub: f32,
+    /// How strongly the unplayed part of the scrub shows (0..1).
+    pub unplayed: f32,
+    /// The ink wash under a hovered control (0..1).
+    pub hover: f32,
+    /// Corner radius of a bar button, logical px.
+    pub button_radius: f32,
+    /// How strong a grade's wash is at the end of its range (0..1).
+    pub grade: f32,
+}
+
+/// One row of a shown thing's menu.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InlayMenuRow {
+    pub label: String,
+    pub icon: String,
+    /// What it does: `copyCommand`, `runAgain`, `putAtPrompt`, `saveCopy`, `copyPicture`, `openWithSystem`,
+    /// `always` or `remove`.
+    pub does: String,
+    /// The kinds that have it (`image`, `film`, ...); empty is every kind.
+    #[serde(default)]
+    pub kinds: Vec<String>,
 }
 /// Durations in milliseconds; `out` and `in_out` are cubic Béziers.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -948,12 +1104,21 @@ pub struct Command {
     pub takes: String,
     pub inlay: String,
     pub flags: BTreeMap<String, Flag>,
+    /// Width over height of what it shows before the thing says its own (a film, a page): 0 for a list of rows.
+    #[serde(default)]
+    pub aspect: f32,
+    /// File endings this command shows; `see` picks the command whose list holds the file's.
+    #[serde(default)]
+    pub ends: Vec<String>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Flag {
     pub min: Option<f64>,
     pub max: Option<f64>,
     pub of: Option<Vec<String>>,
+    /// What it is when the command leaves it out.
+    #[serde(default)]
+    pub default: Option<serde_json::Value>,
 }
 
 /// What may load without a click.
@@ -1198,15 +1363,50 @@ impl Chord {
         }
         Some(c)
     }
+
+    /// The spec `parse` reads back as this chord, in the portable `mod` form when it fits so one file serves
+    /// every platform.
+    pub fn spec(&self, platform: Platform) -> String {
+        let c = self;
+        let parts = match platform {
+            Platform::Other if c.ctrl && c.shift => [
+                (true, "mod"),
+                (c.alt, "shift"),
+                (c.super_, "super"),
+                (false, ""),
+            ],
+            Platform::Mac if c.super_ => [
+                (true, "mod"),
+                (c.ctrl, "ctrl"),
+                (c.alt, "alt"),
+                (c.shift, "shift"),
+            ],
+            _ => [
+                (c.ctrl, "ctrl"),
+                (c.alt, "alt"),
+                (c.shift, "shift"),
+                (c.super_, "super"),
+            ],
+        };
+        parts
+            .iter()
+            .filter(|(on, _)| *on)
+            .map(|(_, m)| *m)
+            .chain([c.key.as_str()])
+            .collect::<Vec<_>>()
+            .join("+")
+    }
 }
 
 impl Ui {
-    /// Every key binding as (action, chord). Bindings that don't parse are left out and named in the error list.
+    /// Every key binding as (action, chord), an action once per binding in order. Bindings that don't parse are
+    /// left out and named in the error list.
     pub fn chords(&self, platform: Platform) -> (Vec<(String, Chord)>, Vec<String>) {
         let mut bad = Vec::new();
         let ok = self
             .keys
             .iter()
+            .flat_map(|(action, keys)| keys.specs().into_iter().map(move |spec| (action, spec)))
             .filter_map(|(action, spec)| {
                 let chord = Chord::parse(spec, platform);
                 if chord.is_none() {
@@ -1216,5 +1416,52 @@ impl Ui {
             })
             .collect();
         (ok, bad)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn specs_round_trip() {
+        let design = Design::defaults().unwrap();
+        let bundled = design.ui.keys.values().flat_map(Keys::specs);
+        let extra = [
+            "ctrl+c",
+            "alt+x",
+            "shift+tab",
+            "ctrl+shift+escape",
+            "mod++",
+            "super+k",
+        ];
+        for spec in bundled.chain(extra) {
+            for platform in [Platform::Mac, Platform::Other] {
+                let chord = Chord::parse(spec, platform).unwrap();
+                let back = chord.spec(platform);
+                assert_eq!(
+                    Chord::parse(&back, platform),
+                    Some(chord),
+                    "{platform:?}: {spec} -> {back}"
+                );
+                if spec.starts_with("mod") {
+                    assert_eq!(back, spec, "{platform:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn keys_one_or_many() {
+        let rows: [(&str, &[&str]); 4] = [
+            (r#""mod+k""#, &["mod+k"]),
+            (r#""""#, &[]),
+            (r#"["mod+k", "", "f1"]"#, &["mod+k", "f1"]),
+            ("[]", &[]),
+        ];
+        for (json, want) in rows {
+            let keys: Keys = serde_json::from_str(json).unwrap();
+            assert_eq!(keys.specs(), want, "{json}");
+        }
     }
 }

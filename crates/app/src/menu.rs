@@ -5,9 +5,9 @@
 use crate::look::{Look, hsla};
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
-    Anchor, AnyElement, App, CornerShape, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Point, Role, SharedString, StatefulInteractiveElement, Styled, Window,
-    anchored, deferred, div, point, px,
+    Anchor, AnyElement, AnyView, App, CornerShape, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Pixels, Point, Role, SharedString, StatefulInteractiveElement,
+    Styled, Window, anchored, deferred, div, point, px,
 };
 use parallax::icons::icon;
 use std::rc::Rc;
@@ -27,6 +27,8 @@ pub enum Row<T> {
         on: bool,
         pick: T,
     },
+    /// A text field on a row of its own (`field.rs`), such as the answer to a question.
+    Field(AnyView),
 }
 
 /// Where the panel goes.
@@ -70,6 +72,13 @@ pub fn panel<T: Clone + 'static>(
             .mx(g(m.line_around[1]))
             .h(px(m.line_width))
             .bg(wash(m.line))
+            .into_any_element(),
+        Row::Field(field) => div()
+            .h(g(m.row))
+            .px(g(m.pad_x))
+            .flex()
+            .items_center()
+            .child(field)
             .into_any_element(),
         Row::Item {
             icon: glyph,
@@ -138,6 +147,9 @@ pub fn panel<T: Clone + 'static>(
         .occlude()
         .min_w(g(m.width[0]))
         .max_w(g(m.width[1]))
+        // A long list (every installed font) scrolls.
+        .max_h(g(110.))
+        .overflow_y_scroll()
         .p(g(m.pad))
         .flex()
         .flex_col()

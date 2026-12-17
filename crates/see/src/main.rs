@@ -1,26 +1,106 @@
-//! `see <file or url> [--cols N]`: ask Seesaw to show it here. Prints OSC 7337 and leaves blank rows for it to sit
-//! in, so the text after it never runs underneath. Tiny on purpose: it runs on every host, GUI or not.
+//! `see <file, folder or url> [--as kind] [--flag value ...]`: ask Seesaw to show it here. Prints OSC 7337 and
+//! leaves blank rows for it to sit in, so the text after it never runs underneath. What each kind takes, its
+//! defaults and ranges are `commands.json` (bundled), the one table the app reads too. Tiny on purpose: it runs on
+//! every host, GUI or not. Outside Seesaw (or in tmux, which keeps the sequence out) it prints the thing plainly.
 
-use seesaw_config::see::{Kind, Show};
+use seesaw_config::Command;
+use seesaw_config::see::{Kind, Show, flag_in};
+use std::collections::BTreeMap;
 use std::io::Write;
+use std::path::Path;
 
-/// Extensions to kinds. A URL that isn't a picture or film is a page. Add a row to teach `see` a type.
-const TYPES: &[(&str, Kind)] = &[
-    ("png", Kind::Image),
-    ("jpg", Kind::Image),
-    ("jpeg", Kind::Image),
-    ("webp", Kind::Image),
-    ("gif", Kind::Image),
-    ("bmp", Kind::Image),
-    ("svg", Kind::Image),
-    ("avif", Kind::Image),
-    ("mp4", Kind::Video),
-    ("mov", Kind::Video),
-    ("mkv", Kind::Video),
-    ("webm", Kind::Video),
-    ("m4v", Kind::Video),
+/// Width in cells when neither the command line nor `commands.json` says.
+const FALLBACK_COLS: u16 = 56;
+/// Width over height of a film or page whose command names no `aspect`.
+const FALLBACK_ASPECT: f32 = 16.0 / 9.0;
+/// What each kind is called when `see` can't show it.
+const WORDS: &[(Kind, &str)] = &[
+    (Kind::Image, "a picture"),
+    (Kind::Film, "a film"),
+    (Kind::Audio, "a song"),
+    (Kind::Web, "a web page"),
+    (Kind::Pdf, "a document"),
+    (Kind::Table, "a table"),
+    (Kind::Plot, "a plot"),
+    (Kind::Files, "a folder"),
+    (Kind::Page, "a text"),
+    (Kind::Diff, "a diff"),
 ];
-const DEFAULT_COLS: u16 = 56;
+
+/// The command that shows `src`: `--as` names its inlay, else a folder lists, else the ending decides, else a URL
+/// is a page. Among commands with the same inlay the one with endings wins (it is the kind's own).
+fn choose<'a>(
+    commands: &'a BTreeMap<String, Command>,
+    src: &str,
+    is_dir: bool,
+    as_kind: Option<&str>,
+) -> Option<&'a Command> {
+    let by_inlay = |name: &str| {
+        let mut all = commands.values().filter(|c| c.inlay == name);
+        let first = all.clone().next();
+        all.find(|c| !c.ends.is_empty()).or(first)
+    };
+    let url = src.starts_with("http://") || src.starts_with("https://");
+    let ext = Path::new(src.split(['?', '#']).next().unwrap_or(src))
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase());
+    // A URL can only be shown as what the app fetches itself: pictures, films, songs, pages.
+    let by_end = || {
+        ext.as_ref()
+            .and_then(|e| commands.values().find(|c| c.ends.contains(e)))
+            .filter(|c| !url || ["image", "film", "audio", "web"].contains(&c.inlay.as_str()))
+    };
+    match (as_kind, is_dir) {
+        (Some(k), _) => by_inlay(k),
+        (None, true) => by_inlay("files"),
+        _ => by_end().or_else(|| url.then(|| by_inlay("web")).flatten()),
+    }
+    .filter(|c| Kind::named(&c.inlay).is_some())
+}
+
+/// A number flag's value from the command line, kept in its range, or its default.
+fn number(cmd: &Command, argv: &[String], flag: &str) -> Option<f64> {
+    let f = cmd.flags.get(flag)?;
+    let given = flag_in(argv, flag).and_then(|v| v.parse::<f64>().ok());
+    let v = given.or_else(|| f.default.as_ref().and_then(serde_json::Value::as_f64))?;
+    Some(v.clamp(f.min.unwrap_or(f64::MIN), f.max.unwrap_or(f64::MAX)))
+}
+
+/// Rows to leave for it: pictures, films and pages keep `shape` (width ÷ height; `cell` is a cell's), lists their
+/// `lines` up to the `rows` flag, a song the `rows` flag. An explicit `--rows` wins.
+fn rows_for(
+    kind: Kind,
+    cols: u16,
+    shape: f32,
+    cell: f32,
+    lines: usize,
+    rows: Option<f64>,
+    explicit: bool,
+) -> u16 {
+    let limit = rows.unwrap_or(16.0).max(1.0) as usize;
+    let n = match (kind, explicit) {
+        (_, true) | (Kind::Audio, _) => limit,
+        (Kind::Table | Kind::Files, _) => (lines + 1).min(limit),
+        (Kind::Page | Kind::Diff, _) => lines.min(limit),
+        _ => (f32::from(cols) * cell / shape.max(0.01)).round() as usize,
+    };
+    n.clamp(1, usize::from(u16::MAX)) as u16
+}
+
+/// Width ÷ height of one cell, from the terminal if it says, else the usual 1:2.
+fn cell_aspect() -> f32 {
+    #[cfg(unix)]
+    {
+        // SAFETY: TIOCGWINSZ writes one winsize into the struct we pass; a failure leaves it zeroed.
+        let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
+        let ok = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut ws) } == 0;
+        if ok && ws.ws_col > 0 && ws.ws_row > 0 && ws.ws_xpixel > 0 && ws.ws_ypixel > 0 {
+            return (f32::from(ws.ws_xpixel) / f32::from(ws.ws_col))
+                / (f32::from(ws.ws_ypixel) / f32::from(ws.ws_row));
+        }
+    }
+    0.5
+}
 
 /// `see --init <shell>`: the one line to add to a shell's own startup file on a host where Seesaw doesn't start the
 /// shell (ssh, Rex). It reads Seesaw's integration from where the app writes it, and only inside Seesaw (SEESAW, or
@@ -45,90 +125,149 @@ const INIT: &[(&str, &str)] = &[
     ),
 ];
 
-fn kind_of(src: &str) -> Option<Kind> {
-    let ext = src
-        .rsplit('.')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let typed = TYPES.iter().find(|(e, _)| *e == ext).map(|(_, k)| *k);
-    let url = src.starts_with("http://") || src.starts_with("https://");
-    typed.or(url.then_some(Kind::Web))
-}
-
-/// Width ÷ height of one cell, from the terminal if it says, else the usual 1:2.
-fn cell_aspect() -> f32 {
-    #[cfg(unix)]
-    {
-        // SAFETY: TIOCGWINSZ writes one winsize into the struct we pass; a failure leaves it zeroed.
-        let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
-        let ok = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut ws) } == 0;
-        if ok && ws.ws_col > 0 && ws.ws_row > 0 && ws.ws_xpixel > 0 && ws.ws_ypixel > 0 {
-            return (f32::from(ws.ws_xpixel) / f32::from(ws.ws_col))
-                / (f32::from(ws.ws_ypixel) / f32::from(ws.ws_row));
-        }
-    }
-    0.5
+fn fail(code: i32, why: &str) -> ! {
+    eprintln!("see: {why}");
+    std::process::exit(code)
 }
 
 fn main() {
+    let commands: BTreeMap<String, Command> = serde_json::from_str(seesaw_config::DEFAULT_COMMANDS)
+        .unwrap_or_else(|e| fail(2, &format!("commands.json is broken: {e}")));
     let argv: Vec<String> = std::env::args().collect();
+    if argv.get(1).is_some_and(|w| w == "--init") {
+        let shell = argv.get(2).map(String::as_str).unwrap_or_default();
+        match INIT.iter().find(|(s, _)| *s == shell) {
+            Some((_, line)) => println!("{line}"),
+            None => {
+                let known: Vec<_> = INIT.iter().map(|(s, _)| *s).collect();
+                fail(2, &format!("--init takes one of {}", known.join(", ")))
+            }
+        }
+        return;
+    }
+    if argv.iter().any(|w| w == "-h" || w == "--help") {
+        println!(
+            "see <file, folder or url> [--as kind] [--flag value]\nShows it in a Seesaw terminal.\nsee --init <zsh|bash|fish|nu> prints the line that sets up a shell Seesaw did not start.\n"
+        );
+        for c in commands
+            .values()
+            .filter(|c| !c.ends.is_empty() || c.aspect > 0.0)
+        {
+            let flags: Vec<String> = c.flags.keys().map(|f| format!("--{f}")).collect();
+            println!("  --as {:<6} {}: {}", c.inlay, c.does, flags.join(" "));
+        }
+        return;
+    }
+    // The thing is the first word that isn't a flag or a flag's value.
     let mut src = None;
-    let mut cols = DEFAULT_COLS;
     let mut words = argv.iter().skip(1);
     while let Some(w) = words.next() {
-        match w.as_str() {
-            "--cols" => cols = words.next().and_then(|n| n.parse().ok()).unwrap_or(cols),
-            "--init" => {
-                let shell = words.next().map(String::as_str).unwrap_or_default();
-                match INIT.iter().find(|(s, _)| *s == shell) {
-                    Some((_, line)) => println!("{line}"),
-                    None => {
-                        let known: Vec<_> = INIT.iter().map(|(s, _)| *s).collect();
-                        eprintln!("see: --init takes one of {}", known.join(", "));
-                        std::process::exit(2);
-                    }
-                }
-                return;
+        match w.strip_prefix("--") {
+            Some(f) if !f.contains('=') => {
+                words.next();
             }
-            "-h" | "--help" => {
-                println!(
-                    "see <picture, film or URL> [--cols N]\nShows it in a Seesaw terminal.\nsee --init <zsh|bash|fish|nu> prints the line that sets up a shell Seesaw did not start."
-                );
-                return;
+            Some(_) => {}
+            None => {
+                src.get_or_insert_with(|| w.clone());
             }
-            _ if w.starts_with("--cols=") => cols = w["--cols=".len()..].parse().unwrap_or(cols),
-            _ => src = Some(w.clone()),
         }
     }
-    let Some(src) = src else {
-        eprintln!("see: what should I show? (see --help)");
-        std::process::exit(2);
-    };
-    let Some(kind) = kind_of(&src) else {
-        eprintln!("see: I don't know how to show {src}");
-        std::process::exit(2);
-    };
+    let src = src.unwrap_or_else(|| fail(2, "what should I show? (see --help)"));
     let local = !src.contains("://");
-    let path = if local {
-        std::fs::canonicalize(&src)
-            .map(|p| p.display().to_string())
-            .unwrap_or(src.clone())
-    } else {
-        src.clone()
+    let path = match local {
+        true => std::fs::canonicalize(&src)
+            .unwrap_or_else(|_| fail(1, &format!("no such file: {src}")))
+            .display()
+            .to_string(),
+        false => src.clone(),
     };
-    if local && !std::path::Path::new(&path).exists() {
-        eprintln!("see: no such file: {src}");
-        std::process::exit(1);
+    let is_dir = local && Path::new(&path).is_dir();
+    let (cmd, kind) = choose(&commands, &path, is_dir, flag_in(&argv, "as"))
+        .and_then(|c| Some((c, Kind::named(&c.inlay)?)))
+        .unwrap_or_else(|| fail(2, &format!("I don't know how to show {src}")));
+    for (name, f) in &cmd.flags {
+        if let (Some(of), Some(v)) = (&f.of, flag_in(&argv, name))
+            && !of.iter().any(|o| o == v)
+        {
+            fail(2, &format!("--{name} takes one of {}", of.join(", ")));
+        }
     }
-    // Pictures keep their shape; films and pages are 16:9 until they load.
-    let (w, h) = match (kind, local) {
-        (Kind::Image, true) => imagesize::size(&path)
-            .map(|s| (s.width as f32, s.height as f32))
-            .unwrap_or((16.0, 9.0)),
-        _ => (16.0, 9.0),
+    let rows_given = number(cmd, &argv, "rows");
+    let in_seesaw = std::env::var("TERM_PROGRAM").is_ok_and(|t| t == "seesaw")
+        || std::env::var_os("SEESAW").is_some();
+    let in_tmux = std::env::var_os("TMUX").is_some();
+    // Folders by name; texts as they are.
+    let listing = || -> std::io::Result<Vec<String>> {
+        match kind {
+            Kind::Files => {
+                let mut names: Vec<String> = std::fs::read_dir(&path)?
+                    .filter_map(Result::ok)
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect();
+                names.sort();
+                Ok(names)
+            }
+            _ => Ok(std::fs::read_to_string(&path)?
+                .lines()
+                .map(str::to_owned)
+                .collect()),
+        }
     };
-    let rows = ((f32::from(cols) * cell_aspect() * h / w).round() as u16).max(1);
+    let textual = local
+        && matches!(
+            kind,
+            Kind::Files | Kind::Table | Kind::Plot | Kind::Page | Kind::Diff
+        );
+    let lines = textual
+        .then(listing)
+        .and_then(Result::ok)
+        .unwrap_or_default();
+    let mut out = std::io::stdout().lock();
+    if !in_seesaw || in_tmux {
+        if in_tmux {
+            eprintln!("see: tmux keeps pictures out; run see outside tmux");
+        }
+        let limit = rows_given.map_or(usize::MAX, |r| r as usize);
+        let words = WORDS
+            .iter()
+            .find(|(k, _)| *k == kind)
+            .map_or("", |(_, w)| w);
+        let _ = match (textual, kind) {
+            (true, Kind::Plot) | (false, _) => {
+                writeln!(out, "{path}: {words}, open it in Seesaw to see it here")
+            }
+            _ => writeln!(
+                out,
+                "{}",
+                lines
+                    .iter()
+                    .take(limit)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ),
+        };
+        return;
+    }
+    let cols = number(cmd, &argv, "cols").map_or(FALLBACK_COLS, |c| c as u16);
+    let aspect = match cmd.aspect > 0.0 {
+        true => cmd.aspect,
+        false => FALLBACK_ASPECT,
+    };
+    let shape = (kind == Kind::Image && local)
+        .then(|| imagesize::size(&path).ok())
+        .flatten()
+        .map_or(aspect, |s| s.width as f32 / s.height.max(1) as f32);
+    let explicit = flag_in(&argv, "rows").is_some();
+    let rows = rows_for(
+        kind,
+        cols,
+        shape,
+        cell_aspect(),
+        lines.len(),
+        rows_given,
+        explicit,
+    );
     let show = Show {
         kind,
         src: path,
@@ -136,8 +275,79 @@ fn main() {
         rows,
         argv,
     };
-    let mut out = std::io::stdout().lock();
     let reserve = "\n".repeat(usize::from(rows));
     let _ = write!(out, "\x1b]7337;{}\x07{reserve}", show.encode());
     let _ = out.flush();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chooses_the_kind() {
+        let commands: BTreeMap<String, Command> =
+            serde_json::from_str(seesaw_config::DEFAULT_COMMANDS).expect("bundled");
+        let cases: &[(&str, bool, Option<&str>, Option<Kind>)] = &[
+            ("/a/photo.JPG", false, None, Some(Kind::Image)),
+            ("/a/pic.svg", false, None, Some(Kind::Image)),
+            ("/a/film.mp4", false, None, Some(Kind::Film)),
+            ("/a/clip.webm", false, None, Some(Kind::Film)),
+            ("/a/song.mp3", false, None, Some(Kind::Audio)),
+            ("/a/doc.pdf", false, None, Some(Kind::Pdf)),
+            ("/a/data.csv", false, None, Some(Kind::Table)),
+            ("/a/data.tsv", false, None, Some(Kind::Table)),
+            ("/a/data.json", false, None, Some(Kind::Table)),
+            ("/a/data.csv", false, Some("plot"), Some(Kind::Plot)),
+            ("/a/notes.md", false, None, Some(Kind::Page)),
+            ("/a/data.csv", false, Some("page"), Some(Kind::Page)),
+            ("/a/x.patch", false, None, Some(Kind::Diff)),
+            ("/a/index.html", false, None, Some(Kind::Web)),
+            ("/a", true, None, Some(Kind::Files)),
+            ("https://example.com/", false, None, Some(Kind::Web)),
+            (
+                "https://example.com/cat.png?x=1",
+                false,
+                None,
+                Some(Kind::Image),
+            ),
+            (
+                "https://example.com/readme.md",
+                false,
+                None,
+                Some(Kind::Web),
+            ),
+            ("/a/unknown.xyz", false, None, None),
+            ("/a/data.csv", false, Some("nope"), None),
+        ];
+        for (src, dir, as_kind, want) in cases {
+            let got = choose(&commands, src, *dir, *as_kind).and_then(|c| Kind::named(&c.inlay));
+            assert_eq!(got, *want, "{src} {as_kind:?}");
+        }
+    }
+
+    #[test]
+    fn rows_reserved() {
+        // kind, cols, shape, cell, lines, rows flag, explicit, rows
+        let cases: &[(Kind, u16, f32, f32, usize, Option<f64>, bool, u16)] = &[
+            (Kind::Image, 40, 2.0, 0.5, 0, None, false, 10),
+            (Kind::Image, 40, 1.0, 0.5, 0, None, false, 20),
+            (Kind::Film, 56, 16.0 / 9.0, 0.5, 0, None, false, 16),
+            (Kind::Web, 72, 1.6, 0.5, 0, Some(18.0), false, 23),
+            (Kind::Web, 72, 1.6, 0.5, 0, Some(18.0), true, 18),
+            (Kind::Table, 72, 1.0, 0.5, 5, Some(14.0), false, 6),
+            (Kind::Table, 72, 1.0, 0.5, 50, Some(14.0), false, 14),
+            (Kind::Files, 64, 1.0, 0.5, 3, Some(14.0), false, 4),
+            (Kind::Page, 80, 1.0, 0.5, 3, Some(16.0), false, 3),
+            (Kind::Diff, 80, 1.0, 0.5, 0, Some(16.0), false, 1),
+            (Kind::Audio, 56, 1.0, 0.5, 0, Some(4.0), false, 4),
+        ];
+        for (kind, cols, shape, cell, lines, rows, explicit, want) in cases {
+            assert_eq!(
+                rows_for(*kind, *cols, *shape, *cell, *lines, *rows, *explicit),
+                *want,
+                "{kind:?}"
+            );
+        }
+    }
 }
