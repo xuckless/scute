@@ -226,6 +226,8 @@ pub struct Seesaw {
     states: HashMap<EntityId, (String, std::time::Instant)>,
     /// The window title last set.
     title: String,
+    /// Actions run from the palette, newest first.
+    recent: Vec<&'static str>,
     made: usize,
     /// The sessions on the Rex server, read again each time the sessions menu opens.
     rex: Vec<SessionRow>,
@@ -531,6 +533,12 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
     ("shortcuts", "Keyboard shortcuts", "keyboard", |s, w, cx| {
         s.settings(Some(crate::settings::SHORTCUTS), w, cx)
     }),
+    (
+        "recommendations",
+        "Recommendations",
+        "package",
+        |s, w, cx| s.settings(Some(crate::card::RECOMMEND), w, cx),
+    ),
     ("inspect", "Inspect layout", "search", |_, w, cx| {
         parallax::widgets::inspector::toggle(w, cx)
     }),
@@ -551,20 +559,25 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
     ("zoomReset", "Actual text size", "", |s, w, cx| {
         s.with_pane(w, cx, |p, cx| p.zoom(0.0, cx))
     }),
-    ("shellSetup", "Set up the shell", "terminal", |_, _, cx| {
-        crate::card::set_up(cx)
+    ("shellSetup", "Set up the shell", "terminal", |s, _, cx| {
+        let pane = s.tabs.get(s.active).map(|t| t.focused.entity_id());
+        crate::card::ask(pane, crate::card::Job::Kit, cx)
     }),
     ("shellRemove", "Remove the shell setup", "x", |_, _, cx| {
         crate::card::remove(cx)
     }),
     ("agentsSetup", "Set up agents", "sparkle", |s, _, cx| {
         if let Some(t) = s.tabs.get(s.active) {
-            crate::card::ask(t.focused.entity_id(), crate::card::Job::Agents, cx)
+            crate::card::ask(Some(t.focused.entity_id()), crate::card::Job::Agents, cx)
         }
     }),
     ("agentsRemove", "Remove the agent setup", "x", |s, _, cx| {
         if let Some(t) = s.tabs.get(s.active) {
-            crate::card::ask(t.focused.entity_id(), crate::card::Job::RemoveAgents, cx)
+            crate::card::ask(
+                Some(t.focused.entity_id()),
+                crate::card::Job::RemoveAgents,
+                cx,
+            )
         }
     }),
 ];
@@ -579,13 +592,16 @@ const MENUS: &[(&str, Menu)] = &[
 /// The keys that only mean something while typing in the palette or a tab's name (their bindings are in `ui.json`
 /// `keys` too); while typing, no other key does anything.
 const TYPING: &[(&str, Action)] = &[
-    ("paletteNext", |s, _, _| s.move_lit(1)),
-    ("palettePrev", |s, _, _| s.move_lit(-1)),
+    ("paletteNext", |s, _, cx| s.move_lit(1, cx)),
+    ("palettePrev", |s, _, cx| s.move_lit(-1, cx)),
+    ("paletteShortcut", |s, w, cx| {
+        s.typing = None;
+        s.settings(Some(crate::settings::SHORTCUTS), w, cx)
+    }),
     ("paletteRun", |s, w, cx| s.run_typed(w, cx)),
     ("menuClose", |s, w, cx| {
-        (s.menu, s.typing, s.asking, s.ask_error) = (None, None, None, None);
         s.answer(serde_json::json!({ "cancelled": true }), cx);
-        s.refocus(w, cx)
+        s.shut_menu(w, cx)
     }),
     ("fieldErase", |s, _, _| {
         if let Some(t) = s.typing.as_mut() {
@@ -799,6 +815,13 @@ fn chords(look: &Look) -> Rc<Vec<(String, Chord)>> {
     Rc::new(chords)
 }
 
+/// The chords a terminal leaves to the window. The typing table's keys (Enter, Escape, Backspace, the arrows) work
+/// only while a menu or a field is open, so they are always the program's.
+fn grid_chords(chords: &[(String, Chord)]) -> Rc<Vec<(String, Chord)>> {
+    let typing = |name: &str| TYPING.iter().any(|(t, _)| *t == name);
+    Rc::new(chords.iter().filter(|(n, _)| !typing(n)).cloned().collect())
+}
+
 /// The theme after this one, in every window, and kept.
 fn next_theme(cx: &mut App) {
     let d = live::design(cx);
@@ -841,6 +864,7 @@ impl Seesaw {
             spots: Rc::new(RefCell::new(HashMap::new())),
             states: HashMap::new(),
             title: String::new(),
+            recent: Vec::new(),
             made: 0,
             rex: Vec::new(),
             launch: None,
@@ -963,7 +987,7 @@ impl Seesaw {
             None => open_best(socket, folder, &label, block.as_deref(), &tuning, 80, 24),
         };
         let pane = pane.inspect_err(|e| log::error!("no session: {e}")).ok()?;
-        let (look, chords) = (self.look.clone(), self.chords.clone());
+        let (look, chords) = (self.look.clone(), grid_chords(&self.chords));
         let pane = cx.new(|cx| TermPane::new(pane, look, chords, cx));
         cx.observe_in(&pane, window, |s, pane, window, cx| {
             s.heard(&pane, window, cx);
@@ -1157,7 +1181,7 @@ impl Seesaw {
             self.side = self.look.ui.tabs.side;
         }
         for p in self.tabs.iter().flat_map(|t| t.root.panes()) {
-            let (look, chords) = (self.look.clone(), self.chords.clone());
+            let (look, chords) = (self.look.clone(), grid_chords(&self.chords));
             p.update(cx, |p, cx| p.set_look(look, chords, cx));
         }
         cx.notify();
@@ -1345,7 +1369,7 @@ impl Seesaw {
                     .chain(["newSession", "addHost"].into_iter().filter_map(&item))
                     .chain(missing)
                     .chain([Row::Line])
-                    .chain(m.sessions.iter().filter_map(&item))
+                    .chain(m.sessions.iter().map(String::as_str).filter_map(&item))
                     .chain([Row::Line])
                     .chain(m.places.iter().map(|place| Row::Item {
                         icon: SharedString::default(),
@@ -1423,7 +1447,12 @@ impl Seesaw {
                 .filter(|(n, ..)| !TYPING.iter().any(|(t, _)| t == n))
                 .filter_map(|(name, ..)| item(name))
                 .collect(),
-            Menu::Commands => m.commands.iter().filter_map(&item).collect(),
+            Menu::Commands => m
+                .commands
+                .iter()
+                .map(String::as_str)
+                .filter_map(&item)
+                .collect(),
             Menu::Tab(i) => {
                 // The tab's own rows wear their actions' words and icons, and act on this tab.
                 let on_tab = |name: &'static str, pick: Pick| {
@@ -1525,8 +1554,13 @@ impl Seesaw {
     }
 
     fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
+        // An action run from the palette comes up first next time, after `palette.first`.
+        if let (Some(Typing::Palette { .. }), Pick::Act(name)) = (&self.typing, &pick) {
+            self.recent.retain(|n| n != name);
+            self.recent.insert(0, name);
+        }
         let held = std::mem::take(&mut self.held);
-        (self.menu, self.typing, self.asking, self.ask_error) = (None, None, None, None);
+        self.shut_menu(window, cx);
         match pick {
             Pick::Hold(h) => {
                 self.held = Some(h);
@@ -1753,20 +1787,20 @@ impl Seesaw {
                                 let field = cx.new(|cx| {
                                     Field::new(&text("value"), &text("placeholder"), look, cx)
                                 });
-                                let events = cx.subscribe(&field, |s, field, ev, cx| {
-                                    let answer = match ev {
-                                        FieldEvent::Submit => {
-                                            serde_json::json!({ "text": field.read(cx).text() })
-                                        }
-                                        FieldEvent::Cancel => {
-                                            serde_json::json!({ "cancelled": true })
-                                        }
-                                        FieldEvent::Change => return,
-                                    };
-                                    s.menu = None;
-                                    s.answer(answer, cx);
-                                    cx.notify()
-                                });
+                                let events =
+                                    cx.subscribe_in(&field, window, |s, field, ev, window, cx| {
+                                        let answer = match ev {
+                                            FieldEvent::Submit => {
+                                                serde_json::json!({ "text": field.read(cx).text() })
+                                            }
+                                            FieldEvent::Cancel => {
+                                                serde_json::json!({ "cancelled": true })
+                                            }
+                                            FieldEvent::Change => return,
+                                        };
+                                        s.answer(answer, cx);
+                                        s.shut_menu(window, cx)
+                                    });
                                 window.focus(&field.read(cx).focus.clone(), cx);
                                 s.prompt_field = Some((field, events));
                             }
@@ -1782,11 +1816,12 @@ impl Seesaw {
                         continue;
                     }
                     ("client_prompt_ended", _) => {
-                        let _ = this.update(cx, |s, cx| {
+                        let _ = this.update_in(cx, |s, window, cx| {
                             if s.prompt.as_ref().is_some_and(|(_, c, _)| *c == call) {
                                 (s.prompt, s.prompt_field) = (None, None);
-                                s.menu = s.menu.filter(|m| *m != Menu::Prompt);
-                                cx.notify()
+                                if s.menu == Some(Menu::Prompt) {
+                                    s.shut_menu(window, cx)
+                                }
                             }
                         });
                         continue;
@@ -1990,10 +2025,7 @@ impl Seesaw {
                 let text = field.read(cx).text().trim().to_owned();
                 s.submit(text, window, cx)
             }
-            FieldEvent::Cancel => {
-                (s.menu, s.asking, s.ask_error) = (None, None, None);
-                cx.notify()
-            }
+            FieldEvent::Cancel => s.shut_menu(window, cx),
         });
         window.focus(&field.read(cx).focus.clone(), cx);
         self.asking = Some((ask, field, events));
@@ -2049,7 +2081,7 @@ impl Seesaw {
             Ask::Filter => {
                 let hit = (self.rex.iter())
                     .position(|x| x.label.to_lowercase().contains(&text.to_lowercase()));
-                (self.menu, self.asking) = (None, None);
+                self.shut_menu(window, cx);
                 match (hit, text.is_empty()) {
                     (Some(i), _) => self.pick(Pick::Session(i), window, cx),
                     (None, false) => {
@@ -2093,7 +2125,7 @@ impl Seesaw {
                 if let Some(link) = link {
                     Self::tell_rex(async move { link.rename(&id, &text).await }, cx);
                 }
-                (self.menu, self.asking) = (None, None);
+                self.shut_menu(window, cx);
             }
             Ask::RenameHost(h) => {
                 let mut hosts = hosts;
@@ -2852,11 +2884,23 @@ impl Render for Seesaw {
             Some(Typing::Palette { step, query, lit }) => {
                 let rows = self.palette_menu(*step, query, *lit, cx);
                 let top = window.viewport_size().height * ui.palette.top;
-                Some(div().absolute().top(top).left_1_2().child(self.menu_panel(
-                    rows,
-                    Place::Hang(Anchor::TopCenter),
-                    cx,
-                )))
+                // The wheel moves the lit row through every match.
+                let wheel = cx.listener(|s, ev: &parallax::gpui::ScrollEvent, window, cx| {
+                    let dy = f32::from(ev.delta.pixel_delta(window.line_height()).y);
+                    if dy != 0. {
+                        cx.stop_propagation();
+                        s.move_lit(if dy < 0. { 1 } else { -1 }, cx);
+                        cx.notify()
+                    }
+                });
+                Some(
+                    div()
+                        .absolute()
+                        .top(top)
+                        .left_1_2()
+                        .on_scroll(wheel)
+                        .child(self.menu_panel(rows, Place::Hang(Anchor::TopCenter), cx)),
+                )
             }
             _ => None,
         };
@@ -3021,5 +3065,26 @@ impl Render for Seesaw {
             .on_drop(cx.listener(|_, paths: &ExternalPaths, _, cx| {
                 wallpaper::take(paths.paths().to_vec(), cx)
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_keys_reach_the_program() {
+        let (store, _) =
+            seesaw_config::store::Store::load(None).expect("the bundled design parses");
+        for platform in [Platform::Mac, Platform::Other] {
+            let (chords, bad) = store.design.ui.chords(platform);
+            assert!(bad.is_empty(), "{bad:?}");
+            let taken: Vec<_> = grid_chords(&chords)
+                .iter()
+                .filter(|(_, c)| !(c.ctrl || c.shift || c.alt || c.super_))
+                .map(|(n, c)| (n.clone(), c.key.clone()))
+                .collect();
+            assert_eq!(taken, [("fullscreen".to_owned(), "f11".to_owned())]);
+        }
     }
 }

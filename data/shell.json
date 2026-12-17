@@ -10,6 +10,15 @@
     "failed": "Couldn't set up the shell: {why}",
     "go": "Go ahead",
     "cancel": "Cancel",
+    "setUp": "Set up",
+    "more": "Recommendations",
+    "setUpAll": "Set up all",
+    "install": "Install",
+    "remove": "Remove",
+    "installed": "Installed {version}",
+    "theirs": "Installed",
+    "missing": "Not installed",
+    "update": "Update to {version}",
     "join": ", "
   },
   "names": {
@@ -107,6 +116,39 @@
           "sha256": "81ea2bbbebcd97418a88a1420512d145730888709c3672262a7db940ee3738f3"
         }
       }
+    },
+    {
+      "name": "skink",
+      "version": "1.4.3",
+      "licence": "Apache-2.0 or MIT",
+      "assets": {
+        "linux-x86_64": {
+          "url": "https://github.com/xuckless/skink/releases/download/v1.4.3/skink-x86_64-unknown-linux-musl.tar.gz",
+          "sha256": "93dc704b9b058a3ee3d4ce8cdfe1cb18b37c62d164cf8a23b87aa2ad9448b34c"
+        },
+        "linux-aarch64": {
+          "url": "https://github.com/xuckless/skink/releases/download/v1.4.3/skink-aarch64-unknown-linux-musl.tar.gz",
+          "sha256": "8ce0b42fd56d1a0e721cd053756e6578a0f813293805df3e359d1b466cda90ac"
+        },
+        "macos-x86_64": {
+          "url": "https://github.com/xuckless/skink/releases/download/v1.4.3/skink-x86_64-apple-darwin.tar.gz",
+          "sha256": "4dd7c1e287fd88efdc5161b75fc22005661faded9a0e5ca68b67994a7f55ee84"
+        },
+        "macos-aarch64": {
+          "url": "https://github.com/xuckless/skink/releases/download/v1.4.3/skink-aarch64-apple-darwin.tar.gz",
+          "sha256": "9f6cb48cb5f6a2252dfd24241a1f12348512bab59c150b0b31876e6f266f7f92"
+        },
+        "windows-x86_64": {
+          "url": "https://github.com/xuckless/skink/releases/download/v1.4.3/skink-x86_64-pc-windows-msvc.zip",
+          "sha256": "08feaab16ebc6f26dac98c981d39d31b2827da10250403958989ee065209148d"
+        }
+      }
     }
-  ]
+  ],
+  "recommend": [
+    {"tool": "starship", "name": "Starship", "icon": "terminal", "help": "A fast prompt that shows where you are and what git is doing"},
+    {"tool": "sheldon", "name": "Sheldon", "icon": "package", "help": "Loads zsh plugins quickly, each pinned to a version"},
+    {"tool": "skink", "name": "skink", "icon": "app:skink", "help": "An editor that lives in the terminal"}
+  ],
+  "openFilesInSkink": false
 }

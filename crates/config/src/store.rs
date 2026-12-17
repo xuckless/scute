@@ -64,17 +64,70 @@ pub struct Store {
     pub design: Design,
 }
 
+/// A variable's value as a folder; unset and empty are the same.
+fn var(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The person's home folder: `$HOME`, or `%USERPROFILE%` on Windows.
+pub fn home_dir() -> Option<PathBuf> {
+    var(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+}
+
+/// Where each kind of file goes: (XDG variable, folder under home when it isn't set, Windows variable). One row per
+/// kind; the app's own folder is `seesaw` inside it.
+const FOLDERS: [(&str, &str, &str); 4] = [
+    ("XDG_CONFIG_HOME", ".config", "APPDATA"),
+    ("XDG_DATA_HOME", ".local/share", "LOCALAPPDATA"),
+    ("XDG_STATE_HOME", ".local/state", "LOCALAPPDATA"),
+    ("XDG_CACHE_HOME", ".cache", "LOCALAPPDATA"),
+];
+
+fn folder(row: usize) -> Option<PathBuf> {
+    let (xdg, under_home, windows) = FOLDERS[row];
+    let base = if cfg!(windows) {
+        var(windows)
+    } else {
+        var(xdg).or_else(|| home_dir().map(|h| h.join(under_home)))
+    };
+    base.map(|d| d.join("seesaw"))
+}
+
 /// The app's config folder: `$XDG_CONFIG_HOME/seesaw`, `~/.config/seesaw`, or `%APPDATA%\seesaw`.
 pub fn config_dir() -> Option<PathBuf> {
-    let var = |v: &str| {
-        std::env::var_os(v)
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-    };
-    var("XDG_CONFIG_HOME")
-        .or_else(|| var("HOME").map(|h| h.join(".config")))
-        .or_else(|| var("APPDATA"))
-        .map(|d| d.join("seesaw"))
+    folder(0)
+}
+
+/// `$XDG_DATA_HOME/seesaw`, `~/.local/share/seesaw`, or `%LOCALAPPDATA%\seesaw`.
+pub fn data_dir() -> Option<PathBuf> {
+    folder(1)
+}
+
+/// `$XDG_STATE_HOME/seesaw`, `~/.local/state/seesaw`, or `%LOCALAPPDATA%\seesaw`.
+pub fn state_dir() -> Option<PathBuf> {
+    folder(2)
+}
+
+/// `$XDG_CACHE_HOME/seesaw`, `~/.cache/seesaw`, or `%LOCALAPPDATA%\seesaw`.
+pub fn cache_dir() -> Option<PathBuf> {
+    folder(3)
+}
+
+/// The program a new pane runs: `$SHELL`, else PowerShell on Windows and `/bin/sh` elsewhere.
+pub fn default_shell() -> String {
+    std::env::var("SHELL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            if cfg!(windows) {
+                "powershell.exe"
+            } else {
+                "/bin/sh"
+            }
+            .into()
+        })
 }
 
 fn build(values: &[Value; FILES.len()]) -> Result<Design, serde_json::Error> {
@@ -90,8 +143,8 @@ fn build(values: &[Value; FILES.len()]) -> Result<Design, serde_json::Error> {
 }
 
 impl Store {
-    /// The defaults with the files in `dir` over them. A file that doesn't parse, or asks for something a setting can't
-    /// be, is left out (never overwritten until the next change) and named in the list.
+    /// The defaults with the files in `dir` over them. A file that doesn't parse, or a section that asks for something a
+    /// setting can't be, is left out (never overwritten until the next change) and named in the list.
     pub fn load(dir: Option<PathBuf>) -> Result<(Store, Vec<String>), serde_json::Error> {
         let mut defaults = std::array::from_fn(|_| Value::Null);
         for (value, (_, text)) in defaults.iter_mut().zip(FILES) {
@@ -125,17 +178,31 @@ impl Store {
             } else {
                 serde_json::from_str::<Value>(&text)
             };
-            let value = match patch {
-                // An empty patch is the defaults, also where the file is an array (themes).
-                Ok(Value::Object(m)) if m.is_empty() => self.defaults[i].clone(),
-                Ok(p) => merge(&self.defaults[i], &p),
+            let patch = match patch {
+                Ok(p) => p,
                 Err(e) => {
                     bad.push(format!("{}: {e}", path.display()));
                     continue;
                 }
             };
-            if let Err(e) = self.take(i, value) {
-                bad.push(format!("{}: {e}", path.display()));
+            let Value::Object(sections) = patch else {
+                if let Err(e) = self.take(i, patch) {
+                    bad.push(format!("{}: {e}", path.display()));
+                }
+                continue;
+            };
+            // Section by section from the defaults, so one value that can't be costs only its own section.
+            let mut value = self.defaults[i].clone();
+            let whole = merge(&value, &Value::Object(sections.clone()));
+            if sections.is_empty() || self.take(i, whole).is_err() {
+                for (name, section) in sections {
+                    let next = merge(&value, &Value::Object(Map::from_iter([(name.clone(), section)])));
+                    match self.take(i, next.clone()) {
+                        Ok(()) => value = next,
+                        Err(e) => bad.push(format!("{} {name}: {e}", path.display())),
+                    }
+                }
+                let _ = self.take(i, value);
             }
         }
         bad

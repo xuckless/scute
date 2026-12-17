@@ -1623,6 +1623,14 @@ impl Render for TermPane {
                         id,
                         &self.place,
                         self.term.alternate_screen(),
+                        {
+                            let me = cx.entity().downgrade();
+                            Box::new(move |cx| {
+                                let _ = me.update(cx, |_, cx| {
+                                    cx.emit(PaneEvent::Action("recommendations"))
+                                });
+                            })
+                        },
                         &self.look,
                         cx,
                     )),
