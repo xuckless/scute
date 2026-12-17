@@ -150,8 +150,9 @@ pub fn paint(
         )
     };
 
-    // The whole sheet in the terminal's own ground first (a program may change it, OSC 11).
-    window.paint_quad(round(bounds, default_bg));
+    // The whole sheet in the terminal's own ground first (a program may change it, OSC 11), as see-through as
+    // `pane.opacity` (the sheet under it is frost then, shell.rs); cells with a colour of their own stay solid.
+    window.paint_quad(round(bounds, default_bg.opacity(look.ui.pane.opacity)));
     for (y, runs) in frame.rows.iter().enumerate() {
         for run in runs {
             if let (_, Some(bg)) = colours(run) {

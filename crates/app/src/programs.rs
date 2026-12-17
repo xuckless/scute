@@ -1,40 +1,10 @@
 //! What a tab's program is: its state, its glyph and tile, and its own icon.
 
 use parallax::gpui::{Image, ImageFormat};
-use seesaw_config::{Rgb, Roles};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Tab states by the program's own word (OSC 7501 or Rex): (state, what the activity menu calls it, colour, icon,
-/// pings). An empty icon is a dot. Add a row to show a new state.
-pub const STATES: &[(&str, &str, fn(&Roles) -> Rgb, &str, bool)] = &[
-    ("working", "Working", |r| r.accent, "", true),
-    ("blocked", "Waiting for you", |r| r.yellow, "", true),
-    ("error", "Stopped", |r| r.red, "x", false),
-    ("done", "Done", |r| r.green, "check", false),
-];
-
-/// A program by the first word of its tab title: (name, icon, its tile's colour). Anything else is a shell. Add a row
-/// to know a program.
-pub const PROGRAMS: &[(&str, &str, fn(&Roles) -> Rgb)] = &[
-    ("claude", "sparkle", |r| r.red),
-    ("codex", "sparkle", |r| r.cyan),
-    ("vim", "pen", |r| r.green),
-    ("nvim", "pen", |r| r.green),
-    ("hx", "pen", |r| r.magenta),
-    ("htop", "pulse", |r| r.magenta),
-    ("btop", "pulse", |r| r.magenta),
-    ("top", "pulse", |r| r.magenta),
-    ("ssh", "globe", |r| r.blue),
-    ("git", "branch", |r| r.yellow),
-    ("lazygit", "branch", |r| r.yellow),
-    ("python", "code", |r| r.blue),
-    ("node", "code", |r| r.green),
-    ("npm", "package", |r| r.green),
-    ("cargo", "package", |r| r.yellow),
-    ("man", "book", |r| r.cyan),
-];
-pub const SHELL: (&str, &str, fn(&Roles) -> Rgb) = ("", "terminal", |r| r.raised_hover);
+// Tab states and known programs are data: `ui.json` `programs` (`seesaw_config::Programs`).
 
 /// What a tab title runs: its first word, as the programs table and the app icons name it.
 pub fn first_word(title: &str) -> String {
@@ -43,15 +13,6 @@ pub fn first_word(title: &str) -> String {
         .next()
         .unwrap_or_default()
         .to_ascii_lowercase()
-}
-
-pub fn program(title: &str) -> (&'static str, &'static str, fn(&Roles) -> Rgb) {
-    let first = first_word(title);
-    PROGRAMS
-        .iter()
-        .find(|(n, ..)| *n == first)
-        .copied()
-        .unwrap_or(SHELL)
 }
 
 /// The icons we ship for programs that have their own (the owner's skink). Add a row with its file in `data/apps`.
