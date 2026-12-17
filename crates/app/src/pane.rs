@@ -102,6 +102,11 @@ pub struct TermPane {
     /// A resize waiting to settle, and the scrollback squeeze waiting for output to rest.
     _settle: Option<Task<()>>,
     _idle: Option<Task<()>>,
+    /// Kitty graphics images made for drawing, and the next animation frame's wake-up.
+    pictures: crate::kitty::Cache,
+    /// The animations' clock starts here.
+    born: Instant,
+    _animate: Option<Task<()>>,
     /// The caret's half of its blink: shown or not. Output brings it back at once.
     caret_on: bool,
     /// Where the right-click menu is open, if it is.
@@ -208,6 +213,9 @@ impl TermPane {
             streamed: Instant::now(),
             _settle: None,
             _idle: None,
+            pictures: crate::kitty::Cache::new(),
+            born: Instant::now(),
+            _animate: None,
             _pump: pump,
         };
         pane.limits(cx);
@@ -241,6 +249,10 @@ impl TermPane {
         let bytes = (s.scrollback_bytes > 0).then_some(s.scrollback_bytes);
         if let Err(e) = self.term.set_scrollback(s.scrollback, bytes) {
             log::warn!("scrollback: {e:?}");
+        }
+        let images = (self.look.ui.pictures.memory * 1048576.) as u64;
+        if let Err(e) = self.term.set_image_limit(images) {
+            log::warn!("pictures: {e:?}");
         }
         let rules = crate::live::design(cx)
             .trust
@@ -1021,9 +1033,30 @@ impl Render for TermPane {
             .iter()
             .map(|(_, s)| s)
             .filter(|s| s.row + u32::from(s.show.rows) > top && s.row < top + rows_on_screen);
-        let pictures = shown
+        let mut pictures = shown
             .map(|s| crate::inlay::draw(s, top, self.cell_size, &look))
             .collect::<Vec<_>>();
+        pictures.extend(crate::kitty::draw(
+            &mut self.term,
+            &mut self.pictures,
+            self.cell_size,
+        ));
+        // A playing Kitty animation wakes the pane for its next frame.
+        if self._animate.is_none()
+            && let Some(wait) = self
+                .term
+                .tick_pictures(self.born.elapsed().as_millis() as u64)
+        {
+            self._animate = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(wait.max(8)))
+                    .await;
+                let _ = this.update(cx, |p, cx| {
+                    p._animate = None;
+                    cx.notify()
+                });
+            }));
+        }
 
         let me = cx.entity().downgrade();
         let is_path = self

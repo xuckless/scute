@@ -14,5 +14,6 @@
   "links": {"open": "ctrl", "hover": "held", "schemes": ["https://", "http://", "file://", "ftp://", "ssh://", "mailto:"]},
   "find": {"width": 280, "highlight": 0.3},
   "paste": {"askUnsafe": true},
+  "pictures": {"memory": 320},
   "keys": {"palette": "mod+k", "tabs": "mod+b", "tabsPlace": "mod+shift+b", "interface": "mod+e", "splitRight": "mod+d", "splitDown": "mod+shift+d", "nextPane": "mod+]", "closePane": "mod+backspace", "answer": "mod+j", "newTab": "mod+t", "closeTab": "mod+w", "nextTab": "mod+tab", "prevTab": "mod+shift+tab", "copy": "mod+c", "paste": "mod+v", "zoomIn": "mod+=", "zoomOut": "mod+-", "zoomReset": "mod+0", "theme": "mod+y", "newWindow": "mod+n", "zoomPane": "mod+shift+enter", "find": "mod+f", "findNext": "mod+g", "findPrev": "mod+shift+g", "findClose": "mod+shift+f", "promptPrev": "mod+up", "promptNext": "mod+down", "scrollTop": "mod+home", "scrollBottom": "mod+end", "pageUp": "shift+pageup", "pageDown": "shift+pagedown", "selectAll": "mod+a", "copyOutput": "mod+o", "clear": "mod+l", "reset": "mod+r"}
 }

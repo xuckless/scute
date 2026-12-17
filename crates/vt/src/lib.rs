@@ -17,6 +17,7 @@ use libghostty_vt::fmt::{Format, Formatter};
 use libghostty_vt::focus::Event as FocusEvent;
 use libghostty_vt::grid_ref::TrackedGridRef;
 use libghostty_vt::key::{Action, Encoder, Event, Mods as GhosttyMods};
+use libghostty_vt::kitty::graphics::ImageFormat;
 use libghostty_vt::mode::Mode;
 use libghostty_vt::mouse::{
     Action as MouseAction, Button, Encoder as MouseEncoder, EncoderSize, Event as MouseEvent,
@@ -24,7 +25,9 @@ use libghostty_vt::mouse::{
 };
 use libghostty_vt::paste::{Options as PasteOptions, Source as PasteSource};
 use libghostty_vt::point::{Coordinate, Point, Space};
-use libghostty_vt::render::{CellIterator, Dirty, RowIterator};
+use libghostty_vt::render::{
+    CellIterator, Dirty, ImageIterator, ImageLayer, ImageProtocol, RowIterator,
+};
 use libghostty_vt::report::{ColorScheme, SizeReportSize};
 use libghostty_vt::screen::{CellWide, Screen};
 use libghostty_vt::search::{MatchBuffer, Search};
@@ -187,6 +190,8 @@ pub struct Setup {
     pub reads: Leave,
     /// The name programs see in TERM-style queries (XTGETTCAP).
     pub terminfo: String,
+    /// Most bytes Kitty graphics images may take; 0 turns the protocol off.
+    pub images: u64,
 }
 
 impl Default for Setup {
@@ -199,8 +204,27 @@ impl Default for Setup {
             writes: Leave::Deny,
             reads: Leave::Deny,
             terminfo: "xterm-256color".into(),
+            images: 320 << 20,
         }
     }
+}
+
+/// A Kitty graphics picture placed on screen (libghostty works out where): its image, where its top-left cell
+/// is in the viewport (rows above the view are negative), the pixel offset inside that cell, its drawn size and
+/// the part of the image shown, in terminal pixels (the cell size the terminal was given), and its stacking.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picture {
+    pub id: u32,
+    /// Changes whenever the image's pixels do (animation frames too).
+    pub generation: u64,
+    pub col: i32,
+    pub row: i32,
+    pub offset: (u32, u32),
+    pub size: (u32, u32),
+    pub crop: (u32, u32, u32, u32),
+    pub z: i32,
+    /// Over the text, else under it.
+    pub over_text: bool,
 }
 
 /// Where to move the view.
@@ -397,6 +421,7 @@ pub struct Term {
     /// The find bar's search over the scrollback, while it's open, and the matches read for drawing.
     search: Option<Search<'static>>,
     found: MatchBuffer,
+    images: ImageIterator<'static>,
     keys: Encoder<'static>,
     mouse: MouseEncoder<'static>,
     pointer: MouseEvent<'static>,
@@ -416,6 +441,12 @@ pub struct Term {
 
 impl Term {
     pub fn new(cols: u16, rows: u16, scrollback: usize, replies: Replies) -> Result<Self> {
+        // Kitty graphics PNGs decode with the bindings' own decoder, installed once per process.
+        static PNG: libghostty_vt::sys::RustPngDecoder = libghostty_vt::sys::RustPngDecoder::new();
+        static INSTALL: std::sync::Once = std::sync::Once::new();
+        INSTALL.call_once(|| {
+            let _ = libghostty_vt::sys::PNG_DECODER.install(&PNG);
+        });
         let setup = Setup {
             scrollback,
             ..Setup::default()
@@ -431,6 +462,7 @@ impl Term {
             stage: Stage::Opening(Vec::new()),
             search: None,
             found: MatchBuffer::new(),
+            images: ImageIterator::new()?,
             keys: Encoder::new()?,
             mouse: MouseEncoder::new()?,
             pointer: MouseEvent::new()?,
@@ -1120,6 +1152,82 @@ impl Term {
             .filter(|s| *s != libghostty_vt::mouse::Shape::Default)
     }
 
+    /// Most bytes Kitty graphics images may take; 0 turns the protocol off.
+    pub fn set_image_limit(&mut self, bytes: u64) -> Result<()> {
+        self.setup.images = bytes;
+        self.term
+            .set_kitty_image_storage_limit((bytes > 0).then_some(bytes))?;
+        Ok(())
+    }
+
+    /// The Kitty graphics pictures on screen now, bottom first.
+    pub fn pictures(&mut self) -> Result<Vec<Picture>> {
+        let snap = self.render.update(&self.term)?;
+        let mut it = self.images.update(&snap)?;
+        let mut out = Vec::new();
+        while let Some(i) = it.next() {
+            if !matches!(i.protocol(), Ok(ImageProtocol::Kitty)) {
+                continue;
+            }
+            out.push(Picture {
+                id: i.image_id()?,
+                generation: i.image_generation()?,
+                col: i.viewport_col()?,
+                row: i.viewport_row()?,
+                offset: (i.cell_offset_x()?, i.cell_offset_y()?),
+                size: (i.pixel_width()?, i.pixel_height()?),
+                crop: (
+                    i.source_x()?,
+                    i.source_y()?,
+                    i.source_width()?,
+                    i.source_height()?,
+                ),
+                z: i.z()?,
+                over_text: matches!(i.layer(), Ok(ImageLayer::AboveText)),
+            });
+        }
+        out.sort_by_key(|p| (p.over_text, p.z));
+        Ok(out)
+    }
+
+    /// A picture's pixels, cut to `crop`, as (width, height, RGBA rows).
+    pub fn picture_rgba(&self, id: u32, crop: (u32, u32, u32, u32)) -> Option<(u32, u32, Vec<u8>)> {
+        let graphics = self.term.kitty_graphics().ok()?;
+        let image = graphics.image(id)?;
+        let (w, h) = (image.width().ok()?, image.height().ok()?);
+        let data = image.data().ok()??;
+        let per = match image.format().ok()? {
+            ImageFormat::Rgba | ImageFormat::Png => 4,
+            ImageFormat::Rgb => 3,
+            ImageFormat::GrayAlpha => 2,
+            ImageFormat::Gray => 1,
+            _ => return None,
+        };
+        let (cx, cy) = (crop.0.min(w), crop.1.min(h));
+        let (cw, ch) = (crop.2.min(w - cx), crop.3.min(h - cy));
+        let mut out = Vec::with_capacity((cw * ch * 4) as usize);
+        for y in cy..cy + ch {
+            for x in cx..cx + cw {
+                let at = ((y * w + x) * per) as usize;
+                let p = data.get(at..at + per as usize)?;
+                out.extend_from_slice(&match per {
+                    4 => [p[0], p[1], p[2], p[3]],
+                    3 => [p[0], p[1], p[2], 255],
+                    2 => [p[0], p[0], p[0], p[1]],
+                    _ => [p[0], p[0], p[0], 255],
+                });
+            }
+        }
+        Some((cw, ch, out))
+    }
+
+    /// Plays Kitty animations to `now_ms` (one clock, any start): how long until the next frame, if one plays.
+    pub fn tick_pictures(&mut self, now_ms: u64) -> Option<u64> {
+        let mut graphics = self.term.kitty_graphics().ok()?;
+        let next = graphics.tick_animation(now_ms).ok()??;
+        Some(next.saturating_sub(now_ms))
+    }
+
     /// The libghostty terminal, for its key and mouse encoders.
     pub fn ghostty(&self) -> &Terminal<'static> {
         &self.term
@@ -1254,6 +1362,7 @@ fn configure(
     term.set_scrollback_max_lines(Some(setup.scrollback))?
         .set_scrollback_max_bytes(setup.scrollback_bytes)?
         .set_terminfo_name(&setup.terminfo)?;
+    term.set_kitty_image_storage_limit((setup.images > 0).then_some(setup.images))?;
     if let Some((fg, bg, cursor, ansi)) = setup.colors {
         set_colors(&mut term, fg, bg, cursor, ansi)?;
     }

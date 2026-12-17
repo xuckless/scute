@@ -253,6 +253,7 @@ pub struct Ui {
     pub links: Links,
     pub find: Find,
     pub paste: Paste,
+    pub pictures: Pictures,
     pub keys: BTreeMap<String, String>,
 }
 
@@ -306,6 +307,14 @@ pub struct Find {
     pub width: f32,
     /// How strongly matches are washed in the accent colour (0..1).
     pub highlight: f32,
+}
+
+/// Pictures programs draw in the terminal (Kitty graphics).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pictures {
+    /// Most memory their images may take, MiB; 0 turns them off.
+    pub memory: f32,
 }
 
 /// Pasting.

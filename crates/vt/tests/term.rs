@@ -822,3 +822,45 @@ fn osc8_link_under_cell() {
     assert_eq!(t.link_at(4, 0, &[]).as_deref(), Some("https://example.com"));
     assert_eq!(t.link_at(0, 0, &[]), None);
 }
+
+#[test]
+fn kitty_pictures_place_and_read() {
+    // (what, bytes, pictures placed as (col, row, size), first pixel)
+    type Row = (
+        &'static str,
+        &'static [u8],
+        Vec<(i32, i32, (u32, u32))>,
+        Option<[u8; 4]>,
+    );
+    let rows: Vec<Row> = vec![
+        (
+            "rgba 1x1 at the cursor",
+            b"ab\x1b_Ga=T,f=32,i=7,s=1,v=1,q=2;/wAA/w==\x1b\\",
+            vec![(2, 0, (1, 1))],
+            Some([255, 0, 0, 255]),
+        ),
+        (
+            "rgb 2x1, scaled to 2 cells",
+            b"\r\n\x1b_Ga=T,f=24,i=7,s=2,v=1,c=2,r=1,q=2;AP8A/wAA\x1b\\",
+            vec![(0, 1, (16, 16))],
+            Some([0, 255, 0, 255]),
+        ),
+        ("nothing sent", b"", vec![], None),
+    ];
+    for (what, bytes, want, pixel) in rows {
+        let mut t = Term::new(20, 4, 10, Replies::Drop).unwrap();
+        t.resize(20, 4, 8, 16).unwrap();
+        t.feed(bytes);
+        let got: Vec<_> = t
+            .pictures()
+            .unwrap()
+            .iter()
+            .map(|p| (p.col, p.row, p.size))
+            .collect();
+        assert_eq!(got, want, "{what}");
+        let first = t
+            .picture_rgba(7, (0, 0, 1, 1))
+            .map(|(_, _, px)| [px[0], px[1], px[2], px[3]]);
+        assert_eq!(first, pixel, "{what}");
+    }
+}
