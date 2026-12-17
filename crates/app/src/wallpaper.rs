@@ -263,14 +263,18 @@ pub fn import(from: &Path, w: &Wallpaper) -> Result<PathBuf, String> {
     let mut hash = std::hash::DefaultHasher::new();
     hash.write(&bytes);
     let stem = format!("{:016x}", hash.finish());
-    let reader = ImageReader::new(Cursor::new(&bytes))
-        .with_guessed_format()
-        .map_err(|e| e.to_string())?;
-    let format = reader.format();
-    let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
-    let orientation = decoder.orientation().map_err(|e| e.to_string())?;
-    let mut picture = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
-    picture.apply_orientation(orientation);
+    // What `image` can't read (AVIF, HEIC, a film's first frame) goes through ffmpeg when there is one.
+    let (mut picture, format) = upright(&bytes).or_else(|why| {
+        let frame = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(from)
+            .args(["-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "-"])
+            .output()
+            .map_err(|_| why.clone())?;
+        upright(&frame.stdout)
+            .map(|(p, _)| (p, None))
+            .map_err(|_| why)
+    })?;
     let shown = match format.filter(|f| animated(*f, &bytes)) {
         Some(f) => {
             let ext = f.extensions_str().first().copied().unwrap_or("gif");
@@ -298,6 +302,19 @@ pub fn import(from: &Path, w: &Wallpaper) -> Result<PathBuf, String> {
         w.quality,
     )?;
     Ok(shown.unwrap_or(still))
+}
+
+/// A picture's first frame turned as its EXIF says, and the format it came in.
+fn upright(bytes: &[u8]) -> Result<(DynamicImage, Option<ImageFormat>), String> {
+    let reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?;
+    let format = reader.format();
+    let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
+    let orientation = decoder.orientation().map_err(|e| e.to_string())?;
+    let mut picture = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+    picture.apply_orientation(orientation);
+    Ok((picture, format))
 }
 
 /// Whether a picture's file holds more than one frame.
