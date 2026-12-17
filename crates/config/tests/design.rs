@@ -66,7 +66,7 @@ fn colours_parse() {
 #[test]
 fn trust_overrides_per_host() {
     let trust = r#"{"local_files":"show","remote_images":"click","web_pages":"click","video":"click",
-        "controls":"click","follow_links":"click","hosts":{"lab":{"web_pages":"show"},"prod":{"local_files":"never"}}}"#;
+        "controls":"click","follow_links":"click","clipboard_write":"show","clipboard_read":"never","hosts":{"lab":{"web_pages":"show"},"prod":{"local_files":"never"}}}"#;
     let d = Design::defaults().unwrap();
     let design = Design::parse(
         seesaw_config::DEFAULT_THEMES,
