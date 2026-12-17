@@ -3,7 +3,7 @@
 //! the shells Seesaw starts find the kit through `STARSHIP_CONFIG` and `SHELDON_CONFIG_DIR` (see `seesaw-session`
 //! `local`), and every change is undone by removing what was added.
 
-use seesaw_config::{Roles, ShellKit};
+use seesaw_config::{Roles, ShellKit, Tool};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -163,6 +163,7 @@ const STARSHIP_TOML: &str = "starship.toml";
 const SHELDON_DIR: &str = "sheldon";
 const PLUGINS_TOML: &str = "plugins.toml";
 const DOWNLOADS: &str = "downloads";
+const VERSION: &str = ".version";
 const NU_AUTOLOAD: &str = "nushell/vendor/autoload";
 
 /// `$XDG_DATA_HOME/seesaw`, else `~/.local/share/seesaw`.
@@ -276,6 +277,7 @@ pub fn install_plan(kit: &ShellKit, data: &Path) -> Vec<(String, PathBuf)> {
     let plat = platform();
     kit.tools
         .iter()
+        .filter(|t| !matches!(have(t, data), Have::Theirs { .. }))
         .filter_map(|t| {
             Some((
                 format!("{} {} ({})", t.name, t.version, t.licence),
@@ -296,53 +298,13 @@ pub fn install_plan(kit: &ShellKit, data: &Path) -> Vec<(String, PathBuf)> {
 /// Downloads each tool for this platform, checks its sha256, unpacks its program into the kit's `bin`, writes the
 /// configs and turns the kit on. Run only on the person's click. A tool with no build for this platform is skipped.
 pub fn install(kit: &ShellKit, roles: &Roles, data: &Path) -> std::io::Result<()> {
-    use sha2::Digest;
     let dir = data.join(KIT);
-    let (bin, downloads) = (dir.join(BIN), dir.join(DOWNLOADS));
-    std::fs::create_dir_all(&bin)?;
-    let plat = platform();
+    let bin = dir.join(BIN);
     for tool in &kit.tools {
-        let Some(asset) = tool.assets.get(&plat) else {
-            log::warn!("{} has no build for {plat}", tool.name);
-            continue;
-        };
-        let unpack = downloads.join(&tool.name);
-        std::fs::create_dir_all(&unpack)?;
-        let archive = unpack.join(asset.url.rsplit('/').next().unwrap_or("archive"));
-        let fetched = Command::new("curl")
-            .arg("-fsSL")
-            .arg("-o")
-            .arg(&archive)
-            .arg(&asset.url)
-            .status()?;
-        if !fetched.success() {
-            return Err(io(format!("could not download {}", asset.url)));
+        if matches!(have(tool, data), Have::Missing | Have::Ours { .. }) {
+            install_tool(tool, data)?;
         }
-        let sum: String = sha2::Sha256::digest(std::fs::read(&archive)?)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        if sum != asset.sha256 {
-            std::fs::remove_file(&archive)?;
-            return Err(io(format!(
-                "{} is not the file we pinned (sha256 {sum})",
-                asset.url
-            )));
-        }
-        if !Command::new("tar")
-            .arg("-xf")
-            .arg(&archive)
-            .arg("-C")
-            .arg(&unpack)
-            .status()?
-            .success()
-        {
-            return Err(io(format!("could not unpack {}", archive.display())));
-        }
-        let exe = format!("{}{}", tool.name, std::env::consts::EXE_SUFFIX);
-        std::fs::rename(unpack.join(&exe), bin.join(&exe))?;
     }
-    std::fs::remove_dir_all(&downloads)?;
     // Nushell can't run `starship init` at its start, so it reads the script from the kit's vendor autoload folder
     // (the kit is on nu's XDG_DATA_DIRS when it's on).
     let starship = bin.join(format!("starship{}", std::env::consts::EXE_SUFFIX));
@@ -356,6 +318,109 @@ pub fn install(kit: &ShellKit, roles: &Roles, data: &Path) -> std::io::Result<()
     std::fs::create_dir_all(dir.join(SHELDON_DIR))?;
     std::fs::write(dir.join(SHELDON_DIR).join(PLUGINS_TOML), sheldon_toml(kit))?;
     switch(data, true)
+}
+
+/// Where a tool stands on this machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Have {
+    Missing,
+    /// In the kit, at this version (an older one than pinned means an update is there).
+    Ours {
+        version: String,
+    },
+    /// On PATH from somewhere else: never overwritten, never removed by us.
+    Theirs {
+        path: PathBuf,
+    },
+}
+
+fn exe(tool: &Tool) -> String {
+    format!("{}{}", tool.name, std::env::consts::EXE_SUFFIX)
+}
+
+pub fn have(tool: &Tool, data: &Path) -> Have {
+    let bin = data.join(KIT).join(BIN);
+    let ours = bin.join(exe(tool));
+    match (ours.exists(), which(&exe(tool))) {
+        (true, _) => Have::Ours {
+            version: std::fs::read_to_string(bin.join(format!("{}{VERSION}", tool.name)))
+                .unwrap_or_default()
+                .trim()
+                .to_owned(),
+        },
+        (false, Some(path)) => Have::Theirs { path },
+        (false, None) => Have::Missing,
+    }
+}
+
+/// Downloads one tool's pinned build for this platform, checks its sha256 and puts its program in the kit's `bin`.
+/// Run only on the person's click.
+pub fn install_tool(tool: &Tool, data: &Path) -> std::io::Result<()> {
+    use sha2::Digest;
+    let plat = platform();
+    let Some(asset) = tool.assets.get(&plat) else {
+        return Err(io(format!("{} has no build for {plat}", tool.name)));
+    };
+    let bin = data.join(KIT).join(BIN);
+    let unpack = data.join(KIT).join(DOWNLOADS).join(&tool.name);
+    std::fs::create_dir_all(&unpack)?;
+    std::fs::create_dir_all(&bin)?;
+    let archive = unpack.join(asset.url.rsplit('/').next().unwrap_or("archive"));
+    let fetched = Command::new("curl")
+        .arg("-fsSL")
+        .arg("-o")
+        .arg(&archive)
+        .arg(&asset.url)
+        .status()?;
+    if !fetched.success() {
+        return Err(io(format!("could not download {}", asset.url)));
+    }
+    let sum: String = sha2::Sha256::digest(std::fs::read(&archive)?)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if sum != asset.sha256 {
+        std::fs::remove_dir_all(&unpack)?;
+        return Err(io(format!(
+            "{} is not the file we pinned (sha256 {sum})",
+            asset.url
+        )));
+    }
+    if !Command::new("tar")
+        .arg("-xf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(&unpack)
+        .status()?
+        .success()
+    {
+        return Err(io(format!("could not unpack {}", archive.display())));
+    }
+    // The program sits at the top of the archive or in its one folder.
+    let found = std::iter::once(unpack.clone())
+        .chain(
+            std::fs::read_dir(&unpack)?
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir()),
+        )
+        .map(|d| d.join(exe(tool)))
+        .find(|p| p.is_file())
+        .ok_or_else(|| io(format!("no {} in {}", exe(tool), asset.url)))?;
+    std::fs::rename(found, bin.join(exe(tool)))?;
+    std::fs::write(bin.join(format!("{}{VERSION}", tool.name)), &tool.version)?;
+    std::fs::remove_dir_all(&unpack)
+}
+
+/// Takes away a tool the kit installed; one from elsewhere stays.
+pub fn remove_tool(tool: &Tool, data: &Path) -> std::io::Result<()> {
+    let bin = data.join(KIT).join(BIN);
+    for f in [exe(tool), format!("{}{VERSION}", tool.name)] {
+        if bin.join(&f).exists() {
+            std::fs::remove_file(bin.join(f))?;
+        }
+    }
+    Ok(())
 }
 
 /// Writes Starship's config again from `roles`: on install and whenever the theme changes. Does nothing without a kit.

@@ -1359,7 +1359,7 @@ fn add_key(s: &mut Settings, window: &mut Window, cx: &mut Context<Settings>, pa
 }
 
 /// Help for a row, on hover only: words on the menus' frost.
-struct Tip(SharedString, Look);
+pub struct Tip(pub SharedString, pub Look);
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -1500,6 +1500,13 @@ impl Render for Settings {
         }
         let searching = !query.is_empty();
         let show_keys = searching || self.found.is_some() || self.section == SHORTCUTS;
+        if self.section == crate::card::RECOMMEND && !searching && self.found.is_none() {
+            let tip_look = look.clone();
+            let tip = move |help: String, cx: &mut App| -> AnyView {
+                cx.new(|_| Tip(help.into(), tip_look.clone())).into()
+            };
+            body.extend(crate::card::recommendations(&look, tip, cx));
+        }
         if self.found.is_none() {
             let mut last_section = String::new();
             let mut folded: Option<String> = None;

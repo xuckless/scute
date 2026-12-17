@@ -6,6 +6,7 @@
     {"path": "ui/pane", "name": "Panes", "icon": "split-right"},
     {"path": "ui/tabs", "name": "Tabs", "icon": "tabs-top"},
     {"path": "ui/keys", "name": "Shortcuts", "icon": "keyboard"},
+    {"path": "shell/recommend", "name": "Recommendations", "icon": "package"},
     {"path": "terminal", "name": "Terminal", "icon": "terminal", "also": ["ui/prompt", "ui/scroll", "ui/mouse", "ui/links", "ui/find", "ui/paste", "ui/keyboard", "ui/pictures", "ui/inlay", "ui/rex"]},
     {"path": "ui/motion", "name": "Motion", "icon": "pulse"},
     {"path": "commands", "name": "Commands", "icon": "code"},

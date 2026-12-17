@@ -461,6 +461,12 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
     ("shortcuts", "Keyboard shortcuts", "keyboard", |s, w, cx| {
         s.settings(Some(crate::settings::SHORTCUTS), w, cx)
     }),
+    (
+        "recommendations",
+        "Recommendations",
+        "package",
+        |s, w, cx| s.settings(Some(crate::card::RECOMMEND), w, cx),
+    ),
     ("inspect", "Inspect layout", "search", |_, w, cx| {
         parallax::widgets::inspector::toggle(w, cx)
     }),
@@ -481,20 +487,25 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
     ("zoomReset", "Actual text size", "", |s, w, cx| {
         s.with_pane(w, cx, |p, cx| p.zoom(0.0, cx))
     }),
-    ("shellSetup", "Set up the shell", "terminal", |_, _, cx| {
-        crate::card::set_up(cx)
+    ("shellSetup", "Set up the shell", "terminal", |s, _, cx| {
+        let pane = s.tabs.get(s.active).map(|t| t.focused.entity_id());
+        crate::card::ask(pane, crate::card::Job::Kit, cx)
     }),
     ("shellRemove", "Remove the shell setup", "x", |_, _, cx| {
         crate::card::remove(cx)
     }),
     ("agentsSetup", "Set up agents", "sparkle", |s, _, cx| {
         if let Some(t) = s.tabs.get(s.active) {
-            crate::card::ask(t.focused.entity_id(), crate::card::Job::Agents, cx)
+            crate::card::ask(Some(t.focused.entity_id()), crate::card::Job::Agents, cx)
         }
     }),
     ("agentsRemove", "Remove the agent setup", "x", |s, _, cx| {
         if let Some(t) = s.tabs.get(s.active) {
-            crate::card::ask(t.focused.entity_id(), crate::card::Job::RemoveAgents, cx)
+            crate::card::ask(
+                Some(t.focused.entity_id()),
+                crate::card::Job::RemoveAgents,
+                cx,
+            )
         }
     }),
 ];
