@@ -341,7 +341,7 @@ impl Settings {
             .enumerate()
             .map(|(i, r)| {
                 let at = self.meta.first.iter().position(|p| *p == r.0.path);
-                (at.map_or(i + self.meta.first.len(), |a| a), r)
+                (at.unwrap_or(i + self.meta.first.len()), r)
             })
             .collect::<std::collections::BTreeMap<_, _>>()
             .into_values()
@@ -1291,7 +1291,7 @@ fn add_item(s: &mut Settings, _: &mut Window, cx: &mut Context<Settings>, path: 
     let Some(Value::Array(items)) = live::value(cx, path).0.cloned() else {
         return;
     };
-    let new = items.last().cloned().map_or(json!(""), |v| renamed(v));
+    let new = items.last().cloned().map_or(json!(""), renamed);
     s.apply(&join(path, &items.len().to_string()), new, cx)
 }
 

@@ -184,8 +184,8 @@ pub fn curve(
 /// Where a press or a drag lands inside `seen`, from 0 to 1 on each axis (y up when `up`).
 pub fn spot(seen: &Cell<Bounds<Pixels>>, at: Point<Pixels>, up: bool) -> (f32, f32) {
     let b = seen.get();
-    let x = f32::from((at.x - b.left()) / b.size.width.max(px(1.)));
-    let y = f32::from((at.y - b.top()) / b.size.height.max(px(1.)));
+    let x = (at.x - b.left()) / b.size.width.max(px(1.));
+    let y = (at.y - b.top()) / b.size.height.max(px(1.));
     (
         x.clamp(0., 1.),
         if up {
