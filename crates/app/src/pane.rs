@@ -1095,8 +1095,8 @@ impl Render for TermPane {
         let term = &self.term;
         self.shown
             .retain_mut(|s| match s.anchor.as_ref().map(|a| term.row_of(a)) {
-                Some(Some((row, _))) => {
-                    s.row = u32::try_from(row).unwrap_or(0);
+                Some(Some((row, col))) => {
+                    (s.row, s.col) = (u32::try_from(row).unwrap_or(0), col);
                     true
                 }
                 Some(None) => false,
