@@ -7,9 +7,10 @@ use crate::look::{Look, caps, hsla};
 use crate::menu::{Place, Row};
 use crate::pane::{PaneEvent, TermPane};
 use crate::programs::{app_icon, first_word};
+use crate::wallpaper;
 use parallax::gpui::{
     Anchor, AnyElement, App, AppContext, Bounds, Context, CornerShape, CustomMaterial, Entity,
-    EntityId, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    EntityId, ExternalPaths, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
     ParentElement, Pixels, Render, Role, ShaderId, SharedString, StatefulInteractiveElement,
     Styled, Subscription, Task, Window, WindowBackgroundAppearance, WindowBounds, WindowOptions,
     canvas, div, px, size,
@@ -143,6 +144,8 @@ pub struct Seesaw {
     /// `None` draws the frame colour.
     frame_shader: Option<ShaderId>,
     frame_source: String,
+    /// The wallpaper under the frame, as last read from the settings.
+    wallpaper: wallpaper::Shown,
     /// Steps the frame's field (ui.json `backdrop.fps`) while the window is in front.
     _tick: Option<Task<()>>,
     /// Where the body, the sheets and the pill landed last frame (`measure`).
@@ -276,6 +279,15 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
             log::warn!("background: {e}");
         }
     }),
+    ("wallpaper", "Choose a wallpaper", "picture", |_, w, cx| {
+        wallpaper::choose(w, cx)
+    }),
+    ("nextWallpaper", "Next wallpaper", "shuffle", |_, _, cx| {
+        wallpaper::next(cx)
+    }),
+    ("removeWallpaper", "Remove wallpaper", "x", |_, _, cx| {
+        wallpaper::show(None, cx)
+    }),
     ("interface", "Settings", "sliders", |s, w, cx| {
         s.settings(None, w, cx)
     }),
@@ -377,6 +389,7 @@ pub fn fonts(cx: &mut App) {
 
 pub fn open(cx: &mut App) {
     fonts(cx);
+    parallax_system::init(cx);
     // The prompt marks a shell Seesaw doesn't start (Rex's) sources from the owner's .zshrc.
     install_zsh();
     match live::start(cx) {
@@ -444,7 +457,9 @@ impl Seesaw {
         let look = Look::new(live::design(cx), window.scale_factor());
         look.apply(cx);
         let side = look.ui.tabs.side;
-        let (frame_source, rail_w) = (look.frame_shader(), look.g(look.ui.tabs.rail));
+        let shown = wallpaper::shown(&look.ui.wallpaper);
+        let picture = matches!(shown, wallpaper::Shown::Picture(..));
+        let (frame_source, rail_w) = (look.frame_shader(picture), look.g(look.ui.tabs.rail));
         let mut this = Self {
             chords: chords(&look),
             look,
@@ -466,6 +481,7 @@ impl Seesaw {
                 .inspect_err(|e| log::warn!("frame shader: {e}"))
                 .ok(),
             frame_source,
+            wallpaper: shown,
             _tick: None,
             seen: Rc::new(Cell::new([[0.; 4]; 3])),
             _activation: None,
@@ -705,7 +721,9 @@ impl Seesaw {
         self.look.apply(cx);
         self.chords = chords(&self.look);
         window.set_background_appearance(see_through(&self.look.ui.window));
-        let source = self.look.frame_shader();
+        self.wallpaper = wallpaper::shown(&self.look.ui.wallpaper);
+        let picture = matches!(self.wallpaper, wallpaper::Shown::Picture(..));
+        let source = self.look.frame_shader(picture);
         if source != self.frame_source {
             self.frame_shader = cx
                 .register_material_shader(&source)
@@ -1962,12 +1980,40 @@ impl Render for Seesaw {
                 .param(7, local(SEEN_PILL))
         });
         // The Scaffold's own ground would cover the field (a backdrop draws under its element's background).
-        Scaffold::new("seesaw-frame")
+        let scaffold = Scaffold::new("seesaw-frame")
             .window_chrome(WindowChrome::Client)
             .fixed()
             .bg(parallax::gpui::transparent_black())
-            .when_some(frame, |s, m| s.backdrop(m))
+            .when_some(frame.map(|m| m.reach(ui.wallpaper.blur)), |s, m| s.backdrop(m))
             .title_bar_child(bar)
-            .child(body)
+            .child(body);
+        // The wallpaper lies under it all, on the frame colour (where a contained picture leaves room); the frame's
+        // shader reads it as its ground. Pictures dropped on the frame (not on a pane) become the wallpaper.
+        let picture = match &self.wallpaper {
+            wallpaper::Shown::Picture(file, px_size) => {
+                let area = window.viewport_size();
+                let places = wallpaper::place(&ui.wallpaper, *px_size, area, window.scale_factor());
+                let file: std::sync::Arc<std::path::Path> = file.as_path().into();
+                Some(div().absolute().size_full().bg(hsla(r.frame)).children(places.into_iter().map(
+                    move |b| {
+                        img(file.clone())
+                            .absolute()
+                            .left(b.origin.x)
+                            .top(b.origin.y)
+                            .w(b.size.width)
+                            .h(b.size.height)
+                    },
+                )))
+            }
+            _ => None,
+        };
+        div()
+            .id("seesaw-wallpaper")
+            .size_full()
+            .children(picture)
+            .child(scaffold)
+            .on_drop(cx.listener(|_, paths: &ExternalPaths, _, cx| {
+                wallpaper::take(paths.paths().to_vec(), cx)
+            }))
     }
 }

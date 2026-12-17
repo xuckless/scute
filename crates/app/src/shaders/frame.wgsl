@@ -21,7 +21,8 @@
 // `ui.json` `backdrop` (look.rs `frame_shader`): GLYPHS, CELL, GLYPH_PIXEL, SHEET_HEIGHT, PILL_HEIGHT, PILL_RADIUS,
 // PILL_STOPS, LIGHT, LIGHT_SPREAD, KEY_RAYS, SKY_RAYS, SHARES (key, sky), GLYPH_TONE (floor, gain over level),
 // GLYPH_GAIN, COVERAGE, LATTICE, TURN, LACUNARITY, SHIFT, WARP, DRIFT, SHEET_CLEAR (1: no shade under a see-through
-// sheet), OPACITY (the frame's own, for a see-through window).
+// sheet), OPACITY (the frame's own, for a see-through window); and `fn ground` with FIELD: the frame's own colours
+// and 1, or the wallpaper under the frame (blurred, greyed, dimmed toward them) and how strongly the field shows on it.
 
 fn hash(p: vec2<f32>) -> f32 {
     let q = fract(p * LATTICE.xy);
@@ -132,6 +133,9 @@ fn material(i: MaterialInput) -> vec4<f32> {
     colour += i.params[2].x * (1.0 - uv.y) * (1.0 - 0.6 * uv.x);
     let centred = uv * 2.0 - 1.0;
     colour *= 1.0 - i.params[2].y * smoothstep(0.5, 1.6, dot(centred, centred));
+    if (frame) {
+        colour = ground(i.local, colour);
+    }
 
     // ASCII where the field is dense, one glyph per cell, read at the cell's centre.
     let glyph_block = floor(block / GLYPH_PIXEL);
@@ -147,7 +151,7 @@ fn material(i: MaterialInput) -> vec4<f32> {
             let glyph = GLYPHS[u32(clamp(1.0 + level * 9.0, 1.0, 9.0))];
             let bit = u32(in_cell.y) * 5u + (4u - u32(in_cell.x));
             if (((glyph >> bit) & 1u) == 1u) {
-                colour = mix(colour, i.params[4].rgb, i.params[4].a * (GLYPH_TONE.x + GLYPH_TONE.y * level));
+                colour = mix(colour, i.params[4].rgb, FIELD * i.params[4].a * (GLYPH_TONE.x + GLYPH_TONE.y * level));
             }
         }
     } else {
@@ -155,7 +159,7 @@ fn material(i: MaterialInput) -> vec4<f32> {
         let density = cloud((block + 0.5) * to_logical, zoom, t, drift);
         let coverage = clamp((density - dots_from) / max(ascii_from - dots_from, 0.001), 0.0, 1.0) * COVERAGE;
         if (coverage > bayer(vec2<u32>(block) & vec2<u32>(7u))) {
-            colour = mix(colour, i.params[3].rgb, i.params[3].a);
+            colour = mix(colour, i.params[3].rgb, select(1.0, FIELD, frame) * i.params[3].a);
         }
     }
 

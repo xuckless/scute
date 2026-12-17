@@ -16,3 +16,4 @@ pub mod programs;
 pub mod settings;
 pub mod shell;
 pub mod sprites;
+pub mod wallpaper;
