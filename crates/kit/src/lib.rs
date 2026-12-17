@@ -162,20 +162,9 @@ const ON: &str = "on";
 const STARSHIP_TOML: &str = "starship.toml";
 const SHELDON_DIR: &str = "sheldon";
 const PLUGINS_TOML: &str = "plugins.toml";
+pub use seesaw_config::store::{data_dir, state_dir};
 const DOWNLOADS: &str = "downloads";
 const NU_AUTOLOAD: &str = "nushell/vendor/autoload";
-
-/// `$XDG_DATA_HOME/seesaw`, else `~/.local/share/seesaw`.
-pub fn data_dir() -> Option<PathBuf> {
-    let var = |v: &str| {
-        std::env::var_os(v)
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-    };
-    var("XDG_DATA_HOME")
-        .or_else(|| var("HOME").map(|h| h.join(".local/share")))
-        .map(|d| d.join("seesaw"))
-}
 
 /// Where the kit stands in `data`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -400,18 +389,6 @@ pub enum Answer {
 }
 const ANSWERS: [(Answer, &str); 2] = [(Answer::Switched, "switched"), (Answer::Later, "later")];
 const ANSWERS_FILE: &str = "kit-answers.json";
-
-/// `$XDG_STATE_HOME/seesaw`, else `~/.local/state/seesaw`.
-pub fn state_dir() -> Option<PathBuf> {
-    let var = |v: &str| {
-        std::env::var_os(v)
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-    };
-    var("XDG_STATE_HOME")
-        .or_else(|| var("HOME").map(|h| h.join(".local/state")))
-        .map(|d| d.join("seesaw"))
-}
 
 fn answers(state: &Path) -> Map<String, Value> {
     std::fs::read_to_string(state.join(ANSWERS_FILE))

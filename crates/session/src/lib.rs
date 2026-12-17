@@ -186,6 +186,17 @@ pub fn open_best(
     )
 }
 
+/// Whether something answers on the Unix socket at `path` (never, where there are none).
+fn listening(path: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    return std::os::unix::net::UnixStream::connect(path).is_ok();
+    #[cfg(not(unix))]
+    return {
+        let _ = path;
+        false
+    };
+}
+
 /// The local socket that reaches a Rex server at `endpoint`: `unix:///path` as it is, or `ssh://[user@]host` through
 /// the system ssh, which forwards a socket of ours (under `$XDG_RUNTIME_DIR/seesaw`) to the host's own server
 /// socket for as long as the app runs. Tailscale and TCP endpoints aren't reached yet.
@@ -223,7 +234,7 @@ pub fn reach(endpoint: &str, wait_ms: u64) -> Result<PathBuf, Error> {
         "{}.sock",
         host.replace(|c: char| !c.is_ascii_alphanumeric(), "-")
     ));
-    if local.exists() && std::os::unix::net::UnixStream::connect(&local).is_ok() {
+    if local.exists() && listening(&local) {
         return Ok(local);
     }
     let _ = std::fs::remove_file(&local);
@@ -239,7 +250,7 @@ pub fn reach(endpoint: &str, wait_ms: u64) -> Result<PathBuf, Error> {
     .spawn()?;
     let end = std::time::Instant::now() + std::time::Duration::from_millis(wait_ms);
     while std::time::Instant::now() < end {
-        if std::os::unix::net::UnixStream::connect(&local).is_ok() {
+        if listening(&local) {
             return Ok(local);
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
