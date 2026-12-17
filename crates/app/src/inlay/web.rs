@@ -60,7 +60,12 @@ pub fn draw(
     cx: &mut App,
 ) -> AnyElement {
     if page.session.is_none() && page.failed.is_none() {
-        match NativeObject::new(WebSession::new(show.src.clone()), window, cx) {
+        // A page on this computer is a file URL to the engine.
+        let url = match show.src.contains("://") {
+            true => show.src.clone(),
+            false => format!("file://{}", show.src),
+        };
+        match NativeObject::new(WebSession::new(url), window, cx) {
             Ok(s) => {
                 let pane = pane.clone();
                 s.on_event(move |e, cx| {

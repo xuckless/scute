@@ -100,7 +100,9 @@ impl Media {
             return;
         }
         self.muted = ui.muted;
+        self.playing = ui.autoplay;
         let props = VideoPlayer::new(show.src.clone())
+            .playing(ui.autoplay)
             .volume(ui.volume)
             .muted(ui.muted)
             .looping(ui.looping)

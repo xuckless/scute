@@ -354,6 +354,8 @@ pub struct InlayUi {
     pub muted: bool,
     /// Films start again at the end.
     pub looping: bool,
+    /// Films and songs play as soon as they show.
+    pub autoplay: bool,
     /// How strongly a click-to-load placeholder shows its frost (0..1).
     pub frost: f32,
     /// Opacity of the cells' edge an inlay can be dragged by (0..1) while hovered.
