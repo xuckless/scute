@@ -85,6 +85,9 @@ pub enum Input {
     },
     /// This window is in front: take the terminal back (its size follows the client that owns it). Rex only.
     Claim,
+    /// Which program is in front: a local PTY answers with an `Output::Event` named `foreground`, its command line
+    /// as a JSON array (Linux). A Rex pane asks its block's `process` instead.
+    Look,
 }
 
 #[derive(Clone, Debug, PartialEq)]

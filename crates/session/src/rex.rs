@@ -624,6 +624,8 @@ impl Link {
                         last = Some(args);
                         due = due.or(Some(tokio::time::Instant::now() + batch));
                     }
+                    // A Rex pane asks `process` itself (`Remote::process`).
+                    Input::Look => {}
                     Input::Claim => {
                         // Another client of this session may have taken the block (and its size) meanwhile.
                         let take = json!({"session_id": at.session, "block_ids": [at.block], "mode": "take"});

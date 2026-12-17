@@ -352,3 +352,112 @@ fn seeds_grow_fields() {
     assert_eq!(Field::new(7, &o).warp, [1.0, 1.0]);
     assert_eq!(Field::new(7, &o).turn, Field::from_seed(7).turn);
 }
+
+/// Real command lines (from shell marks, `/proc/<pid>/cmdline`, Rex's `process` or a tab title) and the program each
+/// runs, seen through wrappers, runners, paths and versions.
+#[test]
+fn the_program_a_command_line_runs() {
+    let design = Design::defaults().unwrap();
+    let p = &design.ui.programs;
+    let table = [
+        ("claude", "claude"),
+        ("node /usr/bin/claude", "claude"),
+        ("node /home/me/.npm-global/bin/claude --resume", "claude"),
+        ("/usr/bin/node /home/me/.local/bin/codex", "codex"),
+        ("codex exec fix it", "codex"),
+        ("gemini -p hello", "gemini"),
+        ("opencode", "opencode"),
+        ("python -m pytest -x tests", "pytest"),
+        ("python3 -m pytest", "pytest"),
+        ("python3.14 -m pip install rich", "pip"),
+        ("/usr/bin/python3.14 manage.py runserver", "python"),
+        ("python script.py", "python"),
+        ("python3 -m http.server 8123", "python3"),
+        ("python", "python"),
+        ("ipython", "ipython"),
+        ("uv run pytest -q", "pytest"),
+        ("uvx ruff check .", "ruff"),
+        ("uv sync", "uv"),
+        ("pipx run black .", "black"),
+        ("poetry run pytest", "pytest"),
+        ("npx vite", "vite"),
+        ("npx create-something-new", "npx"),
+        ("npm run dev", "npm"),
+        ("npm install", "npm"),
+        ("npm exec vitest", "vitest"),
+        ("pnpm dlx nx graph", "nx"),
+        ("pnpm dev", "pnpm"),
+        ("yarn jest --watch", "jest"),
+        ("bunx --bun vite", "vite"),
+        ("bun run index.ts", "bun"),
+        ("bun install", "bun"),
+        ("deno run -A main.ts", "deno"),
+        ("node server.js", "node"),
+        ("node", "node"),
+        ("tsx watch src/index.ts", "tsx"),
+        ("sudo vim /etc/hosts", "vim"),
+        ("sudo -E nvim", "nvim"),
+        ("sudo -u root vim /etc/fstab", "vim"),
+        ("doas pacman -Syu", "pacman"),
+        ("sudo dnf upgrade", "dnf"),
+        ("env RUST_LOG=debug cargo run", "cargo"),
+        ("RUST_BACKTRACE=1 cargo test", "cargo"),
+        ("nohup nice -n 10 ffmpeg -i a.mp4 b.webm", "ffmpeg"),
+        ("time make -j8", "make"),
+        ("timeout 30 curl https://example.com", "curl"),
+        ("watch -n 1 kubectl get pods", "kubectl"),
+        ("docker compose up -d", "docker-compose"),
+        ("docker run -it alpine", "docker"),
+        ("docker-compose logs -f", "docker-compose"),
+        ("kubectl logs -f web", "kubectl"),
+        ("k9s", "k9s"),
+        ("helm upgrade --install x .", "helm"),
+        ("terraform apply", "terraform"),
+        ("tofu plan", "tofu"),
+        ("git log --oneline", "git"),
+        ("git lfs pull", "git-lfs"),
+        ("lazygit", "lazygit"),
+        ("gh pr view", "gh"),
+        ("/usr/local/bin/hx src/main.rs", "hx"),
+        ("C:\\Git\\bin\\git.exe status", "git"),
+        ("psql -U postgres", "psql"),
+        ("redis-cli", "redis-cli"),
+        ("mongosh", "mongosh"),
+        ("sqlite3 app.db", "sqlite3"),
+        ("bundle exec rails server", "rails"),
+        ("ruby app.rb", "ruby"),
+        ("go test ./...", "go"),
+        ("java -jar app.jar", "java"),
+        ("./gradlew build", "gradlew"),
+        ("mix phx.server", "mix"),
+        ("iex -S mix", "iex"),
+        ("zsh", "zsh"),
+        ("-zsh", ""),
+        ("bash deploy.sh", "bash"),
+        ("htop", "htop"),
+        ("ssh me@host", "ssh"),
+        ("man git", "man"),
+        ("skink", "skink"),
+        ("some-tool --flag", "some-tool"),
+        ("", ""),
+    ];
+    for (line, want) in table {
+        assert_eq!(p.command(line.split_whitespace()), want, "{line}");
+    }
+}
+
+/// Every shipped mark has a name, a view box, a brand colour and a source with its licence.
+#[test]
+fn every_mark_is_whole() {
+    let marks = seesaw_config::marks();
+    assert!(marks.len() >= 200);
+    for m in marks {
+        assert!(seesaw_config::Rgb::parse(&m.colour).is_some(), "{}", m.name);
+        assert!(m.svg().is_some() && !m.view.is_empty(), "{}", m.name);
+        assert!(
+            !m.from.is_empty() && !m.licence.is_empty() && !m.label.is_empty(),
+            "{}",
+            m.name
+        );
+    }
+}

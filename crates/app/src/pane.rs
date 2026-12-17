@@ -92,6 +92,10 @@ pub struct TermPane {
     pub status: Status,
     /// When the running command started (OSC 133 C), if one runs.
     ran: Option<Instant>,
+    /// The program in front, as the session last said (`Pane::look`); empty until it says, when the title stands in.
+    command: String,
+    /// When we last asked which program is in front.
+    looked: Option<Instant>,
     pub life: Life,
     pub place: String,
     shown: Vec<Shown>,
@@ -224,6 +228,8 @@ impl TermPane {
             progress: None,
             unread: false,
             ran: None,
+            command: String::new(),
+            looked: None,
             find: None,
             _find_events: None,
             hand_keys: None,
@@ -445,10 +451,55 @@ impl TermPane {
         cx.notify();
     }
 
+    /// The program in front, by its command (`ui.json` `programs`): what the session says, else the title's.
+    pub fn program(&self) -> String {
+        if self.command.is_empty() {
+            return (self.look.ui.programs).command(self.term.title().split_whitespace());
+        }
+        self.command.clone()
+    }
+
+    /// Asks which program is in front: on output at most every `programs.lookMs`, at once on a prompt mark.
+    fn look(&mut self, now: bool, cx: &mut Context<Self>) {
+        let wait = Duration::from_millis(self.look.ui.programs.look_ms);
+        if !now && self.looked.is_some_and(|t| t.elapsed() < wait) {
+            return;
+        }
+        self.looked = Some(Instant::now());
+        let Some(remote) = self.remote().cloned() else {
+            return self.send(Input::Look);
+        };
+        cx.spawn(async move |this, cx| {
+            let Ok(process) = remote.process().await else {
+                return;
+            };
+            // Rex names a process by its script, argv0 or name; a login shell's argv0 starts with `-`.
+            let f = &process["foreground"];
+            let first = f["argv0"].as_str().or(f["name"].as_str());
+            let words = [
+                first.map(|w| w.trim_start_matches('-')),
+                f["script"].as_str(),
+            ];
+            let words: Vec<String> = words.into_iter().flatten().map(str::to_owned).collect();
+            let _ = this.update(cx, |p, cx| p.front(words, cx));
+        })
+        .detach();
+    }
+
+    /// The program in front is the one `words` runs.
+    fn front(&mut self, words: Vec<String>, cx: &mut Context<Self>) {
+        let command = (self.look.ui.programs).command(words.iter().map(String::as_str));
+        if command != self.command {
+            self.command = command;
+            cx.notify();
+        }
+    }
+
     /// One message from the session.
     fn take(&mut self, out: Output, cx: &mut Context<Self>) {
         match out {
             Output::Bytes(b) => {
+                self.look(false, cx);
                 self.caret_on = true;
                 self.streamed = Instant::now();
                 if self.look.ui.scroll.idle > 0.0 {
@@ -476,7 +527,7 @@ impl TermPane {
                         }
                         Kind::Status => self.status = status(&fields(&s.body)),
                         // A command starts (OSC 133 C) and ends (D): how long it ran, for "finished" notices.
-                        Kind::Prompt => match s.body.first() {
+                        Kind::Prompt => match s.body.first().inspect(|_| self.look(true, cx)) {
                             Some(b'C') => self.ran = Some(Instant::now()),
                             Some(b'D') => {
                                 if let Some(t) = self.ran.take() {
@@ -532,6 +583,13 @@ impl TermPane {
             }
             Output::Event { name, .. } if name == "program_status_removed" => {
                 self.status = Status::default()
+            }
+            Output::Event { name, payload } if name == "foreground" => {
+                let words = payload.as_array().into_iter().flatten();
+                let words = words
+                    .filter_map(|w| w.as_str().map(str::to_owned))
+                    .collect();
+                self.front(words, cx)
             }
             Output::Event { .. } => {}
             Output::Link(link) => {

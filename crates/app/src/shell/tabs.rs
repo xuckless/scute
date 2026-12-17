@@ -9,7 +9,7 @@ use crate::menu::{Place, Row};
 use crate::notify::{choices, tell};
 use crate::palette::{Step, Typing, rank, type_into};
 use crate::pane::{PaneEvent, TermPane};
-use crate::programs::first_word;
+use crate::programs::glyph;
 use crate::restore::{Saved, SavedTab, State, real};
 use parallax::gpui::{
     AnyElement, App, Context, Entity, KeyDownEvent, MouseMoveEvent, SharedString, Window,
@@ -147,13 +147,12 @@ impl Seesaw {
         });
         let tabs = self.tabs.iter().enumerate().map(|(i, t)| {
             let name = self.tab_name(t, cx);
-            let glyph = self.look.ui.programs.of(&first_word(&name)).icon.clone();
-            let glyph = if p.icons {
-                glyph.into()
+            let sign = if p.icons {
+                glyph(&self.look.ui.programs, &t.focused.read(cx).program())
             } else {
                 SharedString::default()
             };
-            (name, (glyph, String::new(), Pick::Tab(i)))
+            (name, (sign, String::new(), Pick::Tab(i)))
         });
         let themes = design.themes.iter().enumerate().map(|(i, t)| {
             (
@@ -340,7 +339,7 @@ impl Seesaw {
         t.root
             .panes()
             .iter()
-            .any(|p| programs.of(&first_word(&p.read(cx).names().0)).name != programs.shell.name)
+            .any(|p| programs.of(&p.read(cx).program()) != &programs.shell)
     }
 
     /// Whether closing what `shut` names asks first: a program runs there and `tabs.confirmClose` is on.

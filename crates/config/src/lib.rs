@@ -110,7 +110,8 @@ pub fn mix(a: Rgb, b: Rgb, t: f64) -> Rgb {
     from_lab([0, 1, 2].map(|i| x[i] + (y[i] - x[i]) * t))
 }
 /// Walk `c` toward `ink` until it reads at `want`:1 on `on`. This is why a careless theme still works.
-fn legible(c: Rgb, on: Rgb, ink: Rgb, want: f64, walk: f64) -> Rgb {
+/// `c` walked toward `ink` until it reaches contrast `want` on `on`.
+pub fn legible(c: Rgb, on: Rgb, ink: Rgb, want: f64, walk: f64) -> Rgb {
     let mut out = c;
     let mut t = 0.0;
     while t <= 1.0 && contrast(out, on) < want {
@@ -559,32 +560,198 @@ pub struct State {
     pub pings: bool,
 }
 
-/// A program by the first word of its tab title.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A program by the command that runs it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Program {
+    /// The command that runs it.
     pub name: String,
+    /// Other commands that run it (`python3`, `pnpx`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<String>,
+    /// What a screen reader calls it; empty says its command.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    /// Our glyph, when it wears no mark.
+    #[serde(default)]
     pub icon: String,
-    /// Its tile's colour role.
+    /// Its tile's colour: a colour role, or `#rrggbb` for a mark's brand colour.
     pub colour: String,
+    /// Its mark: one-colour SVG path data on `view`, filled.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mark: Vec<String>,
+    /// The mark's view box (`0 0 24 24`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub view: String,
+    /// Where the mark came from, and under which licence (`NOTICE`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub from: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub licence: String,
+}
+
+impl Program {
+    /// Whether `command` runs it.
+    pub fn runs(&self, command: &str) -> bool {
+        self.name == command || self.commands.iter().any(|c| c == command)
+    }
+    /// Its mark as an SVG document; `None` when it has none.
+    pub fn svg(&self) -> Option<String> {
+        (!self.mark.is_empty()).then(|| {
+            let paths: String = self
+                .mark
+                .iter()
+                .map(|d| format!("<path d='{d}'/>"))
+                .collect();
+            format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' viewBox='{}'>{paths}</svg>",
+                self.view
+            )
+        })
+    }
+}
+
+/// The marks we ship, by command (`data/programs/marks.json`, made by `scripts/icons.py`).
+pub const DEFAULT_MARKS: &str = include_str!("../../../data/programs/marks.json");
+
+/// The programs that ship with a mark of their own.
+pub fn marks() -> &'static [Program] {
+    #[derive(Deserialize)]
+    struct File {
+        programs: Vec<Program>,
+    }
+    static MARKS: std::sync::OnceLock<Vec<Program>> = std::sync::OnceLock::new();
+    MARKS.get_or_init(|| {
+        serde_json::from_str::<File>(DEFAULT_MARKS).map_or_else(
+            |e| {
+                log::warn!("marks: {e}");
+                Vec::new()
+            },
+            |f| f.programs,
+        )
+    })
 }
 
 /// What a tab shows of its program.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Programs {
     /// The states a tab can show; add a row to show a new one.
     pub states: Vec<State>,
-    /// The programs we know; anything else is a shell.
+    /// The programs we know; anything else is a shell. A row with a `mark` wears it before any shipped one.
     pub known: Vec<Program>,
     pub shell: Program,
+    /// Whether programs wear the marks we ship; off, they wear our glyphs.
+    pub marks: bool,
+    /// Words that run the command after them and step aside (`sudo`, `env`, `nohup`).
+    pub skip: Vec<String>,
+    /// Programs that run another (`node`, `npx`, `uv`): the one they run shows when we know it, else they do.
+    pub runners: Vec<String>,
+    /// Words a runner takes before what it runs (`npm run`, `uv run`).
+    pub verbs: Vec<String>,
+    /// The least time between two looks at what a pane is running, ms; looks happen only when it writes.
+    pub look_ms: u64,
+    /// Contrast a mark's tile keeps against the bar, so a black or ground-coloured brand still shows.
+    pub tile_contrast: f64,
+    /// A mark's size in its tile, a menu row or a header (grid).
+    pub mark_size: f32,
+    /// The light a mark may wear on its tile; it wears whichever of this, the ground and the ink reads best.
+    pub mark_light: Rgb,
+}
+
+/// Where a command line is while we read it (`Programs::command`).
+enum Reading {
+    /// Nothing yet.
+    Start,
+    /// Past a word that steps aside (`sudo`); the first word we didn't know, if any.
+    Skipped(Option<String>),
+    /// Inside a runner (`node`, `npx`).
+    Runner(String),
 }
 
 impl Programs {
-    /// The program a tab title runs (its first word); the shell for anything we don't know.
-    pub fn of(&self, first_word: &str) -> &Program {
+    /// The row for `command`: the person's own mark, then the one we ship, then our glyph; the shell for the rest.
+    pub fn of(&self, command: &str) -> &Program {
+        let shipped = marks().iter().filter(|_| self.marks);
         self.known
             .iter()
-            .find(|p| p.name == first_word)
+            .filter(|p| !p.mark.is_empty())
+            .chain(shipped)
+            .chain(&self.known)
+            .find(|p| p.runs(command))
             .unwrap_or(&self.shell)
+    }
+    fn knows(&self, command: &str) -> bool {
+        self.known.iter().chain(marks()).any(|p| p.runs(command))
+    }
+    /// A word as a command: its file name, lower case, without `.exe`, then without a script's extension or a version
+    /// (`python3.14`) when that is what we know.
+    fn word(&self, word: &str) -> String {
+        let base = word
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(word)
+            .to_lowercase();
+        let base = base.strip_suffix(".exe").unwrap_or(&base).to_owned();
+        let script = base
+            .rsplit_once('.')
+            .filter(|(_, ext)| ext.chars().all(|c| c.is_ascii_alphabetic()))
+            .map(|(stem, _)| stem.to_owned());
+        let version = base.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == '-');
+        [Some(base.clone()), script, Some(version.to_owned())]
+            .into_iter()
+            .flatten()
+            .find(|w| !w.is_empty() && self.knows(w))
+            .unwrap_or(base)
+    }
+    /// The command a command line runs, seen through wrappers (`sudo`, `env X=1`), runners (`node /usr/bin/claude`,
+    /// `python -m pytest`, `npx vite`, `npm run dev`), paths and versions. A runner's subcommand we know as one name
+    /// (`docker compose`: `docker-compose`) wins. Empty when there is nothing to run.
+    pub fn command<'a>(&self, words: impl IntoIterator<Item = &'a str>) -> String {
+        let mut words = words.into_iter().filter(|w| !w.is_empty()).peekable();
+        let mut at = Reading::Start;
+        while let Some(w) = words.next() {
+            let option = w.starts_with('-') || w.parse::<f64>().is_ok();
+            let setting = w.split_once('=').is_some_and(|(k, _)| !k.contains('/'));
+            if option || (setting && !matches!(at, Reading::Runner(_))) {
+                continue;
+            }
+            let word = self.word(w);
+            let has = |list: &[String]| list.contains(&word);
+            let inside = matches!(at, Reading::Runner(_));
+            if has(&self.skip) && !inside {
+                at = Reading::Skipped(match at {
+                    Reading::Skipped(first) => first,
+                    _ => None,
+                });
+                continue;
+            }
+            if inside && has(&self.verbs) {
+                continue;
+            }
+            if has(&self.runners) {
+                at = Reading::Runner(word);
+                continue;
+            }
+            if !self.knows(&word) {
+                match at {
+                    Reading::Runner(runner) => return runner,
+                    Reading::Skipped(first) => {
+                        at = Reading::Skipped(first.or(Some(word)));
+                        continue;
+                    }
+                    Reading::Start => {}
+                }
+            }
+            let joined = words
+                .peek()
+                .map(|next| format!("{word}-{}", self.word(next)));
+            return joined.filter(|j| self.knows(j)).unwrap_or(word);
+        }
+        match at {
+            Reading::Runner(runner) => runner,
+            Reading::Skipped(first) => first.unwrap_or_default(),
+            Reading::Start => String::new(),
+        }
     }
     pub fn state(&self, state: &str) -> Option<&State> {
         self.states.iter().find(|s| s.state == state)

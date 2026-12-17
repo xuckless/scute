@@ -3,6 +3,7 @@
 //! panel, or Escape (the caller's), closes it.
 
 use crate::look::{Look, hsla};
+use crate::programs::sign;
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
     Anchor, AnyElement, AnyView, App, CornerShape, FontWeight, InteractiveElement, IntoElement,
@@ -25,7 +26,7 @@ pub enum Row<T> {
         placeholder: SharedString,
         caret: Pixels,
     },
-    /// A row to pick: its icon (none when empty), its words, its keys, and whether it's the current choice (a check
+    /// A row to pick: its icon (none when empty; `@command` is that program's mark, `programs::glyph`), its words, its keys, and whether it's the current choice (a check
     /// where the keys go).
     Item {
         icon: SharedString,
@@ -117,7 +118,7 @@ pub fn panel<T: Clone + 'static>(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(icon(glyph).color(hsla(r.ink2))),
+                        .child(sign(look, &glyph, hsla(r.ink2))),
                 )
                 // The caret sits right after what's typed, or before the placeholder.
                 .child({
