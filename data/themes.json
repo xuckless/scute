@@ -1,4 +1,5 @@
 [
+  { "name": "xuckless", "ground": "#030A22", "ink": "#FFFFFF", "accent": "#8CCBFF", "red": "#FF7E8E", "green": "#7FE0AA", "yellow": "#FFD47A", "blue": "#5AA2FF", "magenta": "#C7A2FF", "cyan": "#72DDF0" },
   { "name": "fjord", "ground": "#111D1C", "ink": "#DFE9E5", "accent": "#8FC7F2", "red": "#F08A80", "green": "#8CCF9B", "yellow": "#E4C077", "blue": "#86B4EA", "magenta": "#C9A5E0", "cyan": "#7CCFC8" },
   { "name": "walnut", "ground": "#201A17", "ink": "#EDE5DB", "accent": "#EDB27A", "red": "#EE8A7A", "green": "#A9C48A", "yellow": "#E8CB74", "blue": "#93B4D6", "magenta": "#D3A0BE", "cyan": "#8DC4B8" },
   { "name": "plum", "ground": "#1E1825", "ink": "#EBE3F0", "accent": "#EE9FC2", "red": "#F58B8B", "green": "#98CFA3", "yellow": "#E6C47F", "blue": "#94B2F0", "magenta": "#CFA4F0", "cyan": "#86CCD4" },
