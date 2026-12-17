@@ -29,5 +29,10 @@ choice of licences is used under its permissive one (`self_cell` under Apache-2.
 Used at run time from the system, not bundled: GStreamer (LGPL-2.1+), WPE WebKit (LGPL-2.1+ and BSD-2-Clause), PDFium
 (BSD-3-Clause and Apache-2.0), bubblewrap (LGPL-2.0+). They are opened with `dlopen`, never linked into Seesaw.
 
-Not yet shipped, so no notice yet: Starship (ISC) and Sheldon (Apache-2.0). Their licence texts go in `licenses/` the day
-the shell kit installs them.
+Installed on the person's click (downloaded at a pinned version and checked against its sha256, not bundled):
+
+| What | Where | Licence |
+|---|---|---|
+| Starship 1.28.0 | `$XDG_DATA_HOME/seesaw/kit/bin/starship` (data/shell.json) | ISC, licenses/Starship-LICENSE.txt |
+| Sheldon 0.8.6 | `$XDG_DATA_HOME/seesaw/kit/bin/sheldon` (data/shell.json) | Apache-2.0 or MIT, licenses/Sheldon-LICENSE-APACHE.txt, licenses/Sheldon-LICENSE-MIT.txt |
+| zsh-autosuggestions, zsh-syntax-highlighting, fzf-tab (loaded by Sheldon from GitHub) | Sheldon's data folder | MIT, BSD-3-Clause, MIT |

@@ -1505,7 +1505,14 @@ impl Render for TermPane {
                     .children(pictures)
                     .children(marks)
                     .children(composing)
-                    .children(bar),
+                    .children(bar)
+                    .children(crate::card::row(
+                        id,
+                        &self.place,
+                        self.term.alternate_screen(),
+                        &self.look,
+                        cx,
+                    )),
             )
     }
 }

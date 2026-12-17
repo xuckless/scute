@@ -1,0 +1,90 @@
+# Oh My Zsh's agnoster theme, rebuilt for Starship by Seesaw (Apache-2.0) so switching changes nothing you can see.
+# Agnoster's ⚙ for background jobs never shows in zsh (it counts jobs in a subshell), so jobs is left out here
+# too; add ${jobs} after ${custom.root} to have it. Same segments in the same order, ANSI colours (so the terminal theme paints them), Powerline separators, the same
+# spaces. Segment by segment: status (✘ failed, ⚡ root, ⚙ jobs) and user@host on black, the path on blue, git on
+# green or yellow, then the closing arrow.
+add_newline = false
+format = """\
+[ ](bg:black)\
+(${status}${custom.root}[ ](bg:black))\
+${username}[@](bg:black)${hostname}\
+[ ](bg:black)[\ue0b0](fg:black bg:blue)[ ](fg:black bg:blue)\
+${directory}\
+${custom.git}\
+ """
+
+[status]
+disabled = false
+format = "[$symbol](fg:red bg:black)"
+symbol = "✘"
+not_executable_symbol = "✘"
+not_found_symbol = "✘"
+sigint_symbol = "✘"
+signal_symbol = "✘"
+map_symbol = false
+pipestatus = false
+
+[custom.root]
+when = '[ "$(id -u)" = 0 ]'
+shell = ["sh"]
+format = "[⚡](fg:yellow bg:black)"
+
+[jobs]
+symbol = "⚙"
+number_threshold = 1000
+symbol_threshold = 1
+format = "[$symbol](fg:cyan bg:black)"
+
+[username]
+show_always = true
+format = "[$user]($style)"
+style_user = "bg:black"
+style_root = "fg:yellow bg:black"
+
+[hostname]
+ssh_only = false
+ssh_symbol = ""
+trim_at = "."
+format = "[$hostname](bg:black)"
+
+[directory]
+truncation_length = 1000
+truncate_to_repo = false
+home_symbol = "~"
+read_only = ""
+format = "[$path](fg:black bg:blue)[ ](fg:black bg:blue)[\ue0b0](fg:blue)"
+repo_root_format = "[$before_root_path$repo_root$path](fg:black bg:blue)"
+before_repo_root_style = "fg:black bg:blue"
+repo_root_style = "fg:black bg:blue"
+
+# Agnoster's git segment: branch ( ↱ ahead,  ↰ behind, ⇅ both), "◈ tag" or "➦ hash" when detached, ± unstaged, ✚ staged, the merge/rebase/bisect mark; yellow when anything differs, untracked files included.
+[custom.git]
+when = "git rev-parse --is-inside-work-tree"
+require_repo = true
+shell = ["sh"]
+format = "$output"
+command = '''
+g() { git "$@" 2>/dev/null; }
+ref=$(g symbolic-ref HEAD) || { t=$(g describe --exact-match --tags HEAD) && ref="◈ $t"; } || ref="➦ $(g rev-parse --short HEAD)"
+char=$(printf '\356\202\240')
+set -- $(g rev-list --left-right --count HEAD...@{upstream})
+[ "${1:-0}" -gt 0 ] && [ "${2:-0}" -gt 0 ] && char='⇅'
+[ "${1:-0}" -gt 0 ] && [ "${2:-0}" = 0 ] && char='↱'
+[ "${1:-0}" = 0 ] && [ "${2:-0}" -gt 0 ] && char='↰'
+case $ref in refs/heads/*) ref="$char ${ref#refs/heads/}" ;; esac
+marks=
+g diff --no-ext-diff --ignore-submodules=dirty --quiet --exit-code || marks="±"
+g diff-index --cached --quiet HEAD -- || marks="$marks✚"
+[ -n "$marks" ] && marks=" $marks"
+dir=$(g rev-parse --git-dir)
+mode=
+if [ -e "$dir/BISECT_LOG" ]; then mode=" <B>"
+elif [ -e "$dir/MERGE_HEAD" ]; then mode=" >M<"
+elif [ -e "$dir/rebase" ] || [ -e "$dir/rebase-apply" ] || [ -e "$dir/rebase-merge" ] || [ -e "$dir/../.dotest" ]; then mode=" >R>"
+fi
+bg=42
+[ -n "$(g status --porcelain --ignore-submodules=dirty | tail -n 1)" ] && bg=43
+e=$(printf '\033')
+sep=$(printf '\356\202\260')
+printf '%s' "$e[30;44m $e[34;${bg}m$sep$e[30m $ref$marks$mode $e[49;3${bg#4}m$sep$e[39m"
+'''

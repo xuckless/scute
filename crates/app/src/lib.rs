@@ -2,6 +2,7 @@
 //! offscreen on the GPU to check pixels.
 
 pub mod args;
+pub mod card;
 pub mod controls;
 pub mod field;
 pub mod find;
