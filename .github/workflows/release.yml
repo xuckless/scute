@@ -1,0 +1,70 @@
+name: release
+
+# A tag v1.2.3 builds the packages and puts them on a draft release. Nothing is published here: the owner reads the
+# draft and presses the button.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_VERSION: 1.100.0
+  ZIG_VERSION: 0.17.0
+
+jobs:
+  package:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux, os: ubuntu-24.04, command: "cargo parallax package linux --format deb --format appimage --format pacman" }
+          - { name: macos, os: macos-15, command: "cargo parallax package macos" }
+          - { name: windows, os: windows-2025, command: "cargo parallax package windows --format nsis --format wix" }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+
+      - name: Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+
+      - name: Linux libraries
+        if: matrix.name == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libfontconfig-dev libfreetype-dev \
+            libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev libxcb1-dev libvulkan-dev mesa-vulkan-drivers \
+            libfuse2t64 file
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: cargo-parallax
+        run: cargo install cargo-parallax --version "^0.10" --locked
+
+      # `see` goes into the package next to seesaw (scripts/package.sh does the same by hand).
+      - name: Build see
+        run: cargo build --release --locked -p see
+
+      - name: Package
+        working-directory: crates/app
+        run: ${{ matrix.command }}
+
+      - name: Draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Seesaw ${GITHUB_REF_NAME#v}" --notes "Draft. See CHANGELOG.md."
+          find target/release/packages -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*.pkg.tar.*' -o -name '*.dmg' -o -name '*.exe' -o -name '*.msi' \) -print0 \
+            | xargs -0 -I{} gh release upload "$GITHUB_REF_NAME" {} --clobber

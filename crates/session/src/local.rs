@@ -3,74 +3,222 @@
 use crate::{Answers, Error, Input, Output, Pane};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 
 fn pty_err(e: impl std::fmt::Display) -> Error {
     Error::Pty(e.to_string())
 }
 
-/// The file name of the program a command runs.
-fn shell_name(argv: &[std::ffi::OsString]) -> Option<&str> {
-    std::path::Path::new(argv.first()?).file_name()?.to_str()
+/// Our shell integrations (data/shell), each written under `<data>/seesaw/shell` at these paths, and how Seesaw gets
+/// each shell to read its file without touching any of the person's own: zsh through ZDOTDIR (whose .zshenv puts
+/// theirs back), bash through `--rcfile` (which reads ~/.bashrc first), fish and nushell through XDG_DATA_DIRS
+/// (vendor folders they read at start; the scripts take our folders out again).
+const SHELLS: [(&str, Inject, &[(&str, &str)]); 4] = [
+    (
+        "zsh",
+        Inject::ZDotDir("zsh"),
+        &[
+            (
+                "zsh/.zshenv",
+                include_str!("../../../data/shell/zsh/.zshenv"),
+            ),
+            (
+                "zsh/seesaw.zsh",
+                include_str!("../../../data/shell/zsh/seesaw.zsh"),
+            ),
+        ],
+    ),
+    (
+        "bash",
+        Inject::RcFile("bash/seesaw.bash"),
+        &[(
+            "bash/seesaw.bash",
+            include_str!("../../../data/shell/bash/seesaw.bash"),
+        )],
+    ),
+    (
+        "fish",
+        Inject::DataDirs,
+        &[(
+            "fish/vendor_conf.d/seesaw.fish",
+            include_str!("../../../data/shell/fish/vendor_conf.d/seesaw.fish"),
+        )],
+    ),
+    (
+        "nu",
+        Inject::DataDirs,
+        &[(
+            "nushell/vendor/autoload/seesaw.nu",
+            include_str!("../../../data/shell/nushell/vendor/autoload/seesaw.nu"),
+        )],
+    ),
+];
+
+/// How a shell is made to read our file.
+#[derive(Clone, Copy)]
+enum Inject {
+    /// ZDOTDIR on this folder; the person's own ZDOTDIR rides along in SEESAW_ZDOTDIR.
+    ZDotDir(&'static str),
+    /// `--rcfile` on this file, when the shell was started with no arguments of its own.
+    RcFile(&'static str),
+    /// Our folder (and the shell setup's, when on) first in XDG_DATA_DIRS, named in SEESAW_XDG_DIR.
+    DataDirs,
 }
 
-/// Our zsh integration (data/shell): zsh starts with ZDOTDIR on our directory, whose .zshenv puts the owner's own
-/// ZDOTDIR back, reads their files and adds the OSC 133 prompt marks. No file of theirs is touched. Without a place
-/// to write it, zsh starts plain.
-fn mark_zsh_prompts(cmd: &mut CommandBuilder) {
-    const FILES: [(&str, &str); 2] = [
-        (".zshenv", include_str!("../../../data/shell/.zshenv")),
-        ("seesaw.zsh", include_str!("../../../data/shell/seesaw.zsh")),
-    ];
-    let Some(dir) = dirs_data().map(|d| d.join("seesaw/shell/zsh")) else {
-        return;
-    };
-    let written = std::fs::create_dir_all(&dir).and_then(|_| {
-        FILES
-            .iter()
-            .try_for_each(|(name, text)| std::fs::write(dir.join(name), text))
-    });
-    if let Err(e) = written {
-        log::warn!("zsh integration not written to {}: {e}", dir.display());
-        return;
-    }
-    if let Ok(own) = std::env::var("ZDOTDIR") {
-        cmd.env("SEESAW_ZDOTDIR", own);
-    }
-    cmd.env("ZDOTDIR", dir);
+/// Every local shell's environment. TERM stays what libghostty answers to.
+/// LC_TERMINAL rides over ssh (servers accept LC_* by default), so `see --init`'s line knows Seesaw there too.
+const ENV: [(&str, &str); 7] = [
+    ("TERM", "xterm-256color"),
+    ("COLORTERM", "truecolor"),
+    ("TERM_PROGRAM", "Seesaw"),
+    ("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION")),
+    ("SEESAW", "1"),
+    ("LC_TERMINAL", "Seesaw"),
+    ("LC_TERMINAL_VERSION", env!("CARGO_PKG_VERSION")),
+];
+
+/// Folders under `<data>/seesaw`: the integrations, the `see` helper, Seesaw's shell setup (Starship and Sheldon,
+/// written by the app; on while `kit/on` exists) and its binaries.
+const SHELL_DIR: &str = "shell";
+const BIN_DIR: &str = "bin";
+const KIT_DIR: &str = "kit";
+const KIT_ON: &str = "on";
+const KIT_BIN: &str = "bin";
+/// The shell setup's environment, each a path inside the kit folder.
+const KIT_ENV: [(&str, &str); 3] = [
+    ("STARSHIP_CONFIG", "starship.toml"),
+    ("SHELDON_CONFIG_DIR", "sheldon"),
+    ("SHELDON_DATA_DIR", "sheldon-data"),
+];
+const SEE: &str = if cfg!(windows) { "see.exe" } else { "see" };
+/// XDG_DATA_DIRS when unset, per the XDG base directory spec.
+const XDG_DEFAULT: &str = "/usr/local/share:/usr/share";
+
+/// `$XDG_DATA_HOME/seesaw`, else `~/.local/share/seesaw`.
+fn data_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_DATA_HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+        .map(|d| d.join("seesaw"))
 }
 
-/// Writes our zsh integration to `~/.local/share/seesaw/shell/zsh` (where a shell Seesaw doesn't start, such as
-/// Rex's, sources it from) and gives the directory; `None` when it can't be written.
-pub fn install_zsh() -> Option<std::path::PathBuf> {
-    const FILES: [(&str, &str); 2] = [
-        (".zshenv", include_str!("../../../data/shell/.zshenv")),
-        ("seesaw.zsh", include_str!("../../../data/shell/seesaw.zsh")),
-    ];
-    let dir = dirs_data()?.join("seesaw/shell/zsh");
-    let written = std::fs::create_dir_all(&dir).and_then(|_| {
-        FILES
-            .iter()
-            .try_for_each(|(name, text)| std::fs::write(dir.join(name), text))
-    });
+/// Writes every shell integration under `<data>/seesaw/shell` (where a shell Seesaw doesn't start, such as Rex's or
+/// one over ssh, sources it from: `see --init <shell>`) and gives that folder; `None` when it can't be written.
+pub fn install() -> Option<PathBuf> {
+    let root = data_dir()?.join(SHELL_DIR);
+    let written = SHELLS
+        .iter()
+        .flat_map(|(_, _, files)| files.iter())
+        .try_for_each(|(path, text)| {
+            let path = root.join(path);
+            if std::fs::read_to_string(&path).is_ok_and(|t| t == *text) {
+                return Ok(());
+            }
+            std::fs::create_dir_all(path.parent().unwrap_or(&root))?;
+            std::fs::write(&path, text)
+        });
     match written {
-        Ok(()) => Some(dir),
+        Ok(()) => Some(root),
         Err(e) => {
-            log::warn!("zsh integration not written to {}: {e}", dir.display());
+            log::warn!("shell integration not written to {}: {e}", root.display());
             None
         }
     }
 }
 
-/// `$XDG_DATA_HOME`, else `~/.local/share`.
-fn dirs_data() -> Option<std::path::PathBuf> {
-    std::env::var_os("XDG_DATA_HOME")
-        .map(Into::into)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share"))
-        })
+/// The zsh integration's folder (see `install`).
+pub fn install_zsh() -> Option<PathBuf> {
+    install().map(|root| root.join("zsh"))
 }
 
-pub fn open(program: Option<&str>, cols: u16, rows: u16) -> Result<Pane, Error> {
+/// Copies the `see` built beside this program (the app's folder, or cargo's target folder in development) into
+/// `<data>/seesaw/bin` when it is missing or older, and gives that folder; `None` when there is no `see` to copy.
+fn install_see(data: &Path) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let here = exe.parent()?;
+    let src = [here.join(SEE), here.parent()?.join(SEE)]
+        .into_iter()
+        .find(|p| p.is_file())?;
+    let bin = data.join(BIN_DIR);
+    let dst = bin.join(SEE);
+    let stamp = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    if stamp(&dst) < stamp(&src) {
+        // Through a new name, so a `see` running from the old copy keeps its file.
+        let fresh = bin.join(format!("{SEE}.new"));
+        let copied = std::fs::create_dir_all(&bin)
+            .and_then(|_| std::fs::copy(&src, &fresh))
+            .and_then(|_| std::fs::rename(&fresh, &dst));
+        if let Err(e) = copied {
+            log::warn!("see not copied to {}: {e}", dst.display());
+        }
+    }
+    dst.is_file().then_some(bin)
+}
+
+/// Sets up `cmd` for its shell: our environment, `see` and the shell setup on PATH, and the shell's integration.
+fn integrate(cmd: &mut CommandBuilder) {
+    for (k, v) in ENV {
+        cmd.env(k, v);
+    }
+    let Some(data) = data_dir() else { return };
+    let kit = data.join(KIT_DIR);
+    let kit_on = kit.join(KIT_ON).exists();
+    let mut path: Vec<PathBuf> = install_see(&data).into_iter().collect();
+    if kit_on {
+        path.push(kit.join(KIT_BIN));
+        for (k, v) in KIT_ENV {
+            cmd.env(k, kit.join(v));
+        }
+        cmd.env("SEESAW_KIT", "1");
+    }
+    let old = std::env::var_os("PATH").unwrap_or_default();
+    if let Ok(joined) = std::env::join_paths(path.into_iter().chain(std::env::split_paths(&old))) {
+        cmd.env("PATH", joined);
+    }
+
+    let argv = cmd.get_argv();
+    let name = std::path::Path::new(argv.first().map(|a| a.as_os_str()).unwrap_or_default())
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.trim_end_matches(".exe").to_owned());
+    let bare = argv.len() == 1;
+    let Some((_, inject, _)) = SHELLS.iter().find(|(n, _, _)| Some(*n) == name.as_deref()) else {
+        return;
+    };
+    let Some(root) = install() else { return };
+    match *inject {
+        Inject::ZDotDir(dir) => {
+            if let Ok(own) = std::env::var("ZDOTDIR") {
+                cmd.env("SEESAW_ZDOTDIR", own);
+            }
+            cmd.env("ZDOTDIR", root.join(dir));
+        }
+        Inject::RcFile(file) if bare => {
+            cmd.arg("--rcfile");
+            cmd.arg(root.join(file));
+        }
+        Inject::RcFile(_) => {}
+        Inject::DataDirs => {
+            let ours: Vec<PathBuf> = std::iter::once(root).chain(kit_on.then_some(kit)).collect();
+            let theirs = std::env::var_os("XDG_DATA_DIRS")
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| XDG_DEFAULT.into());
+            let all = ours.iter().cloned().chain(std::env::split_paths(&theirs));
+            if let (Ok(all), Ok(ours)) = (std::env::join_paths(all), std::env::join_paths(&ours)) {
+                cmd.env("XDG_DATA_DIRS", all);
+                cmd.env("SEESAW_XDG_DIR", ours);
+            }
+        }
+    }
+}
+
+pub fn open(
+    program: Option<&str>,
+    cwd: Option<&std::path::Path>,
+    cols: u16,
+    rows: u16,
+) -> Result<Pane, Error> {
     let pair = native_pty_system()
         .openpty(PtySize {
             rows,
@@ -84,17 +232,17 @@ pub fn open(program: Option<&str>, cols: u16, rows: u16) -> Result<Pane, Error> 
         .or_else(|| std::env::var("SHELL").ok())
         .unwrap_or_else(|| "/bin/sh".into());
     let mut cmd = CommandBuilder::new(shell);
-    cmd.env("TERM", "xterm-256color");
-    cmd.env("COLORTERM", "truecolor");
-    cmd.env("TERM_PROGRAM", "seesaw");
-    cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
-    if let Ok(home) = std::env::var("HOME") {
-        cmd.cwd(home);
+    match cwd.filter(|d| d.is_dir()) {
+        Some(dir) => cmd.cwd(dir),
+        None => {
+            if let Ok(home) = std::env::var("HOME") {
+                cmd.cwd(home);
+            }
+        }
     }
-    if shell_name(cmd.get_argv()) == Some("zsh") {
-        mark_zsh_prompts(&mut cmd);
-    }
+    integrate(&mut cmd);
     let mut child = pair.slave.spawn_command(cmd).map_err(pty_err)?;
+    let mut killer = child.clone_killer();
     drop(pair.slave);
 
     let (out_tx, out_rx) = async_channel::unbounded();
@@ -151,6 +299,8 @@ pub fn open(program: Option<&str>, cols: u16, rows: u16) -> Result<Pane, Error> 
                     break;
                 }
             }
+            // The pane is gone (its tab or window closed, or the app quit): end its shell with it.
+            let _ = killer.kill();
         })?;
 
     Ok(Pane {

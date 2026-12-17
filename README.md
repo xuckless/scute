@@ -1,19 +1,155 @@
 # Seesaw
 
 A terminal for people who want more than text. The shell runs in [Rex](https://www.superlogical.com/rex) (or a local
-PTY), [libghostty](https://github.com/ghostty-org/ghostty) parses it, [Parallax](https://parallaxrs.dev) draws it.
-Programs can put pictures, video, web pages and charts in the scrollback, and changing one with the mouse rewrites the
-command that made it.
+PTY), [libghostty](https://github.com/ghostty-org/ghostty) reads it, and [Parallax](https://parallaxrs.dev) draws it.
+Programs can put pictures, video, web pages and charts in the scrollback. Changing one with the mouse rewrites the
+command that made it, so the command line stays the record of what happened.
 
-Early prototype. Not ready for use.
+The whole interface is data (JSON), and you can edit it while the app runs.
+
+Linux and macOS are the targets from the start. Windows builds in CI, but nobody has run it on real hardware yet.
+
+## Install
+
+Packages for each release are on the releases page: a `.deb`, an AppImage and an Arch package on Linux, a `.dmg` on
+macOS, an installer on Windows. Each ships `see` next to `seesaw`.
+
+From a build you made yourself, on Linux:
+
+```sh
+cargo build --release -p seesaw -p see
+scripts/install-local.sh              # seesaw and see in ~/.local/bin, with the launcher entry and icons
+scripts/install-local.sh --uninstall
+```
 
 ## Build
 
-Rust (see `rust-toolchain.toml` once added) and Zig 0.17 (libghostty is compiled from source).
+You need Rust 1.100 (`rust-toolchain.toml` picks it for you), Zig 0.17 (libghostty is built from source; the first build
+downloads Ghostty's source, so it needs the network) and a C compiler.
+
+Linux build libraries:
+
+| Distro | Command |
+|---|---|
+| Fedora | `sudo dnf install gcc pkgconf-pkg-config fontconfig-devel freetype-devel wayland-devel libxkbcommon-x11-devel libxcb-devel vulkan-loader mesa-vulkan-drivers` |
+| Debian, Ubuntu | `sudo apt install build-essential pkg-config libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev libxcb1-dev libvulkan-dev mesa-vulkan-drivers` |
+| Arch | `sudo pacman -S base-devel fontconfig freetype2 wayland libxkbcommon-x11 libxcb vulkan-icd-loader` and your GPU's Vulkan driver |
+
+Zig 0.17 is too new for most distributions: take it from [ziglang.org](https://ziglang.org/download/) and put it on
+your `PATH`.
 
 ```sh
+cargo run -p seesaw                   # debug build
+cargo run --release -p seesaw -- ~/Dev          # start in a folder
 cargo test --workspace
-cargo run -p seesaw-session --example probe          # headless: Rex if it runs, else a local shell
 ```
 
-Licensed under Apache-2.0.
+### Pictures, video and web pages (optional)
+
+The engines are the system's, opened when first needed. Without them the terminal works and those views say what is
+missing.
+
+| What | Needs | Fedora | Debian | Arch |
+|---|---|---|---|---|
+| Video | GStreamer 1.24 or later and its plugins | `gstreamer1-plugins-base gstreamer1-plugins-good` | `gstreamer1.0-plugins-base gstreamer1.0-plugins-good` | `gst-plugins-base gst-plugins-good` |
+| Web pages | WPE WebKit 2.54 or later and bubblewrap | `wpewebkit bubblewrap` | `libwpewebkit-2.0-1 bubblewrap` | `wpewebkit bubblewrap` |
+
+Fedora and Arch ship WPE WebKit 2.54 today. Debian has it only in unstable and testing (stable has 2.48, too old). Views
+need a Wayland session; on X11 they stay placeholders. Fedora leaves H.264 to third-party repositories.
+
+## Packages
+
+`cargo parallax package` (from `crates/app`) makes the installers; `scripts/package.sh` runs it for Linux and puts `see`
+in the package. The files go to `target/release/packages`.
+
+## see
+
+`see` asks Seesaw to show something right here, in the scrollback:
+
+```sh
+see photo.jpg
+see film.mp4
+see https://example.com
+see photo.jpg --cols 80
+```
+
+A picture or film is shown by its extension; any other web address is a page. `see` only prints a short escape
+sequence and leaves blank rows, so it is safe to run anywhere: in a terminal that doesn't understand it you get
+the blank rows. It is small and has no window code, so it also runs on the hosts you log in to.
+
+## Settings
+
+The bundled defaults are in `data/` (`themes.json`, `ui.json`, `commands.json`, `trust.json`, `icons.json`). Your
+changes go in the same file names in the config folder:
+
+- Linux: `~/.config/seesaw` (or `$XDG_CONFIG_HOME/seesaw`)
+- macOS: `~/.config/seesaw`
+- Windows: `%APPDATA%\seesaw`
+
+A file there holds only what you want to change, as a JSON merge patch over the default (RFC 7386): objects merge,
+`null` removes a key, and an array replaces the whole array. A new version's defaults still reach you for everything
+you left alone. For example `~/.config/seesaw/ui.json`:
+
+```json
+{ "theme": "walnut", "backdrop": { "fps": 6 } }
+```
+
+Seesaw reads the files again when they change, and every open window follows. A file that doesn't parse is skipped and the default
+stays. Delete a file to go back to the defaults.
+
+## Keys
+
+App shortcuts are Ctrl+Shift on Linux and Windows and Cmd on macOS. Plain Ctrl always goes to the program in the
+terminal. The table is `keys` in `ui.json`, so every shortcut can be changed; `mod` stands for the pair above.
+
+| Key | Does |
+|---|---|
+| mod+k | Command palette |
+| mod+t | New tab |
+| mod+w | Close tab |
+| mod+tab, mod+shift+tab | Next and previous tab |
+| mod+d | Split right |
+| mod+shift+d | Split down |
+| mod+] | Next pane |
+| mod+backspace | Close pane |
+| mod+shift+enter | Zoom pane |
+| mod+n | New window |
+| mod+b | Show or hide tabs |
+| mod+shift+b | Move the tabs |
+| mod+e | Edit the interface |
+| mod+j | Answer an agent |
+| mod+y | Next theme |
+| mod+c, mod+v | Copy and paste |
+| mod+=, mod+-, mod+0 | Bigger, smaller and actual text size |
+
+## Trust
+
+Local files show at once. Web pages, remote pictures, video, controls and links wait for one click. Every rule is data
+in `trust.json` and takes `show`, `click` or `never`. You can change a rule for one host:
+
+```json
+{ "hosts": { "example.com": { "web_pages": "show" } } }
+```
+
+## Rex
+
+Seesaw uses Rex, the terminal session server, when it is running (`rex server status`), through its public API on
+`unix:///run/user/$UID/rex/server.sock`. Without Rex, or when it
+can't be reached, the shell runs in a local PTY behind the same interface, and everything else works the same. Set
+`REX_SERVER` to use another socket.
+
+## Command line
+
+```sh
+seesaw                  # a window with your shell
+seesaw ~/Dev            # the first shell starts in this folder
+seesaw -e htop          # run a program in the first pane instead of the shell
+seesaw --version
+```
+
+Logs and panics go to `seesaw.log` in the state folder (`~/.local/state/seesaw` on Linux, `~/Library/Logs/seesaw` on
+macOS, `%LOCALAPPDATA%\seesaw` on Windows). The old log is kept as `seesaw.log.1`. `RUST_LOG=debug` says more.
+
+## Licence
+
+Apache-2.0. Bundled fonts, ported code and every dependency's licence are listed in `NOTICE` and `licenses/`.

@@ -15,6 +15,7 @@ pub const DEFAULT_UI: &str = include_str!("../../../data/ui.json");
 pub const DEFAULT_COMMANDS: &str = include_str!("../../../data/commands.json");
 pub const DEFAULT_TRUST: &str = include_str!("../../../data/trust.json");
 pub const DEFAULT_ICONS: &str = include_str!("../../../data/icons.json");
+pub const DEFAULT_SHELL: &str = include_str!("../../../data/shell.json");
 
 /// A colour written as `#RRGGBB`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -336,6 +337,10 @@ pub struct Ui {
     pub inlay: InlayUi,
     pub motion: Motion,
     pub backdrop: Backdrop,
+    pub palette: PaletteUi,
+    pub splits: Splits,
+    pub notify: Notify,
+    pub restore: Restore,
     pub scroll: Scroll,
     pub mouse: Mouse,
     pub links: Links,
@@ -742,6 +747,66 @@ impl Programs {
     }
 }
 
+/// The command palette (`palette`): one field over ranked rows of actions, tabs, themes, commands and folders.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaletteUi {
+    /// Rows shown at most.
+    pub rows: usize,
+    /// How far down the window it hangs, as a share of the window's height.
+    pub top: f32,
+    /// What the empty field says.
+    pub placeholder: String,
+    /// How a theme's row reads; `{}` is the theme's name.
+    pub theme: String,
+    /// How a folder's row reads; `{}` is the folder.
+    pub folder: String,
+    /// Folders remembered for the palette.
+    pub folders: usize,
+    /// The caret's width, logical px.
+    pub caret: f32,
+}
+
+/// Panes in a tab.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Splits {
+    /// How much a key press grows or shrinks a pane, as a share of its run.
+    pub step: f32,
+    /// The smallest share of its run a pane may be dragged or keyed down to.
+    pub least: f32,
+}
+
+/// What the window tells you when you aren't looking.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Notify {
+    /// Desktop notifications at all.
+    pub desktop: bool,
+    /// A bell asks the desktop to point at the window (urgency).
+    pub attention: bool,
+    /// A command that ran at least this many seconds tells you it finished; 0 never does.
+    pub finished_after: f32,
+    /// What that notification says; `{}` is the seconds it took.
+    pub finished: String,
+    /// What a waiting agent's notification is titled.
+    pub waiting: String,
+    /// What the notification's reply button says, where the desktop has one.
+    pub reply: String,
+    /// How many of the screen's last rows are read for an agent's numbered choices.
+    pub choice_rows: usize,
+}
+
+/// What comes back on start, from the state file (not the settings).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Restore {
+    /// The window's size.
+    pub window: bool,
+    /// The tabs, their names, folders and splits.
+    pub tabs: bool,
+}
+
 /// How Seesaw talks to Rex (`crates/session`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -784,8 +849,12 @@ pub struct Scroll {
     pub scrollback_bytes: usize,
     /// Rows the view moves per wheel row.
     pub speed: f32,
+    /// Scroll our history by pixels, not whole rows.
+    pub smooth: bool,
     /// Show the scrollbar you can grab.
     pub bar: bool,
+    /// How wide the strip is that takes hold of the scrollbar (px).
+    pub grab: f32,
     /// How long a resize settles before the program hears of it (ms).
     pub settle: f32,
     /// How long output rests before the scrollback is squeezed to save memory (ms).
@@ -802,6 +871,12 @@ pub struct Mouse {
     pub middle_paste: bool,
     /// The modifier that takes the mouse back from a program that reports it (`shift`, `alt`, `ctrl`, `super`).
     pub take_back: String,
+    /// What ends a word when a double-click selects one.
+    pub word_breaks: String,
+    /// How close clicks come to make a double- or triple-click (ms).
+    pub click: f32,
+    /// How often a selection drag past the edge scrolls a row (ms).
+    pub autoscroll: f32,
 }
 
 /// Links in the terminal: the program's own (OSC 8) and URLs or paths written as text.
@@ -1087,6 +1162,8 @@ pub struct Tabs {
     pub side_height: f32,
     /// The widest a tab along the top gets.
     pub max_width: f32,
+    /// The narrowest; past it the row scrolls.
+    pub min_width: f32,
     /// A tab's inset, left and right, along the top and down the side.
     pub pad: [f32; 2],
     pub side_pad: [f32; 2],
@@ -1119,6 +1196,18 @@ pub struct Tabs {
     pub rail_max: f32,
     pub rail_edge: f32,
     pub rail_gap: f32,
+    /// Closing a tab or window while a program (not a bare shell) runs asks first.
+    pub confirm_close: bool,
+    /// How many closed tabs `reopenTab` can bring back.
+    pub reopen: usize,
+    /// A waiting agent's choices show under its tab in the activity menu.
+    pub answer_here: bool,
+    /// What closing asks when a program runs; `{}` is the program.
+    pub ask: String,
+    /// The answer that closes.
+    pub close_anyway: String,
+    /// The answer that keeps it.
+    pub keep: String,
 }
 /// One pane header button: its icon, the action it runs on its pane, and its label.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1327,6 +1416,76 @@ pub struct Icons {
     pub draw: BTreeMap<String, String>,
 }
 
+/// `shell.json`: the shell kit Seesaw offers (Starship, Sheldon, plugins), pinned, and the words the offer uses.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ShellKit {
+    /// Offer the kit on a host's first connect. Off in the twin and tests.
+    pub offer: bool,
+    pub card: KitCard,
+    /// What each found thing is called, by its id (`ohMyZsh`, `starship`…).
+    pub names: BTreeMap<String, String>,
+    /// The prompt Starship draws: `auto` (the Oh My Zsh theme found, if we have its twin, else `seesaw`), `seesaw`
+    /// (`prompt` and `palette` below, coloured by the theme) or a preset in `data/shell/starship` (`agnoster`).
+    pub preset: String,
+    /// Starship modules in the order the `seesaw` prompt shows them.
+    pub prompt: Vec<String>,
+    /// Starship's colours by part, each a role name (`accent`, `red`…) from the current theme.
+    pub palette: BTreeMap<String, String>,
+    /// The prompt's last mark, coloured `success` or `error` by the last command.
+    pub symbol: String,
+    pub plugins: Vec<Plugin>,
+    pub tools: Vec<Tool>,
+}
+
+/// The words on the first-connect row. `{found}` and `{shell}` are filled in.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KitCard {
+    pub found: String,
+    /// When nothing but the shell itself is found.
+    pub plain: String,
+    pub pitch: String,
+    pub switch: String,
+    pub later: String,
+    /// While the kit downloads and installs.
+    pub working: String,
+    /// When it couldn't; `{why}` is filled in.
+    pub failed: String,
+    /// Agreeing to the files listed before an agent setup, and backing out.
+    pub go: String,
+    pub cancel: String,
+    /// Between found things.
+    pub join: String,
+}
+
+/// A zsh plugin Sheldon loads from GitHub at a pinned tag.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Plugin {
+    pub name: String,
+    /// `owner/repo`.
+    pub github: String,
+    pub tag: String,
+    /// What it does, in one plain line.
+    pub about: String,
+    pub licence: String,
+    pub on: bool,
+}
+
+/// A program the kit installs from a release archive, checked against its sha256.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tool {
+    pub name: String,
+    pub version: String,
+    pub licence: String,
+    /// By platform, `os-arch` as Rust names them (`linux-x86_64`, `macos-aarch64`).
+    pub assets: BTreeMap<String, Asset>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Asset {
+    pub url: String,
+    pub sha256: String,
+}
+
 /// Everything the app reads at start.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Design {
@@ -1335,6 +1494,7 @@ pub struct Design {
     pub commands: BTreeMap<String, Command>,
     pub trust: Trust,
     pub icons: Icons,
+    pub shell: ShellKit,
 }
 
 impl Design {
@@ -1360,6 +1520,7 @@ impl Design {
             commands: serde_json::from_str(commands)?,
             trust: serde_json::from_str(trust)?,
             icons: serde_json::from_str(icons)?,
+            shell: serde_json::from_str(DEFAULT_SHELL)?,
         })
     }
     pub fn theme(&self, name: &str) -> Option<&Theme> {
