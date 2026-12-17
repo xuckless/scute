@@ -110,6 +110,7 @@ fn shells_mark_prompts_through_themes_and_resizes() {
         }
         let pane = seesaw_session::open(
             &Backend::Local {
+                cwd: None,
                 program: Some(shell.into()),
             },
             80,

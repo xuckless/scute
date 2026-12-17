@@ -58,11 +58,24 @@ fn scanner_splits_streams() {
             &[(Kind::Status, b"state=working")],
         ),
         (
-            "iterm 1337 passes",
+            "iterm file is ours",
             b"\x1b]1337;File=x\x07",
-            b"\x1b]1337;File=x\x07",
+            b"",
+            &[(Kind::Iterm, b"x")],
+        ),
+        (
+            "other iterm 1337 passes",
+            b"\x1b]1337;SetMark\x07",
+            b"\x1b]1337;SetMark\x07",
             &[],
         ),
+        (
+            "sixel, parameters dropped",
+            b"\x1bP0;1q#0~\x1b\\",
+            b"",
+            &[(Kind::Sixel, b"#0~")],
+        ),
+        ("decrqss passes", b"\x1bP$qm\x1b\\", b"\x1bP$qm\x1b\\", &[]),
         (
             "title osc passes",
             b"\x1b]0;title\x07",
@@ -914,5 +927,151 @@ fn key_strokes_encode() {
             "{what}: {:?}",
             String::from_utf8_lossy(&got)
         );
+    }
+}
+
+#[test]
+fn looking_back_shows_the_row_under_the_screen() {
+    // (scroll by, rows drawn, rows after the screen's own, the last row's text)
+    let rows: &[(isize, usize, u16, &str)] = &[(0, 3, 0, "9"), (-2, 4, 1, "8")];
+    for (by, drawn, below, last) in rows {
+        let mut t = Term::new(10, 3, 100, Replies::Drop).unwrap();
+        t.feed(b"0\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9");
+        t.scroll(*by).unwrap();
+        let f = t.frame().unwrap().unwrap();
+        assert_eq!((f.rows.len(), f.below), (*drawn, *below), "scrolled {by}");
+        assert_eq!(
+            f.rows.last().unwrap()[0].text.trim(),
+            *last,
+            "scrolled {by}"
+        );
+    }
+}
+
+#[test]
+fn double_click_words_end_where_told() {
+    use seesaw_vt::keys::Mods;
+    use seesaw_vt::{Pointer, Press, Surface};
+    let surface = Surface {
+        cell_w: 10.,
+        cell_h: 20.,
+        width: 200.,
+        height: 40.,
+    };
+    let rows: &[(&str, &str)] = &[
+        (" ", "src/main.rs:12"),
+        (" /:", "main.rs"),
+        (" .", "src/main"),
+    ];
+    for (breaks, want) in rows {
+        let mut t = Term::new(20, 2, 10, Replies::Drop).unwrap();
+        t.set_selecting(breaks, std::time::Duration::from_millis(500))
+            .unwrap();
+        t.feed(b"src/main.rs:12");
+        let at = (55., 10.);
+        for what in [Pointer::Down(Press::Left), Pointer::Up(Press::Left)].repeat(2) {
+            t.pointer(what, at, Mods::default(), surface).unwrap();
+        }
+        assert_eq!(
+            t.selected_text().unwrap().as_deref(),
+            Some(*want),
+            "{breaks:?}"
+        );
+    }
+}
+
+#[test]
+fn sixel_decodes() {
+    use seesaw_vt::pictures::sixel;
+    // (what, data after `q`, size, pixels to check as (x, y, rgba))
+    type Row = (
+        &'static str,
+        &'static [u8],
+        (u32, u32),
+        Vec<(usize, usize, [u8; 4])>,
+    );
+    let red = [255, 0, 0, 255];
+    let rows: Vec<Row> = vec![
+        (
+            "one column, all six",
+            b"#1;2;100;0;0#1~",
+            (1, 6),
+            vec![(0, 0, red), (0, 5, red)],
+        ),
+        (
+            "top pixel only: as tall as drawn",
+            b"#1;2;100;0;0#1@",
+            (1, 1),
+            vec![(0, 0, red)],
+        ),
+        ("repeat", b"#1;2;100;0;0#1!3@", (3, 1), vec![(2, 0, red)]),
+        (
+            "next band, raster size",
+            b"\"1;1;2;12#1;2;100;0;0#1@-$?@",
+            (2, 12),
+            vec![(0, 0, red), (1, 6, red), (0, 6, [0; 4])],
+        ),
+        (
+            "default palette",
+            b"#2~",
+            (1, 6),
+            vec![(0, 0, [204, 33, 33, 255])],
+        ),
+    ];
+    for (what, data, size, checks) in rows {
+        let (w, h, rgba) = sixel(data).unwrap();
+        assert_eq!((w, h), size, "{what}");
+        for (x, y, want) in checks {
+            let at = (y * w as usize + x) * 4;
+            assert_eq!(rgba[at..at + 4], want, "{what} at {x},{y}");
+        }
+    }
+    assert_eq!(sixel(b""), None, "nothing drawn");
+}
+
+#[test]
+fn other_protocols_become_kitty_pictures() {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEUlEQVR4nGNgYPj///9/hv8AEvYE/C576RMAAAAASUVORK5CYII=";
+    // (what, bytes, the pictures placed as (col, row, cells wide), first pixel)
+    let iterm = |args: &str| format!("ab\x1b]1337;File={args}:{PNG}\x07").into_bytes();
+    let rows: Vec<(&str, Vec<u8>, Vec<(i32, i32, u32)>, Option<[u8; 4]>)> = vec![
+        (
+            "iterm inline",
+            iterm("inline=1"),
+            vec![(2, 0, 2)],
+            Some([0, 0, 255, 255]),
+        ),
+        (
+            "iterm 4 cells wide",
+            iterm("inline=1;width=4"),
+            vec![(2, 0, 32)],
+            Some([0, 0, 255, 255]),
+        ),
+        (
+            "iterm not inline is a download",
+            iterm("name=eA=="),
+            vec![],
+            None,
+        ),
+        (
+            "sixel with parameters",
+            b"ab\x1bP0;1;0q#1;2;100;0;0#1~~\x1b\\".to_vec(),
+            vec![(2, 0, 2)],
+            Some([255, 0, 0, 255]),
+        ),
+        ("other DCS passes", b"\x1bP$qm\x1b\\".to_vec(), vec![], None),
+    ];
+    for (what, bytes, want, first) in rows {
+        let mut t = Term::new(20, 4, 10, Replies::Drop).unwrap();
+        t.resize(20, 4, 8, 16).unwrap();
+        t.feed(&bytes);
+        let pics = t.pictures().unwrap();
+        let got: Vec<_> = pics.iter().map(|p| (p.col, p.row, p.size.0)).collect();
+        assert_eq!(got, want, "{what}");
+        let px = pics
+            .first()
+            .and_then(|p| t.picture_rgba(p.id, (0, 0, 1, 1)))
+            .map(|(_, _, px)| [px[0], px[1], px[2], px[3]]);
+        assert_eq!(px, first, "{what}");
     }
 }
