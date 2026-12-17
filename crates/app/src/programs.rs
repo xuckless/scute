@@ -12,6 +12,7 @@ pub const STATES: &[(&str, &str, fn(&Roles) -> Rgb, &str, bool)] = &[
     ("blocked", "Waiting for you", |r| r.yellow, "", true),
     ("error", "Stopped", |r| r.red, "x", false),
     ("done", "Done", |r| r.green, "check", false),
+    ("rang", "Rang the bell", |r| r.accent, "", true),
 ];
 
 /// A program by the first word of its tab title: (name, icon, its tile's colour). Anything else is a shell. Add a row

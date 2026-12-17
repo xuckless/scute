@@ -301,8 +301,6 @@ pub struct Notify {
     pub desktop: bool,
     /// A bell asks the desktop to point at the window (urgency).
     pub attention: bool,
-    /// A bell makes a sound.
-    pub sound: bool,
     /// A command that ran at least this many seconds tells you it finished; 0 never does.
     pub finished_after: f32,
     /// What that notification says; `{}` is the seconds it took.

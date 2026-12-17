@@ -52,6 +52,8 @@ pub enum PaneEvent {
     Notify { title: String, body: String },
     /// The program's progress (OSC 9;4) changed; `Done` when it's gone.
     Progress(Progress),
+    /// A command ended, after running this long (OSC 133 marks).
+    Finished(Duration),
 }
 
 /// A link under the pointer: its viewport row, first and last column, and where it goes.
@@ -79,6 +81,8 @@ pub struct TermPane {
     cell_size: (Pixels, Pixels),
     scroll_rows: f32,
     pub status: Status,
+    /// When the running command started (OSC 133 C), if one runs.
+    ran: Option<Instant>,
     pub life: Life,
     pub place: String,
     /// What the program says of its progress (OSC 9;4), while it says anything.
@@ -204,6 +208,7 @@ impl TermPane {
             shown: Vec::new(),
             progress: None,
             unread: false,
+            ran: None,
             find: None,
             _find_events: None,
             hand_keys: None,
@@ -414,7 +419,17 @@ impl TermPane {
                             }
                         }
                         Kind::Status => self.status = status(&fields(&s.body)),
-                        Kind::Prompt | Kind::Rex => {}
+                        // A command starts (OSC 133 C) and ends (D): how long it ran, for "finished" notices.
+                        Kind::Prompt => match s.body.first() {
+                            Some(b'C') => self.ran = Some(Instant::now()),
+                            Some(b'D') => {
+                                if let Some(t) = self.ran.take() {
+                                    cx.emit(PaneEvent::Finished(t.elapsed()))
+                                }
+                            }
+                            _ => {}
+                        },
+                        Kind::Rex => {}
                     }
                 }
                 let reply = self.term.take_replies();

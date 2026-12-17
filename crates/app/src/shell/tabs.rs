@@ -8,12 +8,28 @@ use crate::look::caps;
 use crate::menu::{Place, Row};
 use crate::notify::{choices, tell};
 use crate::palette::{Typing, rank, type_into};
-use crate::pane::TermPane;
+use crate::pane::{PaneEvent, TermPane};
 use crate::programs::{SHELL, program};
 use crate::restore::{Saved, SavedTab, State, real};
 use parallax::gpui::{
     AnyElement, App, Context, Entity, KeyDownEvent, MouseMoveEvent, SharedString, Window,
 };
+use seesaw_vt::Progress;
+
+/// What a tab shows of its pane, a word in `STATES`: the program's own state, else its progress (OSC 9;4), else a
+/// bell or notice not seen yet.
+pub(super) fn state_of(p: &TermPane) -> &str {
+    if !p.status.state.is_empty() {
+        return &p.status.state;
+    }
+    match (&p.progress, p.unread) {
+        (Some(Progress::Busy(_)), _) => "working",
+        (Some(Progress::Failed(_)), _) => "error",
+        (Some(Progress::Paused(_)), _) => "blocked",
+        (_, true) => "rang",
+        _ => "",
+    }
+}
 
 impl Seesaw {
     /// A menu of ours, picking into `pick`; a press outside closes it (and the palette).
@@ -519,7 +535,7 @@ impl Seesaw {
         let n = self.tabs.len();
         let next = (1..=n)
             .map(|k| (self.active + k) % n.max(1))
-            .find(|i| self.tabs[*i].focused.read(cx).status.state == "blocked");
+            .find(|i| state_of(self.tabs[*i].focused.read(cx)) == "blocked");
         if let Some(i) = next {
             self.select(i, window, cx);
             self.menu = Some(Menu::Activity);
@@ -557,6 +573,43 @@ impl Seesaw {
                 window.request_attention();
             }
         }
+    }
+
+    /// What a pane's program said: a bell, a notice, progress, a command that finished. Each tells you only when
+    /// you can't see the pane (the window isn't in front or the tab isn't shown).
+    pub(super) fn told(
+        &mut self,
+        pane: &Entity<TermPane>,
+        news: &PaneEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = window.is_window_active()
+            && self
+                .tabs
+                .get(self.active)
+                .is_some_and(|t| t.root.panes().contains(pane));
+        let n = self.look.ui.notify.clone();
+        let id = format!("tab-{}", pane.entity_id().as_u64());
+        let name = pane.read(cx).names().0;
+        match news {
+            PaneEvent::Bell if !shown && n.attention => window.request_attention(),
+            PaneEvent::Notify { title, body } if !shown && n.desktop => {
+                let title = if title.is_empty() { &name } else { title };
+                tell(id, title, body, Some(&n.reply), cx)
+            }
+            PaneEvent::Finished(took)
+                if !shown
+                    && n.desktop
+                    && n.finished_after > 0.
+                    && took.as_secs_f32() >= n.finished_after =>
+            {
+                let body = n.finished.replace("{}", &took.as_secs().to_string());
+                tell(id, &name, &body, None, cx)
+            }
+            _ => {}
+        }
+        cx.notify()
     }
 
     /// A notification of ours was clicked or answered: show its tab, type the answer.

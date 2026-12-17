@@ -3,6 +3,8 @@
 
 mod tabs;
 
+use tabs::state_of;
+
 use crate::live::{self, Live};
 use crate::look::{Look, caps, hsla};
 use crate::menu::{Place, Row};
@@ -752,10 +754,14 @@ impl Seesaw {
             cx.notify()
         })
         .detach();
-        cx.subscribe_in(&pane, window, |s, _, ev: &PaneEvent, window, cx| match ev {
-            PaneEvent::Action(name) => s.act(name, window, cx),
-            PaneEvent::Bell | PaneEvent::Notify { .. } | PaneEvent::Progress(_) => cx.notify(),
-        })
+        cx.subscribe_in(
+            &pane,
+            window,
+            |s, from, ev: &PaneEvent, window, cx| match ev {
+                PaneEvent::Action(name) => s.act(name, window, cx),
+                news => s.told(from, news, window, cx),
+            },
+        )
         .detach();
         Some(pane)
     }
@@ -953,7 +959,7 @@ impl Seesaw {
                 .collect()
             }
             Menu::Activity => {
-                let state_of = |t: &Tab| t.focused.read(cx).status.state.clone();
+                let state_of = |t: &Tab| state_of(t.focused.read(cx)).to_owned();
                 let idle = ("", "Idle");
                 STATES
                     .iter()
@@ -1383,7 +1389,7 @@ impl Render for Seesaw {
             let p = t.focused.read(cx);
             let on = i == self.active;
             let (name, _) = p.names();
-            let state = STATES.iter().find(|(s, ..)| *s == p.status.state);
+            let state = STATES.iter().find(|(s, ..)| *s == state_of(p));
             let (_, program_icon, program_tile) = program(&name);
             let shell = program_icon == SHELL.1;
             let tile_colour = state.map_or(program_tile(&r), |(_, _, f, ..)| f(&r));

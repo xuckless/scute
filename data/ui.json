@@ -11,7 +11,7 @@
   "backdrop": {"fps": 12, "drift": 3, "size": 340, "dots": 0.36, "glyphs": 0.56, "dotStrength": 0.32, "glyphStrength": 0.42, "sheetDots": 0.06, "shadow": 0.35},
   "palette": {"rows": 9, "top": 0.14, "placeholder": "Type a command, a tab or a theme", "theme": "Use {}", "folder": "Open {}", "folders": 8, "caret": 1.5},
   "splits": {"step": 0.05, "least": 0.12, "grab": 8},
-  "notify": {"desktop": true, "attention": true, "sound": false, "finishedAfter": 30, "finished": "Finished after {} s", "waiting": "Waiting for you", "reply": "Reply", "choiceRows": 14},
+  "notify": {"desktop": true, "attention": true, "finishedAfter": 30, "finished": "Finished after {} s", "waiting": "Waiting for you", "reply": "Reply", "choiceRows": 14},
   "restore": {"window": true, "tabs": true},
   "scroll": {"scrollback": 10000, "scrollbackBytes": 0, "speed": 1, "bar": true, "settle": 25, "idle": 2000},
   "mouse": {"copyOnSelect": true, "middlePaste": true, "takeBack": "shift"},
