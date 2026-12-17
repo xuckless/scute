@@ -546,6 +546,9 @@ impl Seesaw {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let (None, Some(r)) = (&at, self.followed_remote(window, cx)) {
+            return Self::tell_rex(async move { r.new_window().await }, cx);
+        }
         if let Some(pane) = self.open_pane(at, window, cx) {
             self.tabs.push(Tab {
                 root: Split::Pane(pane.clone()),
@@ -610,6 +613,10 @@ impl Seesaw {
     }
 
     fn split(&mut self, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(r) = self.followed_remote(window, cx) {
+            let across = axis == Axis::Across;
+            return Self::tell_rex(async move { r.split(across).await }, cx);
+        }
         let Some(at) = self.focused(window, cx) else {
             return;
         };
@@ -623,7 +630,31 @@ impl Seesaw {
         self.focus_pane(new, window, cx);
     }
 
+    /// The focused pane's Rex block when its session is followed whole: tabs, splits and closes there go to Rex,
+    /// and come back as its view changes, so the session is the same wherever it is opened next.
+    fn followed_remote(&self, window: &Window, cx: &App) -> Option<seesaw_session::Remote> {
+        let r = self.focused(window, cx)?.read(cx).remote()?.clone();
+        self.followed.contains_key(&r.at.session).then_some(r)
+    }
+
+    /// Sends a change to Rex without waiting for it; a failure is logged.
+    fn tell_rex(
+        change: impl std::future::Future<Output = Result<(), seesaw_session::Error>> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(e) = change.await {
+                    log::warn!("Rex: {e}");
+                }
+            })
+            .detach();
+    }
+
     fn close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(r) = self.followed_remote(window, cx) {
+            return Self::tell_rex(async move { r.close().await }, cx);
+        }
         let Some(at) = self.focused(window, cx) else {
             return;
         };
