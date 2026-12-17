@@ -21,7 +21,7 @@ use parallax::gpui::{
     StatefulInteractiveElement, Styled, Subscription, Task, Window, WindowBackgroundAppearance,
     WindowBounds, WindowOptions, canvas, div, px, size,
 };
-use parallax::gpui::{Image, ObjectFit, img, transparent_black};
+use parallax::gpui::{Image, ImageSource, ObjectFit, RenderImage, img, transparent_black};
 use parallax::icons::icon;
 use parallax::motion::chain::AnimateExt as _;
 use parallax::motion::curves::Cubic;
@@ -252,6 +252,8 @@ pub struct Seesaw {
     frame_source: String,
     /// The wallpaper under the frame, as last read from the settings.
     wallpaper: wallpaper::Shown,
+    /// The film under the frame while one plays, and its frame on show.
+    film: Option<(wallpaper::Player, Option<std::sync::Arc<RenderImage>>)>,
     /// Steps the frame's field (ui.json `backdrop.fps`) while the window is in front.
     _tick: Option<Task<()>>,
     /// Where the body, the sheets and the pill landed last frame (`measure`).
@@ -845,7 +847,7 @@ impl Seesaw {
         look.apply(cx);
         let side = look.ui.tabs.side;
         let shown = wallpaper::shown(&look.ui.wallpaper);
-        let picture = matches!(shown, wallpaper::Shown::Picture(..));
+        let picture = !matches!(shown, wallpaper::Shown::Field | wallpaper::Shown::Broken(_));
         let (frame_source, rail_w) = (look.frame_shader(picture), look.g(look.ui.tabs.rail));
         let mut this = Self {
             chords: chords(&look),
@@ -881,6 +883,7 @@ impl Seesaw {
                 .ok(),
             frame_source,
             wallpaper: shown,
+            film: None,
             _tick: None,
             seen: Rc::new(Cell::new([[0.; 4]; 3])),
             _activation: None,
@@ -894,6 +897,30 @@ impl Seesaw {
                 s.claim(cx);
             }
         }));
+        this.play(window, cx);
+        // The film's newest frame goes on show at its pace while the window is in front; behind others nobody takes
+        // frames and ffmpeg waits.
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let fps = this.update_in(cx, |s, window, cx| {
+                    if let Some((player, on_show)) = &mut s.film
+                        && window.is_window_active()
+                        && let Some(next) = player.next()
+                    {
+                        if let Some(old) = on_show.replace(next) {
+                            let _ = window.drop_image(old);
+                        }
+                        cx.notify()
+                    }
+                    s.look.ui.wallpaper.fps.max(1.)
+                });
+                let Ok(fps) = fps else { break };
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs_f32(1. / fps))
+                    .await;
+            }
+        })
+        .detach();
         let fps = this.look.ui.backdrop.fps;
         let reduce = cx.theme().motion.reduce_motion.resolve(cx.reduce_motion());
         if fps > 0. && !reduce {
@@ -1161,6 +1188,28 @@ impl Seesaw {
     }
 
     /// A setting changed: draw the design as it is now, here and in every pane.
+    /// Starts, keeps or ends the film under the frame to match the wallpaper; reduce motion shows its still.
+    fn play(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let reduce = cx.theme().motion.reduce_motion.resolve(cx.reduce_motion());
+        let want = match &self.wallpaper {
+            wallpaper::Shown::Film(file, _, still) if !reduce => Some((file.clone(), *still)),
+            _ => None,
+        };
+        if want.as_ref().map(|(f, _)| f) == self.film.as_ref().map(|(p, _)| &p.file) {
+            return;
+        }
+        if let Some((_, Some(old))) = self.film.take() {
+            let _ = window.drop_image(old);
+        }
+        let w = &self.look.ui.wallpaper;
+        self.film = want
+            .and_then(|(file, still)| {
+                let player = wallpaper::Player::start(&file, still, w);
+                player.inspect_err(|e| log::warn!("wallpaper: {e}")).ok()
+            })
+            .map(|p| (p, None));
+    }
+
     fn wear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let side = self.look.ui.tabs.side;
         self.look = Look::new(live::design(cx), self.look.scale);
@@ -1168,7 +1217,11 @@ impl Seesaw {
         self.chords = chords(&self.look);
         window.set_background_appearance(see_through(&self.look.ui.window));
         self.wallpaper = wallpaper::shown(&self.look.ui.wallpaper);
-        let picture = matches!(self.wallpaper, wallpaper::Shown::Picture(..));
+        let picture = !matches!(
+            self.wallpaper,
+            wallpaper::Shown::Field | wallpaper::Shown::Broken(_)
+        );
+        self.play(window, cx);
         let source = self.look.frame_shader(picture);
         if source != self.frame_source {
             self.frame_shader = cx
@@ -3039,14 +3092,19 @@ impl Render for Seesaw {
             .child(body);
         // The wallpaper lies under it all, on the frame colour (where a contained picture leaves room); the frame's
         // shader reads it as its ground. Pictures dropped on the frame (not on a pane) become the wallpaper.
+        let frame_on_show = self.film.as_ref().and_then(|(_, f)| f.clone());
         let picture = match &self.wallpaper {
-            wallpaper::Shown::Picture(file, px_size) => {
+            wallpaper::Shown::Picture(file, px_size) | wallpaper::Shown::Film(_, file, px_size) => {
                 let area = window.viewport_size();
                 let places = wallpaper::place(&ui.wallpaper, *px_size, area, window.scale_factor());
                 let file: std::sync::Arc<std::path::Path> = file.as_path().into();
                 Some(div().absolute().size_full().bg(hsla(r.frame)).children(
                     places.into_iter().map(move |b| {
-                        img(file.clone())
+                        let source: ImageSource = match &frame_on_show {
+                            Some(f) => f.clone().into(),
+                            None => file.clone().into(),
+                        };
+                        img(source)
                             .absolute()
                             .left(b.origin.x)
                             .top(b.origin.y)

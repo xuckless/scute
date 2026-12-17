@@ -196,7 +196,10 @@ impl Store {
             let whole = merge(&value, &Value::Object(sections.clone()));
             if sections.is_empty() || self.take(i, whole).is_err() {
                 for (name, section) in sections {
-                    let next = merge(&value, &Value::Object(Map::from_iter([(name.clone(), section)])));
+                    let next = merge(
+                        &value,
+                        &Value::Object(Map::from_iter([(name.clone(), section)])),
+                    );
                     match self.take(i, next.clone()) {
                         Ok(()) => value = next,
                         Err(e) => bad.push(format!("{} {name}: {e}", path.display())),
