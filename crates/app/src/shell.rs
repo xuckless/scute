@@ -684,26 +684,22 @@ impl Seesaw {
                         .child(icon(*glyph).color(hsla(r.ink3)))
                         .transition(Props::COLORS, hover.clone())
                 });
-                let (name, _) = pane.read(cx).names();
-                let program = program(&name);
+                // The pane's buttons sit over the terminal in its top-right corner, always there; the terminal
+                // covers the whole sheet beneath them. The tab already names the session, so they don't.
                 let header = div()
-                    .flex_none()
+                    .id(("tools", id))
+                    .absolute()
+                    .top(g(1.5))
+                    .right(g(1.5))
                     .flex()
                     .items_center()
-                    .gap(g(2.))
-                    .h(g(9.))
-                    .pl(g(3.))
-                    .pr(g(1.))
-                    .child(icon(program.1).color(hsla(r.ink3)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(hsla(if on { r.ink } else { r.ink2 }))
-                            .child(name),
-                    )
-                    .child(div().flex().items_center().gap(px(2.)).children(utilities));
+                    .gap(px(2.))
+                    .p(px(2.))
+                    .rounded(g(2.5))
+                    .corner_shape(CornerShape::Continuous)
+                    .backdrop(self.look.milk(0.6))
+                    .occlude()
+                    .children(utilities);
                 let me = pane.clone();
                 let sheet = div()
                     .id(("sheet", id))
@@ -719,7 +715,6 @@ impl Seesaw {
                         MouseButton::Left,
                         cx.listener(move |s, _, window, cx| s.focus_pane(me.clone(), window, cx)),
                     )
-                    .when(ui.pane.header, |d| d.child(header))
                     .child(
                         div()
                             .relative()
@@ -728,6 +723,7 @@ impl Seesaw {
                             .flex()
                             .child(pane.clone()),
                     )
+                    .when(ui.pane.header, |d| d.child(header))
                     // A pane resting out of focus dims a little, as a tiler does (ui.json `pane.restDim`).
                     .opacity(if on || !ui.pane.rest_dim { 1. } else { 0.86 })
                     // A new pane pops in from a little smaller, as Hyprland's windows do; the others glide to their

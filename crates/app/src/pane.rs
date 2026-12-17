@@ -11,9 +11,9 @@ use parallax::gpui::{
     Point, Render, ScrollEvent, SharedString, Size, StrikethroughStyle, Styled, StyledImage, Task,
     TextAlign, TextRun, UnderlineStyle, Window, canvas, div, fill, img, point, px, size,
 };
+use parallax::gpui::{CornerShape, Corners};
 use parallax::motion::{Curves, Timing};
 use parallax::prelude::*;
-use parallax::widgets::Space;
 use seesaw_config::Chord;
 use seesaw_config::see::{Kind as ShowKind, Show};
 use seesaw_session::{Answers, Input, Output, Pane};
@@ -494,13 +494,17 @@ impl TermPane {
     fn fit(&mut self, bounds: Bounds<Pixels>, cell_w: Pixels, line: Pixels) {
         self.area = bounds.size;
         self.origin = bounds.origin;
-        self.cell_size = (cell_w, line);
         let cols = (f32::from(bounds.size.width) / f32::from(cell_w))
             .floor()
             .max(2.0) as u16;
         let rows = (f32::from(bounds.size.height) / f32::from(line))
             .floor()
             .max(1.0) as u16;
+        // The cells stretch by the leftover fraction so the grid covers the sheet edge to edge, no margin.
+        self.cell_size = (
+            bounds.size.width / f32::from(cols),
+            bounds.size.height / f32::from(rows),
+        );
         if (cols, rows) == self.grid {
             return;
         }
@@ -548,6 +552,8 @@ impl Render for TermPane {
             Err(e) => log::warn!("frame: {e:?}"),
         }
         let (font_size, cell_w, line) = self.cell(window);
+        // Shown things sit on the grid as drawn: its cells stretched edge to edge (`fit`).
+        let (grid_w, grid_h) = self.cell_size;
         let focused = self.focus.is_focused(window);
         let frame = self.frame.clone();
         let look = self.look.clone();
@@ -565,7 +571,6 @@ impl Render for TermPane {
         }
         let top = self.term.viewport_top();
         let rows_on_screen = u32::from(self.grid.1);
-        let pad = Space::Group.px(window, cx);
         // The cursor glides to its new cell (`prompt.glide` ms); it jumps under reduce motion.
         let glide = Timing::new(
             Duration::from_millis(look.ui.prompt.glide as u64),
@@ -602,11 +607,11 @@ impl Render for TermPane {
             .filter(|s| s.row + u32::from(s.show.rows) > top && s.row < top + rows_on_screen);
         let pictures = shown
             .map(|s| {
-                let y = (s.row as f32 - top as f32) * f32::from(line) + f32::from(pad);
-                let x = f32::from(s.col) * f32::from(cell_w) + f32::from(pad);
+                let y = (s.row as f32 - top as f32) * f32::from(grid_h);
+                let x = f32::from(s.col) * f32::from(grid_w);
                 let (w, h) = (
-                    f32::from(s.show.cols) * f32::from(cell_w),
-                    f32::from(s.show.rows) * f32::from(line),
+                    f32::from(s.show.cols) * f32::from(grid_w),
+                    f32::from(s.show.rows) * f32::from(grid_h),
                 );
                 let body = match s.show.kind {
                     ShowKind::Image => img(PathBuf::from(&s.show.src))
@@ -703,16 +708,7 @@ impl Render for TermPane {
                     .child(
                         canvas(
                             move |bounds, window, cx| {
-                                // The grid sits inside the padding; the padding is the terminal's too (its edge
-                                // colours, its mouse), so the whole sheet is the terminal.
-                                let grid = Bounds::new(
-                                    bounds.origin + point(pad, pad),
-                                    size(
-                                        bounds.size.width - pad * 2.,
-                                        bounds.size.height - pad * 2.,
-                                    ),
-                                );
-                                let _ = this.update(cx, |p, _| p.fit(grid, cell_w, line));
+                                let _ = this.update(cx, |p, _| p.fit(bounds, cell_w, line));
                                 window.insert_hitbox(bounds, HitboxBehavior::Normal)
                             },
                             move |bounds, hitbox, window, cx| {
@@ -763,8 +759,8 @@ impl Render for TermPane {
                                 );
                                 if let Some(frame) = frame {
                                     paint(
-                                        &frame, &look, bounds, pad, font_size, cell_w, line,
-                                        focused, cursor_at, span, window, cx,
+                                        &frame, &look, bounds, font_size, focused, cursor_at, span,
+                                        window, cx,
                                     );
                                 }
                             },
@@ -906,10 +902,7 @@ fn paint(
     frame: &Frame,
     look: &Look,
     bounds: Bounds<Pixels>,
-    pad: Pixels,
     font_size: Pixels,
-    cell_w: Pixels,
-    line: Pixels,
     focused: bool,
     cursor_at: Option<(f32, f32)>,
     span: (u64, u64, u64),
@@ -919,12 +912,38 @@ fn paint(
     let default_fg = vt(frame.fg);
     let scale = window.scale_factor();
     let origin = point(
-        px((f32::from(bounds.origin.x + pad) * scale).round() / scale),
-        px((f32::from(bounds.origin.y + pad) * scale).round() / scale),
+        px((f32::from(bounds.origin.x) * scale).round() / scale),
+        px((f32::from(bounds.origin.y) * scale).round() / scale),
     );
+    // The grid covers the sheet edge to edge: each cell takes its share of it (fit stretched the grid to match).
+    let rows = frame.rows.len().max(1);
+    let cell_w = (bounds.right() - origin.x) / f32::from(frame.cols.max(1));
+    let line = (bounds.bottom() - origin.y) / rows as f32;
+    // The sheet's round corners are the terminal's too (ui.json `pane.radius`).
+    let r = px(look.ui.pane.radius);
+    let round = |cell: Bounds<Pixels>, colour: Hsla| {
+        let edge = |a: Pixels, b: Pixels| (a - b).abs() < px(0.5);
+        let (left, right) = (
+            edge(cell.left(), bounds.left()),
+            edge(cell.right(), bounds.right()),
+        );
+        let (up, down) = (
+            edge(cell.top(), bounds.top()),
+            edge(cell.bottom(), bounds.bottom()),
+        );
+        let pick = |on: bool, radius: Pixels| if on { radius } else { px(0.) };
+        let mut q = fill(cell, colour);
+        q.corner_radii = Corners {
+            top_left: pick(left && up, r),
+            top_right: pick(right && up, r),
+            bottom_left: pick(left && down, r),
+            bottom_right: pick(right && down, r),
+        };
+        q.corner_shape = CornerShape::Continuous;
+        q
+    };
     // The whole sheet in the terminal's own ground first (a program may change it, OSC 11).
-    window.paint_quad(fill(bounds, vt(frame.bg)));
-    let last_row = frame.rows.len().saturating_sub(1);
+    window.paint_quad(round(bounds, vt(frame.bg)));
     let at = |col: u16, row: usize| {
         point(
             origin.x + cell_w * f32::from(col),
@@ -932,14 +951,6 @@ fn paint(
         )
     };
     for (y, runs) in frame.rows.iter().enumerate() {
-        // Ghostty's rule (renderer/row.zig `neverExtendBg`, MIT): a row runs out to the sheet's edges only when every
-        // cell has a ground of its own and none is a Powerline piece, which fits its cell exactly. A program's full
-        // bars extend; a prompt never does.
-        let extends = runs.iter().map(|r| r.cols).sum::<u16>() >= frame.cols
-            && runs.iter().all(|r| {
-                (r.look.inverse || r.look.bg.is_some_and(|bg| bg != frame.bg))
-                    && !r.text.chars().any(|c| matches!(c, '\u{E0B0}'..='\u{E0D4}'))
-            });
         for run in runs {
             // Inverse paints the text colour behind the cell.
             let bg = if run.look.inverse {
@@ -948,30 +959,8 @@ fn paint(
                 run.look.bg.map(vt)
             };
             if let Some(bg) = bg {
-                // A cell on the grid's edge runs its colour out to the sheet's edge (Ghostty's padding "extend"), so
-                // a program's own ground fills the sheet and no second frame shows inside it.
-                let mut cell =
-                    Bounds::new(at(run.col, y), size(cell_w * f32::from(run.cols), line));
-                let (left, top) = (extends && run.col == 0, extends && y == 0);
-                let (right, bottom) = (
-                    extends && run.col + run.cols >= frame.cols,
-                    extends && y == last_row,
-                );
-                if left {
-                    cell.size.width += cell.origin.x - bounds.left();
-                    cell.origin.x = bounds.left();
-                }
-                if top {
-                    cell.size.height += cell.origin.y - bounds.top();
-                    cell.origin.y = bounds.top();
-                }
-                if right {
-                    cell.size.width = bounds.right() - cell.origin.x;
-                }
-                if bottom {
-                    cell.size.height = bounds.bottom() - cell.origin.y;
-                }
-                window.paint_quad(fill(cell, bg));
+                let cell = Bounds::new(at(run.col, y), size(cell_w * f32::from(run.cols), line));
+                window.paint_quad(round(cell, bg));
             }
         }
     }
