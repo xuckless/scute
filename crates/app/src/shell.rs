@@ -395,6 +395,7 @@ impl Seesaw {
             }));
         }
         this.new_tab(None, window, cx);
+        this.serve_rex(window, cx);
         this
     }
 
@@ -730,6 +731,49 @@ impl Seesaw {
                 .detach();
             }
         }
+    }
+
+    /// Lets Rex drive this window: our actions by name for its CLI and keymap (`client_perform_requested`). Rex's
+    /// prompts get `not_supported` until there is a panel for them, so other apps keep showing them.
+    fn serve_rex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let link = (self.tabs.iter().flat_map(|t| t.root.panes()))
+            .find_map(|p| p.read(cx).remote().map(|r| r.link.clone()));
+        let Some(link) = link else { return };
+        cx.spawn_in(window, async move |this, cx| {
+            let ours: Vec<(&str, &str)> = ACTIONS.iter().map(|(n, l, ..)| (*n, *l)).collect();
+            if let Err(e) = link.declare(&ours).await {
+                log::warn!("Rex actions: {e}");
+            }
+            let notices = link.notices();
+            while let Ok(n) = notices.recv().await {
+                let call = n.payload["call_id"].as_str().unwrap_or_default().to_owned();
+                let answer = match n.name.as_str() {
+                    "client_perform_requested" => {
+                        let asked = n.payload["action"].as_str().unwrap_or_default();
+                        let known = ACTIONS.iter().find(|(name, ..)| *name == asked);
+                        match known {
+                            Some((name, ..)) => {
+                                let done =
+                                    this.update_in(cx, |s, window, cx| s.act(name, window, cx));
+                                if done.is_err() {
+                                    break;
+                                }
+                                Ok(serde_json::Value::Null)
+                            }
+                            None => Err(("not_supported", "Seesaw has no such action")),
+                        }
+                    }
+                    "client_prompt_requested" => {
+                        Err(("not_supported", "Seesaw shows no prompts yet"))
+                    }
+                    _ => continue,
+                };
+                if let Err(e) = link.reply(&call, answer).await {
+                    log::warn!("Rex reply: {e}");
+                }
+            }
+        })
+        .detach();
     }
 
     /// The ids of the Rex sessions shown in this window's tabs.

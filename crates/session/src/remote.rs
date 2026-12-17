@@ -245,6 +245,21 @@ impl Link {
             .map(drop)
     }
 
+    /// Tells Rex the actions we perform ourselves, `(name, title)`, so its CLI, keymap and `client.perform` can ask
+    /// for them by name; they arrive as `client_perform_requested` notices.
+    pub async fn declare(&self, actions: &[(&str, &str)]) -> Result<(), Error> {
+        let actions: Vec<Value> = actions
+            .iter()
+            .map(|(name, title)| json!({"name": name, "kind": "client", "title": title}))
+            .collect();
+        self.call(
+            "client.keymap",
+            json!({"actions": actions, "server_actions": "none"}),
+        )
+        .await
+        .map(drop)
+    }
+
     /// A session's windows, splits and blocks (`session.view`), with its revision.
     pub async fn view(&self, session: &str) -> Result<Value, Error> {
         self.call("session.view", json!({"session_id": session}))
