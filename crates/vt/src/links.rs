@@ -1,0 +1,46 @@
+//! Links written as plain text: a URL or a file path (with `:line:col`) under a column of a row.
+
+/// What ends a link: a sentence's trailing punctuation, not part of the address.
+const TRAILING: &[char] = &['.', ',', ';', ':', '!', '?', ')', ']', '}', '>', '\'', '"'];
+/// What opens a path written in the open.
+const PATH_STARTS: &[&str] = &["/", "~/", "./", "../"];
+
+/// The URL (starting with one of `schemes`, such as `https://`) or path in `text` covering column `col`.
+pub fn detect(text: &str, col: u16, schemes: &[String]) -> Option<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let col = usize::from(col);
+    if chars.get(col).is_none_or(|c| c.is_whitespace()) {
+        return None;
+    }
+    let edge = |c: &char| c.is_whitespace() || matches!(c, '(' | '[' | '<' | '"' | '\'' | '`');
+    let start = chars[..col].iter().rposition(edge).map_or(0, |i| i + 1);
+    let end = chars[col..]
+        .iter()
+        .position(edge)
+        .map_or(chars.len(), |i| col + i);
+    let word: String = chars[start..end].iter().collect();
+    let word = word.trim_end_matches(TRAILING);
+    let link = schemes.iter().any(|s| word.starts_with(s.as_str()))
+        || PATH_STARTS.iter().any(|p| word.starts_with(p));
+    (link && word.chars().count() > col - start && word.len() > 2).then(|| word.to_owned())
+}
+
+/// A path with its `:line:col` (as compilers print them) split off.
+pub fn path_and_place(link: &str) -> (&str, Option<u32>, Option<u32>) {
+    let mut parts = link.rsplitn(3, ':');
+    let last = parts.next().unwrap_or(link);
+    let mid = parts.next();
+    let first = parts.next();
+    let num = |s: &str| s.parse::<u32>().ok();
+    match (first, mid.and_then(num), num(last)) {
+        (Some(path), Some(line), Some(col)) => (path, Some(line), Some(col)),
+        _ => match (mid, num(last)) {
+            (Some(_), Some(line)) => (
+                link.rsplit_once(':').map_or(link, |(p, _)| p),
+                Some(line),
+                None,
+            ),
+            _ => (link, None, None),
+        },
+    }
+}

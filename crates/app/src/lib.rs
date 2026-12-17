@@ -1,8 +1,11 @@
 //! Seesaw: a terminal for more than text. The window and its parts; `main.rs` opens it, `crates/twin` draws it
 //! offscreen on the GPU to check pixels.
 
+pub mod field;
+pub mod find;
 pub mod grid;
 pub mod inlay;
+pub mod kitty;
 pub mod live;
 pub mod look;
 pub mod menu;

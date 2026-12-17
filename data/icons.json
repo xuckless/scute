@@ -7,6 +7,7 @@
     "check": "<path d='M3 7.5L6 10.5L12 4.5'/>",
     "chevron-right": "<path d='M5.5 3.5L9.5 7.5L5.5 11.5'/>",
     "chevron-down": "<path d='M3.5 5.5L7.5 9.5L11.5 5.5'/>",
+    "chevron-up": "<path d='M3.5 9.5L7.5 5.5L11.5 9.5'/>",
     "terminal": "<path d='M3 4L6.5 7.5L3 11M8 11.5H12'/>",
     "sidebar": "<rect x='2.5' y='2.5' width='10' height='10' rx='2'/><path d='M6.5 3V12'/>",
     "sparkle": "<path d='M7.5 2C7.9 5.4 9.6 7.1 13 7.5C9.6 7.9 7.9 9.6 7.5 13C7.1 9.6 5.4 7.9 2 7.5C5.4 7.1 7.1 5.4 7.5 2Z'/>",
