@@ -180,7 +180,7 @@ pub fn player() -> bool {
     })
 }
 
-/// A film or moving picture playing: ffmpeg decodes it in a loop at `fps` (hardware decoding where it can), a thread
+/// A film or moving picture playing: ffmpeg decodes it in a loop at `fps` (with `decode`'s arguments), a thread
 /// reads its frames, and a channel of one holds the newest. Nobody taking frames (the window behind others) blocks
 /// ffmpeg, so memory stays flat. Dropping it ends ffmpeg and waits for it: no process is left behind.
 pub struct Player {
@@ -196,16 +196,9 @@ impl Player {
         let even = |v: f32| ((v * k / 2.).round() as u32).max(1) * 2;
         let (fw, fh) = (even(still.width), even(still.height));
         let mut child = std::process::Command::new("ffmpeg")
-            .args([
-                "-v",
-                "error",
-                "-hwaccel",
-                "auto",
-                "-re",
-                "-stream_loop",
-                "-1",
-                "-i",
-            ])
+            .args(["-v", "error"])
+            .args(&w.decode)
+            .args(["-re", "-stream_loop", "-1", "-i"])
             .arg(file)
             .args(["-an", "-vf"])
             .arg(format!("scale={fw}:{fh},fps={}", w.fps.max(1.)))
