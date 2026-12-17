@@ -709,14 +709,15 @@ impl Programs {
             }
             let word = self.word(w);
             let has = |list: &[String]| list.contains(&word);
-            if has(&self.skip) {
+            let inside = matches!(at, Reading::Runner(_));
+            if has(&self.skip) && !inside {
                 at = Reading::Skipped(match at {
                     Reading::Skipped(first) => first,
                     _ => None,
                 });
                 continue;
             }
-            if matches!(at, Reading::Runner(_)) && has(&self.verbs) {
+            if inside && has(&self.verbs) {
                 continue;
             }
             if has(&self.runners) {

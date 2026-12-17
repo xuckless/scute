@@ -270,6 +270,7 @@ def from_devicon(name):
     file = next((f for f in files if f.exists()), None)
     if meta is None or file is None:
         return None, "missing"
+    h = (meta.get("color") or "#000000").lstrip("#")
     svg = ET.fromstring(file.read_text())
     shapes = [e for e in svg.iter() if TAG.sub("", e.tag) not in ("svg", "g", "defs", "title", "style")]
     if any(TAG.sub("", e.tag) != "path" for e in shapes) or any(e.get("transform") for e in svg.iter()):
@@ -277,7 +278,7 @@ def from_devicon(name):
     return {
         "view": svg.get("viewBox"),
         "mark": [e.get("d") for e in shapes],
-        "colour": meta.get("color") or "#000000",
+        "colour": "#" + "".join(c * (2 if len(h) == 3 else 1) for c in h).upper(),
         "from": f"devicon {DV_VERSION}: {name}",
         "licence": "MIT",
     }, None

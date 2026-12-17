@@ -418,7 +418,7 @@ fn the_program_a_command_line_runs() {
         ("lazygit", "lazygit"),
         ("gh pr view", "gh"),
         ("/usr/local/bin/hx src/main.rs", "hx"),
-        ("C:\\Program Files\\Git\\bin\\git.exe status", "git"),
+        ("C:\\Git\\bin\\git.exe status", "git"),
         ("psql -U postgres", "psql"),
         ("redis-cli", "redis-cli"),
         ("mongosh", "mongosh"),
