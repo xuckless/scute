@@ -15,10 +15,9 @@ use crate::pane::TermPane;
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, CornerShape, CursorStyle, FontStyle, FontWeight,
-    Image, ImageFormat,
-    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled, WeakEntity,
-    Window, anchored, deferred, div, point, px,
+    Image, ImageFormat, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, SharedString,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, anchored, deferred, div, point, px,
 };
 use parallax::icons::icon;
 use seesaw_config::see::{Kind, Show, Table, quote};
@@ -83,6 +82,8 @@ pub enum Do {
     /// From a film: where it is, how long it is.
     Time(f64, f64),
     Fail(String),
+    /// The corner film was clicked: back to where it is in the scrollback.
+    Return,
 }
 
 /// The rows of a shown thing's menu.
@@ -120,6 +121,8 @@ pub enum Effect {
     None,
     Type(String),
     Run(String),
+    /// Scroll so this screen row is in view.
+    Reveal(u32),
 }
 
 /// Picture formats the clipboard takes, by ending.
@@ -243,6 +246,7 @@ impl Shown {
         };
         match what {
             Do::Load => self.load(&look.ui.inlay),
+            Do::Return => return Effect::Reveal(self.row),
             Do::Close => self.hand = Hand::Idle,
             Do::Menu(at) => self.hand = Hand::Menu(at),
             Do::Size(at) => {
@@ -528,7 +532,9 @@ pub fn retold(
         text.extend(run.text.chars());
     }
     let line: String = text.iter().collect();
-    let col = line.find(first.as_str()).map(|b| line[..b].chars().count())?;
+    let col = line
+        .find(first.as_str())
+        .map(|b| line[..b].chars().count())?;
     Some(
         div()
             .absolute()

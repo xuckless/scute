@@ -287,7 +287,11 @@ impl TermPane {
                 for s in self.term.feed(&b) {
                     match s.kind {
                         Kind::See => {
-                            if let Some(show) = Show::decode(&fields(&s.body)) {
+                            if let Some(mut show) = Show::decode(&fields(&s.body)) {
+                                // A command that leaves its width out gets ours (`ui.json` `inlay.cols`).
+                                if show.flag("cols").is_none() {
+                                    show.cols = self.look.ui.inlay.cols;
+                                }
                                 self.shown_ids += 1;
                                 let host = self.whereabouts().0;
                                 let anchor = self.term.anchor(s.row, s.col);
@@ -380,6 +384,12 @@ impl TermPane {
         match s.act(what, &look, self.cell_size, cx) {
             Effect::Type(line) => self.type_line(line, false),
             Effect::Run(line) => self.type_line(line, true),
+            Effect::Reveal(row) => {
+                let by = i64::from(row) - i64::from(self.term.viewport_top());
+                if let Err(e) = self.term.scroll(by as isize) {
+                    log::warn!("inlay: {e:?}");
+                }
+            }
             Effect::None => {}
         }
         cx.notify();
@@ -657,21 +667,31 @@ impl Render for TermPane {
             .flatten();
         // Each follows its anchor; one whose rows are gone (trimmed, cleared) goes too.
         let term = &self.term;
-        self.shown.retain_mut(|s| match s.anchor.as_ref().map(|a| term.row_of(a)) {
-            Some(Some((row, _))) => {
-                s.row = u32::try_from(row).unwrap_or(0);
-                true
-            }
-            Some(None) => false,
-            None => true,
-        });
+        self.shown
+            .retain_mut(|s| match s.anchor.as_ref().map(|a| term.row_of(a)) {
+                Some(Some((row, _))) => {
+                    s.row = u32::try_from(row).unwrap_or(0);
+                    true
+                }
+                Some(None) => false,
+                None => true,
+            });
         let mut pictures = Vec::new();
         let ground = frame.as_ref().map(|f| vt(f.bg));
         for (i, s) in self.shown.iter_mut().enumerate() {
-            let runs = s.row.checked_sub(top + 1).and_then(|r| frame.as_ref()?.rows.get(r as usize));
+            let runs = s
+                .row
+                .checked_sub(top + 1)
+                .and_then(|r| frame.as_ref()?.rows.get(r as usize));
             if let (Some(runs), Some(ground), false) = (runs, ground, alt) {
                 pictures.extend(crate::inlay::retold(
-                    s, runs, top, self.cell_size, font_size, ground, &look,
+                    s,
+                    runs,
+                    top,
+                    self.cell_size,
+                    font_size,
+                    ground,
+                    &look,
                 ));
             }
             let corner = (Some(i) == follow).then_some((self.area.width, self.area.height));

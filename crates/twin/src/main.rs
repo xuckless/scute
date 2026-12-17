@@ -2,8 +2,8 @@
 //! `seconds` of life, then a left click at each `x,y` that follows (logical px), `type:words` typed (`;` is Enter), `wait:n` n×20 frames. `seesaw-twin roles`: every theme's colour roles as JSON, for design mockups (design/).
 
 use parallax::gpui::{
-    AppContext as _, HeadlessAppContext, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PlatformInput, point, px, size,
+    AppContext as _, HeadlessAppContext, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PlatformInput, point, px, size,
 };
 use parallax::widgets::Root;
 use seesaw::shell::{Seesaw, fonts};
