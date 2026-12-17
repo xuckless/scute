@@ -179,6 +179,7 @@ impl Seesaw {
             Step::Folder => &p.go,
         };
         let field = Row::Typed {
+            icon: "search".into(),
             text: SharedString::from(query.to_owned()),
             placeholder: placeholder.clone().into(),
             caret: parallax::gpui::px(self.look.ui.palette.caret),
@@ -259,6 +260,14 @@ impl Seesaw {
                         self.cd(query.trim(), window, cx)
                     }
                     None => {}
+                }
+            }
+            Some(Typing::Filter { query }) => {
+                let first = (self.tabs.iter())
+                    .position(|t| crate::palette::score(&query, &self.tab_name(t, cx)).is_some());
+                self.menu = None;
+                if let Some(i) = first {
+                    self.select(i, window, cx)
                 }
             }
             Some(Typing::Rename { tab, text }) => {
@@ -612,6 +621,22 @@ impl Seesaw {
         cx.notify();
     }
 
+    /// How long ago tab `i`'s state changed, short ("now", "46m", "2h", "3d" as `activity.ago` words it).
+    pub(super) fn ago(&self, i: usize) -> String {
+        let since = (self.tabs.get(i))
+            .and_then(|t| self.states.get(&t.focused.entity_id()))
+            .map_or(0, |(_, at)| at.elapsed().as_secs());
+        let a = &self.look.ui.activity;
+        // (seconds in the unit, its word), largest first; under a minute is `now`.
+        let units = [(86_400, &a.days), (3_600, &a.hours), (60, &a.minutes)];
+        units
+            .into_iter()
+            .find(|(n, _)| since >= *n)
+            .map_or(a.now.clone(), |(n, w)| {
+                w.replace("{}", &(since / n).to_string())
+            })
+    }
+
     /// An agent's choices in tab `i`: from what it said about itself, else from the screen's last rows.
     pub(super) fn choices(&self, i: usize, cx: &App) -> Vec<(String, String)> {
         let Some(t) = self.tabs.get(i) else {
@@ -635,6 +660,9 @@ impl Seesaw {
         if let Some(i) = next {
             self.select(i, window, cx);
             self.menu = Some(Menu::Activity);
+            self.typing = Some(Typing::Filter {
+                query: String::new(),
+            });
         }
     }
 
@@ -646,8 +674,16 @@ impl Seesaw {
         cx: &mut Context<Self>,
     ) {
         let p = pane.read(cx);
-        let (state, message) = (p.status.state.clone(), p.status.message.clone());
-        let was = self.states.insert(pane.entity_id(), state.clone());
+        let (state, message) = (state_of(p).to_owned(), p.status.message.clone());
+        // When it last changed, for the activity menu's "46m".
+        let was = match self.states.get(&pane.entity_id()) {
+            Some((w, _)) if *w == state => Some(state.clone()),
+            other => {
+                let was = other.map(|(w, _)| w.clone());
+                (self.states).insert(pane.entity_id(), (state.clone(), std::time::Instant::now()));
+                was
+            }
+        };
         let shown = window.is_window_active()
             && self
                 .tabs

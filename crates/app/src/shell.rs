@@ -222,7 +222,7 @@ pub struct Seesaw {
     /// Where panes and runs landed last frame, window px (x, y, w, h).
     spots: Rc<RefCell<HashMap<Spot, [f32; 4]>>>,
     /// Each pane's last state, so a change to `blocked` is told once.
-    states: HashMap<EntityId, String>,
+    states: HashMap<EntityId, (String, std::time::Instant)>,
     /// The window title last set.
     title: String,
     made: usize,
@@ -1145,6 +1145,17 @@ impl Seesaw {
             }
             Menu::Activity => {
                 let state_of = |t: &Tab| state_of(t.focused.read(cx)).to_owned();
+                let query = match &self.typing {
+                    Some(Typing::Filter { query }) => query.clone(),
+                    _ => String::new(),
+                };
+                let a = &self.look.ui.activity;
+                let filter = Row::Typed {
+                    icon: "filter".into(),
+                    text: query.clone().into(),
+                    placeholder: a.filter.clone().into(),
+                    caret: px(self.look.ui.palette.caret),
+                };
                 programs
                     .states
                     .iter()
@@ -1158,6 +1169,9 @@ impl Seesaw {
                             .filter(|(_, t)| {
                                 let s = state_of(t);
                                 s == state || (state.is_empty() && programs.state(&s).is_none())
+                            })
+                            .filter(|(_, t)| {
+                                crate::palette::score(&query, &self.tab_name(t, cx)).is_some()
                             })
                             .flat_map(|(i, t)| {
                                 let name = self.tab_name(t, cx);
@@ -1176,7 +1190,7 @@ impl Seesaw {
                                 std::iter::once(Row::Item {
                                     icon: programs.of(&first_word(&name)).icon.clone().into(),
                                     label: name.into(),
-                                    keys: String::new(),
+                                    keys: self.ago(i),
                                     on: i == self.active,
                                     lit: false,
                                     pick: Pick::Tab(i),
@@ -1187,6 +1201,7 @@ impl Seesaw {
                         let head = (!tabs.is_empty()).then(|| Row::Head(label.to_owned().into()));
                         head.into_iter().chain(tabs)
                     })
+                    .chain([Row::Line, filter])
                     .collect()
             }
             Menu::Commands if m.commands.is_empty() => ACTIONS
@@ -2254,6 +2269,10 @@ impl Render for Seesaw {
                         Press::Act(name) => s.act(name, window, cx),
                         Press::Open(m, _) => {
                             s.menu = if s.menu == Some(m) { None } else { Some(m) };
+                            // The activity menu types into its filter while it's open.
+                            s.typing = (s.menu == Some(Menu::Activity)).then(|| Typing::Filter {
+                                query: String::new(),
+                            });
                             let link = (s.tabs.iter().flat_map(|t| t.root.panes()))
                                 .find_map(|p| p.read(cx).remote().map(|r| r.link.clone()));
                             if let (Some(Menu::Sessions), Some(link)) = (s.menu, link) {

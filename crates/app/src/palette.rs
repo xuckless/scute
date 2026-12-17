@@ -24,6 +24,8 @@ pub enum Typing {
     },
     /// A tab's new name, typed in place.
     Rename { tab: usize, text: String },
+    /// The activity menu's filter.
+    Filter { query: String },
 }
 
 impl Typing {
@@ -31,6 +33,7 @@ impl Typing {
         match self {
             Typing::Palette { query, .. } => query,
             Typing::Rename { text, .. } => text,
+            Typing::Filter { query } => query,
         }
     }
 }

@@ -337,6 +337,7 @@ pub struct Ui {
     pub motion: Motion,
     pub backdrop: Backdrop,
     pub palette: PaletteUi,
+    pub activity: Activity,
     pub splits: Splits,
     pub notify: Notify,
     pub restore: Restore,
@@ -611,6 +612,19 @@ pub struct PaletteUi {
     pub folders: usize,
     /// The caret's width, logical px.
     pub caret: f32,
+}
+
+/// The activity menu: how long ago each tab changed, at the right of its row.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Activity {
+    /// Under a minute.
+    pub now: String,
+    /// `{}` is the count.
+    pub minutes: String,
+    pub hours: String,
+    pub days: String,
+    /// What the filter field says.
+    pub filter: String,
 }
 
 /// Panes in a tab.
