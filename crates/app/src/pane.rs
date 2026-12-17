@@ -19,7 +19,7 @@ use parallax::motion::{Curves, Timing};
 use parallax::prelude::*;
 use seesaw_config::see::Show;
 use seesaw_config::{Allow, Chord, Platform};
-use seesaw_session::{Answers, Input, Output, Pane};
+use seesaw_session::{Answers, Colours, Input, LinkState, Output, Pane, Remote};
 use seesaw_vt::keys::Stroke;
 use seesaw_vt::links::path_and_place;
 use seesaw_vt::scan::{Kind, fields};
@@ -40,6 +40,8 @@ pub struct Status {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Life {
     Running,
+    /// The link to Rex dropped; the pane comes back by itself (attempt counts from 1).
+    Reconnecting(u32),
     Exited(Option<i32>),
     Closed(String),
 }
@@ -160,7 +162,7 @@ impl TermPane {
             log::error!("terminal: {e:?}");
             std::process::exit(1)
         });
-        Self::colour(&mut term, &look);
+        Self::colour(&mut term, &look, pane.remote.as_ref());
         let output = pane.output.clone();
         let pump = cx.spawn(async move |this, cx| {
             while let Ok(first) = output.recv().await {
@@ -286,12 +288,30 @@ impl TermPane {
             .follow_links
     }
 
-    fn colour(term: &mut Term, look: &Look) {
+    /// Wears the look's colours, and gives them to Rex too (`ui.json` `rex.pushTheme`).
+    fn colour(term: &mut Term, look: &Look, remote: Option<&Remote>) {
         let r = &look.roles;
         let ansi = look.ansi.map(to_vt);
         if let Err(e) = term.set_colors(to_vt(r.ink), to_vt(r.ground), to_vt(r.accent), ansi) {
             log::warn!("terminal colours: {e:?}");
         }
+        if let Some(remote) = remote.filter(|_| look.ui.rex.push_theme) {
+            remote.set_theme(&Colours {
+                foreground: r.ink.hex(),
+                background: r.ground.hex(),
+                cursor: r.accent.hex(),
+                palette: (0..)
+                    .zip(look.ansi)
+                    .map(|(i, c)| format!("{i}={}", c.hex()))
+                    .collect(),
+                scheme: if look.light { "light" } else { "dark" }.into(),
+            });
+        }
+    }
+
+    /// The Rex block behind this pane, for files, status and the rest; `None` for a local shell.
+    pub fn remote(&self) -> Option<&Remote> {
+        self.pane.remote.as_ref()
     }
 
     pub fn set_look(
@@ -300,7 +320,7 @@ impl TermPane {
         chords: Rc<Vec<(String, Chord)>>,
         cx: &mut Context<Self>,
     ) {
-        Self::colour(&mut self.term, &look);
+        Self::colour(&mut self.term, &look, self.pane.remote.as_ref());
         if look.ui.prompt.blink != self.look.ui.prompt.blink {
             self._blink = Self::blink(look.ui.prompt.blink, cx);
         }
@@ -473,9 +493,22 @@ impl TermPane {
                 self.status = Status::default()
             }
             Output::Event { .. } => {}
+            Output::Link(link) => {
+                self.life = match (link, &self.life) {
+                    (LinkState::Connected, Life::Reconnecting(_)) => Life::Running,
+                    (
+                        LinkState::Reconnecting { attempt },
+                        Life::Running | Life::Reconnecting(_),
+                    ) => Life::Reconnecting(attempt),
+                    (LinkState::Gone(why), Life::Running | Life::Reconnecting(_)) => {
+                        Life::Closed(why)
+                    }
+                    _ => self.life.clone(),
+                }
+            }
             Output::Exited(code) => self.life = Life::Exited(code),
             Output::Closed(why) => {
-                if self.life == Life::Running {
+                if matches!(self.life, Life::Running | Life::Reconnecting(_)) {
                     self.life = Life::Closed(why);
                 }
             }
