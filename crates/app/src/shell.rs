@@ -9,7 +9,7 @@ use crate::field::{Field, FieldEvent};
 use crate::live::{self, Live};
 use crate::look::{Look, caps, hsla};
 use crate::menu::{Place, Row};
-use crate::palette::Typing;
+use crate::palette::{Step, Typing};
 use crate::pane::{PaneEvent, TermPane};
 use crate::programs::{app_icon, first_word};
 use crate::restore::{SavedTab, State};
@@ -169,6 +169,8 @@ struct Tab {
     zoomed: bool,
     /// The name given by hand (double click, `renameTab`); `None` follows the focused pane.
     name: Option<String>,
+    /// No bell, attention or notifications from it (`muteTab`).
+    muted: bool,
 }
 
 /// What the pointer is dragging: the rail's edge, or the gap after child `.1` of the run at path `.0`.
@@ -254,14 +256,30 @@ pub(crate) type Action = fn(&mut Seesaw, &mut Window, &mut Context<Seesaw>);
 /// Add a row and a key binding to add one; it shows in the command menu by itself.
 pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
     ("palette", "Find a command", "search", |s, w, cx| {
-        s.open_typing(
-            Typing::Palette {
-                query: String::new(),
-                lit: 0,
-            },
-            w,
-            cx,
-        )
+        s.palette(Step::Commands, String::new(), w, cx)
+    }),
+    ("goToFolder", "Go to folder", "terminal", |s, w, cx| {
+        s.palette(Step::Folder, String::new(), w, cx)
+    }),
+    ("moveTabLeft", "Move tab left", "", |s, _, cx| {
+        s.reorder(s.active, s.active.saturating_sub(1), cx)
+    }),
+    ("moveTabRight", "Move tab right", "", |s, _, cx| {
+        s.reorder(s.active, s.active + 1, cx)
+    }),
+    ("muteTab", "Mute tab", "", |s, _, cx| {
+        if let Some(t) = s.tabs.get_mut(s.active) {
+            t.muted = !t.muted;
+        }
+        cx.notify()
+    }),
+    ("markUnread", "Mark as unread", "", |s, _, cx| {
+        if let Some(t) = s.tabs.get(s.active) {
+            t.focused.update(cx, |p, cx| {
+                p.unread = true;
+                cx.notify()
+            });
+        }
     }),
     ("find", "Find", "search", |s, w, cx| {
         s.with_pane(w, cx, |p, cx| p.open_find(cx))
@@ -331,19 +349,8 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
         s.reopen(w, cx)
     }),
     ("renameTab", "Rename tab", "pen", |s, w, cx| {
-        let text = s
-            .tabs
-            .get(s.active)
-            .map(|t| s.tab_name(t, cx))
-            .unwrap_or_default();
-        s.open_typing(
-            Typing::Rename {
-                tab: s.active,
-                text,
-            },
-            w,
-            cx,
-        )
+        let name = (s.tabs.get(s.active).map(|t| s.tab_name(t, cx))).unwrap_or_default();
+        s.palette(Step::Rename(s.active), name, w, cx)
     }),
     ("duplicateTab", "Duplicate tab", "copy", |s, w, cx| {
         s.duplicate(s.active, w, cx)
@@ -555,6 +562,8 @@ enum Pick {
     Shut(Shut, bool),
     /// Types choice `.1` of the agent in tab `.0`.
     Answer(usize, usize),
+    /// Goes to a known folder (`cd`) in the active pane.
+    Cd(usize),
     /// A session on the Rex server, by its place in `Seesaw::rex`.
     Session(usize),
     /// A machine from `ui.json` `rex.hosts`.
@@ -1310,6 +1319,12 @@ impl Seesaw {
                 self.open_typing(Typing::Rename { tab: i, text }, window, cx)
             }
             Pick::Duplicate(i) => self.duplicate(i, window, cx),
+            Pick::Cd(i) => {
+                let folder = self.known_folders(cx).into_iter().nth(i);
+                if let Some(folder) = folder {
+                    self.cd(&folder, window, cx)
+                }
+            }
             Pick::Shut(shut, ask) => self.shut(shut, ask, window, cx),
             Pick::Answer(i, c) => {
                 if let Some((keys, _)) = self.choices(i, cx).into_iter().nth(c)
@@ -1565,6 +1580,7 @@ impl Seesaw {
                     focused,
                     zoomed: false,
                     name: None,
+                    muted: false,
                 });
             }
         }
@@ -2096,7 +2112,9 @@ impl Render for Seesaw {
                         cx.stop_propagation();
                         s.select(i, window, cx);
                         if ev.click_count() == 2 {
-                            s.act("renameTab", window, cx)
+                            let text =
+                                (s.tabs.get(i).map(|t| s.tab_name(t, cx))).unwrap_or_default();
+                            s.open_typing(Typing::Rename { tab: i, text }, window, cx)
                         }
                     }),
                 )
@@ -2380,8 +2398,8 @@ impl Render for Seesaw {
 
         // The palette: a menu with a field on top, hung across the middle near the top of the window.
         let palette = match &self.typing {
-            Some(Typing::Palette { query, lit }) => {
-                let rows = self.palette_menu(query, *lit, cx);
+            Some(Typing::Palette { step, query, lit }) => {
+                let rows = self.palette_menu(*step, query, *lit, cx);
                 let top = window.viewport_size().height * ui.palette.top;
                 Some(div().absolute().top(top).left_1_2().child(self.menu_panel(
                     rows,

@@ -598,6 +598,11 @@ pub struct PaletteUi {
     pub top: f32,
     /// What the empty field says.
     pub placeholder: String,
+    /// What it says while a tab's new name is typed, and while a folder is.
+    pub rename: String,
+    pub go: String,
+    /// The command that goes to a folder; `{}` is the folder.
+    pub cd: String,
     /// How a theme's row reads; `{}` is the theme's name.
     pub theme: String,
     /// How a folder's row reads; `{}` is the folder.

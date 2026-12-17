@@ -3,11 +3,25 @@
 
 use parallax::gpui::Keystroke;
 
+/// Which list the palette shows: its commands, or the second step of one that asks for more, in the same panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Commands,
+    /// The query becomes tab `.0`'s name.
+    Rename(usize),
+    /// Folders to go to; the query may be a path of its own.
+    Folder,
+}
+
 /// What the keys are typing into, when not the terminal.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Typing {
-    /// The palette: its query and the lit row.
-    Palette { query: String, lit: usize },
+    /// The palette: its step, its query and the lit row.
+    Palette {
+        step: Step,
+        query: String,
+        lit: usize,
+    },
     /// A tab's new name, typed in place.
     Rename { tab: usize, text: String },
 }
