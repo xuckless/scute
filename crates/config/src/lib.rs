@@ -1435,6 +1435,8 @@ pub struct InlayUi {
     /// What a shown thing says while it waits for its click, and while it comes over from a Rex host.
     pub load: String,
     pub fetching: String,
+    /// What a page says until its first picture arrives.
+    pub loading: String,
 }
 
 /// One row of a shown thing's menu.
@@ -1479,6 +1481,9 @@ pub struct Command {
     /// File endings this command shows; `see` picks the command whose list holds the file's.
     #[serde(default)]
     pub ends: Vec<String>,
+    /// Rows `see` adds under what it shows, for its controls (a film's bar).
+    #[serde(default)]
+    pub bar: u16,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Flag {
