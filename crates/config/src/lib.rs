@@ -271,6 +271,8 @@ pub struct PaletteUi {
     pub folder: String,
     /// Folders remembered for the palette.
     pub folders: usize,
+    /// The caret's width, logical px.
+    pub caret: f32,
 }
 
 /// Panes in a tab.
@@ -301,6 +303,8 @@ pub struct Notify {
     pub finished: String,
     /// What a waiting agent's notification is titled.
     pub waiting: String,
+    /// What the notification's reply button says, where the desktop has one.
+    pub reply: String,
     /// How many of the screen's last rows are read for an agent's numbered choices.
     pub choice_rows: usize,
 }
@@ -367,8 +371,12 @@ pub struct Tabs {
     pub confirm_close: bool,
     /// How many closed tabs `reopenTab` can bring back.
     pub reopen: usize,
-    /// How far the pointer moves a tab before it is dragged, logical px.
-    pub drag: f32,
+    /// What closing asks when a program runs; `{}` is the program.
+    pub ask: String,
+    /// The answer that closes.
+    pub close: String,
+    /// The answer that keeps it.
+    pub keep: String,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

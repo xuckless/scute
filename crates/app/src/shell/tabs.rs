@@ -1,0 +1,571 @@
+//! What a window does with its tabs and splits beyond drawing them: the palette's rows, typing in place (the palette,
+//! a tab's new name), closing with a question when a program runs, reopening, splits by direction and weight, agents
+//! waiting for an answer, and the state kept for the next start.
+
+use super::{ACTIONS, Axis, Drag, Menu, Pick, Seesaw, Shut, Split, Spot, Tab, TYPING};
+use crate::live;
+use crate::look::caps;
+use crate::menu::Row;
+use crate::notify::{choices, tell};
+use crate::palette::{Typing, rank, type_into};
+use crate::pane::TermPane;
+use crate::programs::{SHELL, program};
+use crate::restore::{Saved, SavedTab, State, real};
+use parallax::gpui::{
+    App, Context, Entity, KeyDownEvent, MouseMoveEvent, SharedString, Window,
+};
+
+impl Seesaw {
+    /// Every row the palette can show, before ranking: (what it reads, (icon, keys, pick)).
+    pub(super) fn palette_rows(
+        &self,
+        cx: &App,
+    ) -> Vec<(String, (&'static str, String, Pick))> {
+        let design = live::design(cx);
+        let p = &self.look.ui.palette;
+        let actions = ACTIONS
+            .iter()
+            .filter(|(n, ..)| !TYPING.iter().any(|(t, _)| t == n))
+            .map(|(name, label, glyph, _)| {
+                (
+                    (*label).to_owned(),
+                    (*glyph, caps(&self.chords, name).join(" "), Pick::Act(name)),
+                )
+            });
+        let tabs = self.tabs.iter().enumerate().map(|(i, t)| {
+            let name = self.tab_name(t, cx);
+            let glyph = program(&name).1;
+            (name, (glyph, String::new(), Pick::Tab(i)))
+        });
+        let themes = design.themes.iter().enumerate().map(|(i, t)| {
+            (
+                p.theme.replace("{}", &t.name),
+                ("contrast", String::new(), Pick::Theme(i)),
+            )
+        });
+        let commands = design.commands.iter().enumerate().map(|(i, (name, c))| {
+            (
+                c.does.clone(),
+                ("chevron-right", name.clone(), Pick::Type(i)),
+            )
+        });
+        let folders = self.folders.iter().enumerate().map(|(i, f)| {
+            (
+                p.folder.replace("{}", f),
+                ("terminal", String::new(), Pick::Folder(i)),
+            )
+        });
+        actions
+            .chain(tabs)
+            .chain(themes)
+            .chain(commands)
+            .chain(folders)
+            .collect()
+    }
+
+    /// The palette's rows for its query, the lit one marked.
+    pub(super) fn palette_menu(&self, query: &str, lit: usize, cx: &App) -> Vec<Row<Pick>> {
+        let ranked = rank(query, self.palette_rows(cx), self.look.ui.palette.rows);
+        let field = Row::Field {
+            text: SharedString::from(query.to_owned()),
+            placeholder: self.look.ui.palette.placeholder.clone().into(),
+            caret: parallax::gpui::px(self.look.ui.palette.caret),
+        };
+        let lit = lit.min(ranked.len().saturating_sub(1));
+        std::iter::once(field)
+            .chain(ranked.into_iter().enumerate().map(|(i, (label, (glyph, keys, pick)))| {
+                Row::Item {
+                    icon: glyph,
+                    label: label.into(),
+                    keys,
+                    on: false,
+                    lit: i == lit,
+                    pick,
+                }
+            }))
+            .collect()
+    }
+
+    /// A key while something is being typed: the typing table's keys, else a character into the text. Every key
+    /// stays here; none reaches the terminal.
+    pub(super) fn typed(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &ev.keystroke;
+        let m = &k.modifiers;
+        let hit = self.chords.iter().find_map(|(name, c)| {
+            let same = c.ctrl == m.control
+                && c.shift == m.shift
+                && c.alt == m.alt
+                && c.super_ == m.platform
+                && c.key == k.key;
+            same.then(|| TYPING.iter().find(|(t, _)| t == name))
+                .flatten()
+        });
+        match (hit, self.typing.as_mut()) {
+            (Some((name, run)), typing) if typing.is_some() || *name == "menuClose" => {
+                run(self, window, cx)
+            }
+            (_, Some(typing)) => {
+                if type_into(typing.text(), k)
+                    && let Typing::Palette { lit, .. } = typing
+                {
+                    *lit = 0;
+                }
+            }
+            // A menu alone keeps only its own Close key; the rest go on to the terminal.
+            (_, None) => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// The typing table's `paletteRun`: picks the lit row, or names the tab.
+    pub(super) fn run_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.typing.take() {
+            Some(Typing::Palette { query, lit }) => {
+                let rows = rank(&query, self.palette_rows(cx), self.look.ui.palette.rows);
+                let at = lit.min(rows.len().saturating_sub(1));
+                if let Some((_, (.., pick))) = rows.into_iter().nth(at) {
+                    self.pick(pick, window, cx);
+                }
+            }
+            Some(Typing::Rename { tab, text }) => {
+                if let Some(t) = self.tabs.get_mut(tab) {
+                    t.name = Some(text.trim().to_owned()).filter(|n| !n.is_empty());
+                }
+            }
+            None => {}
+        }
+        self.refocus(window, cx);
+    }
+
+    /// The keys back to the active pane.
+    pub(super) fn refocus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(t) = self.tabs.get(self.active) {
+            let pane = t.focused.clone();
+            self.focus_pane(pane, window, cx);
+        }
+    }
+
+    pub(super) fn move_lit(&mut self, by: isize) {
+        if let Some(Typing::Palette { lit, .. }) = &mut self.typing {
+            *lit = lit.saturating_add_signed(by);
+        }
+    }
+
+    /// A tab's name: the one given by hand, else its focused pane's.
+    pub(super) fn tab_name(&self, t: &Tab, cx: &App) -> String {
+        t.name
+            .clone()
+            .unwrap_or_else(|| t.focused.read(cx).names().0)
+    }
+
+    /// Whether closing `t` would end a program (not a bare shell) that's running.
+    fn busy(t: &Tab, cx: &App) -> bool {
+        t.root
+            .panes()
+            .iter()
+            .any(|p| program(&p.read(cx).names().0).1 != SHELL.1)
+    }
+
+    /// Whether closing what `shut` names asks first: a program runs there and `tabs.confirmClose` is on.
+    pub(super) fn asks(&self, shut: Shut, cx: &App) -> bool {
+        let busy = match shut {
+            Shut::Tab(i) => self.tabs.get(i).is_some_and(|t| Self::busy(t, cx)),
+            Shut::Others(i) => self
+                .tabs
+                .iter()
+                .enumerate()
+                .any(|(j, t)| j != i && Self::busy(t, cx)),
+            Shut::Window => self.tabs.iter().any(|t| Self::busy(t, cx)),
+        };
+        busy && self.look.ui.tabs.confirm_close
+    }
+
+    /// Closes what `shut` names; with `ask`, first asks in place when it would end a program.
+    pub(super) fn shut(&mut self, shut: Shut, ask: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if ask && self.asks(shut, cx) {
+            self.menu = Some(Menu::Confirm(shut));
+            cx.notify();
+            return;
+        }
+        match shut {
+            Shut::Tab(i) => self.close_tab(i, window, cx),
+            Shut::Others(i) => {
+                for j in (0..self.tabs.len()).rev().filter(|j| *j != i) {
+                    self.remember(j, cx);
+                    self.tabs.remove(j);
+                }
+                self.select(0, window, cx);
+            }
+            Shut::Window => {
+                self.save(window, cx);
+                self.tabs.clear();
+                window.remove_window();
+            }
+        }
+    }
+
+    /// Keeps tab `i` for `reopenTab`.
+    pub(super) fn remember(&mut self, i: usize, cx: &App) {
+        if let Some(saved) = self.tabs.get(i).map(|t| self.saved_tab(t, cx)) {
+            self.closed.push(saved);
+            let over = self.closed.len().saturating_sub(self.look.ui.tabs.reopen);
+            self.closed.drain(..over);
+        }
+    }
+
+    pub(super) fn reopen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(saved) = self.closed.pop() {
+            self.open_saved(&saved, window, cx);
+        }
+    }
+
+    pub(super) fn duplicate(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(saved) = self.tabs.get(i).map(|t| self.saved_tab(t, cx)) {
+            self.open_saved(&saved, window, cx);
+        }
+    }
+
+    /// A pane's folder as shown (`~/src`).
+    fn folder(p: &Entity<TermPane>, cx: &App) -> String {
+        p.read(cx).whereabouts().1
+    }
+
+    /// The active pane's folder, where a new tab or split starts.
+    pub(super) fn here(&self, window: &Window, cx: &App) -> Option<std::path::PathBuf> {
+        self.focused(window, cx)
+            .map(|p| real(&Self::folder(&p, cx)))
+            .filter(|d| d.is_dir())
+    }
+
+    fn saved_tab(&self, t: &Tab, cx: &App) -> SavedTab {
+        fn save(s: &Split, cx: &App) -> Saved {
+            match s {
+                Split::Pane(p) => Saved::Pane(Seesaw::folder(p, cx)),
+                Split::Run(axis, kids) => {
+                    let kids = kids.iter().map(|(w, k)| (*w, save(k, cx))).collect();
+                    match axis {
+                        Axis::Across => Saved::Across(kids),
+                        Axis::Down => Saved::Down(kids),
+                    }
+                }
+            }
+        }
+        SavedTab {
+            name: t.name.clone(),
+            panes: save(&t.root, cx),
+        }
+    }
+
+    /// Opens a saved tab: its panes in their folders, split as they were.
+    pub(super) fn open_saved(&mut self, saved: &SavedTab, window: &mut Window, cx: &mut Context<Self>) {
+        fn build(s: &Saved, me: &mut Seesaw, window: &mut Window, cx: &mut Context<Seesaw>) -> Option<Split> {
+            let (axis, kids) = match s {
+                Saved::Pane(dir) => {
+                    return me.open_pane(Some(real(dir)), window, cx).map(Split::Pane);
+                }
+                Saved::Across(kids) => (Axis::Across, kids),
+                Saved::Down(kids) => (Axis::Down, kids),
+            };
+            let kids: Vec<(f32, Split)> = kids
+                .iter()
+                .filter_map(|(w, k)| build(k, me, window, cx).map(|k| (*w, k)))
+                .collect();
+            match kids.len() {
+                0 => None,
+                1 => kids.into_iter().next().map(|(_, k)| k),
+                _ => Some(Split::Run(axis, kids)),
+            }
+        }
+        let Some(root) = build(&saved.panes, self, window, cx) else {
+            return;
+        };
+        let Some(focused) = root.panes().into_iter().next() else {
+            return;
+        };
+        self.tabs.push(Tab {
+            root,
+            focused,
+            zoomed: false,
+            name: saved.name.clone(),
+        });
+        self.select(self.tabs.len() - 1, window, cx);
+    }
+
+    /// The window as it is, for the next start (`restore`), with the folders worked in lately.
+    pub(super) fn save(&mut self, window: &Window, cx: &App) {
+        let mut folders: Vec<String> = self
+            .tabs
+            .iter()
+            .flat_map(|t| t.root.panes())
+            .map(|p| Self::folder(&p, cx))
+            .chain(self.folders.iter().cloned())
+            .filter(|f| !f.is_empty())
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        folders.retain(|f| seen.insert(f.clone()));
+        folders.truncate(self.look.ui.palette.folders);
+        self.folders = folders.clone();
+        let size = window.viewport_size();
+        State {
+            window: Some([size.width.into(), size.height.into()]),
+            rail: Some(self.rail_w.into()),
+            tabs: self.tabs.iter().map(|t| self.saved_tab(t, cx)).collect(),
+            active: self.active,
+            folders,
+        }
+        .save();
+    }
+
+    /// The panes of the active tab and the path from its root to the focused one.
+    fn focused_path(&self, window: &Window, cx: &App) -> Option<(Entity<TermPane>, Vec<usize>)> {
+        let at = self.focused(window, cx)?;
+        let path = self.tabs.get(self.active)?.root.path_to(at.entity_id())?;
+        Some((at, path))
+    }
+
+    /// The nearest pane from the focused one in a direction (`dx`, `dy` of -1, 0 or 1), by where they are on screen.
+    pub(super) fn focus_toward(&mut self, dx: f32, dy: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.focused(window, cx) else {
+            return;
+        };
+        let spots = self.spots.borrow();
+        let centre = |p: &Entity<TermPane>| {
+            spots
+                .get(&Spot::Pane(p.entity_id()))
+                .map(|[x, y, w, h]| (x + w / 2., y + h / 2.))
+        };
+        let Some((cx0, cy0)) = centre(&at) else {
+            return;
+        };
+        let panes = self.tabs.get(self.active).map(|t| t.root.panes()).unwrap_or_default();
+        let best = panes
+            .into_iter()
+            .filter(|p| *p != at)
+            .filter_map(|p| {
+                let (x, y) = centre(&p)?;
+                let (ax, ay) = (x - cx0, y - cy0);
+                let along = ax * dx + ay * dy;
+                (along > 0.).then(|| (along + 2. * (ax * dy + ay * dx).abs(), p))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, p)| p);
+        drop(spots);
+        if let Some(p) = best {
+            self.focus_pane(p, window, cx);
+        }
+    }
+
+    /// Moves the focused pane's edge toward `toward` (+1 right or down, -1 left or up) along `axis` by `splits.step`.
+    pub(super) fn grow(&mut self, axis: Axis, toward: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, mut path)) = self.focused_path(window, cx) else {
+            return;
+        };
+        let (step, least) = (self.look.ui.splits.step, self.look.ui.splits.least);
+        let Some(t) = self.tabs.get_mut(self.active) else {
+            return;
+        };
+        while let Some(i) = path.pop() {
+            let Some((along, kids)) = t.root.run_at(&path) else {
+                continue;
+            };
+            let Some(j) = i.checked_add_signed(toward).filter(|j| *j < kids.len()) else {
+                continue;
+            };
+            if along != axis {
+                continue;
+            }
+            let total: f32 = kids.iter().map(|(w, _)| *w).sum();
+            let moved = (step * total).min(kids[j].0 - least * total).max(0.);
+            kids[j].0 -= moved;
+            kids[i].0 += moved;
+            break;
+        }
+        cx.notify();
+    }
+
+    /// The gap after child `i` of the run at `path` follows the pointer.
+    pub(super) fn drag_gap(&mut self, path: &[usize], i: usize, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let least = self.look.ui.splits.least;
+        let Some([x, y, w, h]) = self.spots.borrow().get(&Spot::Run(path.to_vec())).copied() else {
+            return;
+        };
+        let Some(t) = self.tabs.get_mut(self.active) else {
+            return;
+        };
+        let Some((axis, kids)) = t.root.run_at(path) else {
+            return;
+        };
+        let (at, from, length) = match axis {
+            Axis::Across => (f32::from(ev.position.x), x, w),
+            Axis::Down => (f32::from(ev.position.y), y, h),
+        };
+        if i + 1 >= kids.len() || length <= 0. {
+            return;
+        }
+        let total: f32 = kids.iter().map(|(w, _)| *w).sum();
+        let before: f32 = kids[..i].iter().map(|(w, _)| *w).sum();
+        let pair = kids[i].0 + kids[i + 1].0;
+        let want = ((at - from) / length * total - before).clamp(least * total, pair - least * total);
+        if pair > 2. * least * total {
+            kids[i].0 = want;
+            kids[i + 1].0 = pair - want;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn equalize(&mut self, cx: &mut Context<Self>) {
+        if let Some(t) = self.tabs.get_mut(self.active) {
+            t.root.equalize();
+        }
+        cx.notify();
+    }
+
+    /// Trades the focused pane's place with the next one's.
+    pub(super) fn swap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.focused(window, cx) else {
+            return;
+        };
+        if let Some(t) = self.tabs.get_mut(self.active) {
+            let panes = t.root.panes();
+            let i = panes.iter().position(|p| *p == at).unwrap_or(0);
+            if let Some(next) = panes.get((i + 1) % panes.len().max(1)).cloned() {
+                t.root.swap(&at, &next);
+            }
+        }
+        cx.notify();
+    }
+
+    /// An agent's choices in tab `i`: from what it said about itself, else from the screen's last rows.
+    pub(super) fn choices(&self, i: usize, cx: &App) -> Vec<(String, String)> {
+        let Some(t) = self.tabs.get(i) else {
+            return Vec::new();
+        };
+        let p = t.focused.read(cx);
+        let said = choices(p.status.message.lines());
+        if !said.is_empty() {
+            return said;
+        }
+        let rows = p.last_lines(self.look.ui.notify.choice_rows);
+        choices(rows.iter().map(String::as_str))
+    }
+
+    /// Jumps to the next tab whose agent waits for you.
+    pub(super) fn answer_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let n = self.tabs.len();
+        let next = (1..=n)
+            .map(|k| (self.active + k) % n.max(1))
+            .find(|i| self.tabs[*i].focused.read(cx).status.state == "blocked");
+        if let Some(i) = next {
+            self.select(i, window, cx);
+            self.menu = Some(Menu::Activity);
+        }
+    }
+
+    /// A pane's state changed: an agent now waiting tells you, when you can't see it.
+    pub(super) fn heard(&mut self, pane: &Entity<TermPane>, window: &Window, cx: &mut Context<Self>) {
+        let p = pane.read(cx);
+        let (state, message) = (p.status.state.clone(), p.status.message.clone());
+        let was = self.states.insert(pane.entity_id(), state.clone());
+        let shown = window.is_window_active()
+            && self
+                .tabs
+                .get(self.active)
+                .is_some_and(|t| t.root.panes().contains(pane));
+        let n = &self.look.ui.notify;
+        if state == "blocked" && was.as_deref() != Some("blocked") && !shown && n.desktop {
+            let name = p.names().0;
+            let body = if message.is_empty() { name } else { message };
+            let reply = n.reply.clone();
+            tell(
+                format!("tab-{}", pane.entity_id().as_u64()),
+                &n.waiting,
+                &body,
+                Some(&reply),
+                cx,
+            );
+            if n.attention {
+                window.request_attention();
+            }
+        }
+    }
+
+    /// A notification of ours was clicked or answered: show its tab, type the answer.
+    pub(super) fn opened(&mut self, page: &str, reply: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let found = self.tabs.iter().enumerate().find_map(|(i, t)| {
+            t.root
+                .panes()
+                .into_iter()
+                .find(|p| format!("tab-{}", p.entity_id().as_u64()) == page)
+                .map(|p| (i, p))
+        });
+        let Some((i, pane)) = found else {
+            return;
+        };
+        window.activate_window();
+        self.select(i, window, cx);
+        self.focus_pane(pane.clone(), window, cx);
+        if let Some(text) = reply {
+            pane.read(cx).put(&format!("{text}\r"));
+        }
+    }
+
+    /// Opens the drag state for the rail or a gap.
+    pub(super) fn start_drag(&mut self, drag: Drag, window: &mut Window, cx: &mut Context<Self>) {
+        window.prevent_default();
+        self.drag = Some(drag);
+        cx.notify();
+    }
+
+    /// A tab dragged over tab `to` takes its place.
+    pub(super) fn reorder(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
+            return;
+        }
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = match self.active {
+            a if a == from => to,
+            a if from < a && a <= to => a - 1,
+            a if to <= a && a < from => a + 1,
+            a => a,
+        };
+        cx.notify();
+    }
+
+    /// Opens a new tab in `folder`.
+    pub(super) fn tab_in(&mut self, folder: Option<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane) = self.open_pane(folder, window, cx) {
+            self.tabs.push(Tab {
+                root: Split::Pane(pane.clone()),
+                focused: pane,
+                zoomed: false,
+                name: None,
+            });
+            self.select(self.tabs.len() - 1, window, cx);
+        }
+    }
+
+    pub(super) fn type_command(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let name = live::design(cx).commands.keys().nth(i).cloned();
+        if let (Some(name), Some(p)) = (name, self.focused(window, cx)) {
+            p.read(cx).put(&format!("{name} "));
+        }
+    }
+
+    pub(super) fn use_theme(&mut self, i: usize, cx: &mut Context<Self>) {
+        let name = live::design(cx).themes.get(i).map(|t| t.name.clone());
+        if let Some(name) = name
+            && let Err(e) = live::set(cx, "ui/theme", name.into())
+        {
+            log::warn!("theme: {e}");
+        }
+    }
+
+    pub(super) fn open_typing(&mut self, typing: Typing, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.typing = Some(typing);
+        self.refocus(window, cx);
+    }
+}
+

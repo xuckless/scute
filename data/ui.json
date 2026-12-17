@@ -2,16 +2,16 @@
   "theme": "xuckless",
   "look": "laptop-liquid27",
   "type": {"mono": "Geist Mono", "monoFallbacks": ["Symbols Nerd Font Mono", "JetBrainsMono Nerd Font Mono", "DejaVu Sans Mono", "Noto Color Emoji"], "text": "Geist Plus", "round": "Geist Plus Rounded", "size": 13, "row": 20},
-  "tabs": {"side": "top", "cols": 22, "lastLine": true, "answerHere": true, "confirmClose": true, "reopen": 10, "drag": 6},
+  "tabs": {"side": "top", "cols": 22, "lastLine": true, "answerHere": true, "confirmClose": true, "reopen": 10, "ask": "{} is still running", "close": "Close anyway", "keep": "Keep it open"},
   "pane": {"gap": 8, "radius": 16, "pad": 2, "header": true, "restDim": true},
   "prompt": {"place": "bottom", "caret": "bar", "glide": 60, "blink": 530, "suggest": 6},
   "entry": {"gap": 1.5, "stickyCommand": true, "times": true},
   "inlay": {"cols": 56, "radius": 6, "followFilm": true, "followCols": 36},
   "motion": {"open": 180, "close": 140, "move": 190, "arrive": 220, "hover": 90, "press": 0.97, "stagger": 30, "pulse": 900, "out": [0.22, 1, 0.36, 1], "inOut": [0.65, 0, 0.35, 1]},
   "backdrop": {"fps": 12, "drift": 3, "size": 340, "dots": 0.36, "glyphs": 0.56, "dotStrength": 0.32, "glyphStrength": 0.42, "sheetDots": 0.06, "shadow": 0.35},
-  "palette": {"rows": 9, "top": 0.14, "placeholder": "Type a command, a tab or a theme", "theme": "Use {}", "folder": "Open {}", "folders": 8},
+  "palette": {"rows": 9, "top": 0.14, "placeholder": "Type a command, a tab or a theme", "theme": "Use {}", "folder": "Open {}", "folders": 8, "caret": 1.5},
   "splits": {"step": 0.05, "least": 0.12, "grab": 8},
-  "notify": {"desktop": true, "attention": true, "sound": false, "finishedAfter": 30, "finished": "Finished after {} s", "waiting": "Waiting for you", "choiceRows": 14},
+  "notify": {"desktop": true, "attention": true, "sound": false, "finishedAfter": 30, "finished": "Finished after {} s", "waiting": "Waiting for you", "reply": "Reply", "choiceRows": 14},
   "restore": {"window": true, "tabs": true},
-  "keys": {"palette": "mod+k", "tabs": "mod+b", "tabsPlace": "mod+shift+b", "interface": "mod+e", "splitRight": "mod+d", "splitDown": "mod+shift+d", "nextPane": "mod+]", "closePane": "mod+backspace", "answer": "mod+j", "newTab": "mod+t", "closeTab": "mod+w", "nextTab": "mod+tab", "prevTab": "mod+shift+tab", "copy": "mod+c", "paste": "mod+v", "zoomIn": "mod+=", "zoomOut": "mod+-", "zoomReset": "mod+0", "theme": "mod+y", "newWindow": "mod+n", "zoomPane": "mod+shift+enter", "reopenTab": "mod+shift+t", "renameTab": "mod+r", "tab1": "mod+1", "tab2": "mod+2", "tab3": "mod+3", "tab4": "mod+4", "tab5": "mod+5", "tab6": "mod+6", "tab7": "mod+7", "tab8": "mod+8", "tab9": "mod+9", "focusLeft": "mod+left", "focusRight": "mod+right", "focusUp": "mod+up", "focusDown": "mod+down", "growLeft": "mod+alt+left", "growRight": "mod+alt+right", "growUp": "mod+alt+up", "growDown": "mod+alt+down", "equalize": "mod+alt+0", "swapPane": "mod+alt+s", "fullscreen": "f11"}
+  "keys": {"palette": "mod+k", "tabs": "mod+b", "tabsPlace": "mod+shift+b", "interface": "mod+e", "splitRight": "mod+d", "splitDown": "mod+shift+d", "nextPane": "mod+]", "closePane": "mod+backspace", "answer": "mod+j", "newTab": "mod+t", "closeTab": "mod+w", "nextTab": "mod+tab", "prevTab": "mod+shift+tab", "copy": "mod+c", "paste": "mod+v", "zoomIn": "mod+=", "zoomOut": "mod+-", "zoomReset": "mod+0", "theme": "mod+y", "newWindow": "mod+n", "zoomPane": "mod+shift+enter", "reopenTab": "mod+shift+t", "renameTab": "mod+r", "tab1": "mod+1", "tab2": "mod+2", "tab3": "mod+3", "tab4": "mod+4", "tab5": "mod+5", "tab6": "mod+6", "tab7": "mod+7", "tab8": "mod+8", "tab9": "mod+9", "focusLeft": "mod+left", "focusRight": "mod+right", "focusUp": "mod+up", "focusDown": "mod+down", "growLeft": "mod+alt+left", "growRight": "mod+alt+right", "growUp": "mod+alt+up", "growDown": "mod+alt+down", "equalize": "mod+alt+0", "swapPane": "mod+alt+s", "fullscreen": "f11", "paletteNext": "down", "palettePrev": "up", "paletteRun": "enter", "menuClose": "escape", "fieldErase": "backspace"}
 }

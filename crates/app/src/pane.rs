@@ -332,6 +332,20 @@ impl TermPane {
         self.send(Input::Claim);
     }
 
+    /// Types `text` into the program, as if keyed (a palette command at the prompt, an agent's answer).
+    pub fn put(&self, text: &str) {
+        self.send(Input::Bytes(text.as_bytes().to_vec()));
+    }
+
+    /// The screen's last `n` rows as text, for an agent's choices.
+    pub fn last_lines(&self, n: usize) -> Vec<String> {
+        let rows = self.frame.as_ref().map(|f| f.rows.as_slice()).unwrap_or_default();
+        rows[rows.len().saturating_sub(n)..]
+            .iter()
+            .map(|runs| runs.iter().map(|r| r.text.as_str()).collect())
+            .collect()
+    }
+
     fn send(&self, input: Input) {
         if self.pane.input.try_send(input).is_err() {
             log::warn!("the session is gone; input dropped");

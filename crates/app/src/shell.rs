@@ -1,7 +1,11 @@
 //! The window: our frame, the tabs (along the top or down the side, `ui.json` `tabs.side`) and the sheets the active
 //! tab's panes sit on. Every app key is an action named in `ui.json`; `ACTIONS` maps each name to what it does.
 
+mod tabs;
+
 use crate::live::{self, Live};
+use crate::palette::Typing;
+use crate::restore::{SavedTab, State};
 use crate::look::{Look, caps, hsla};
 use crate::menu::{Place, Row};
 use crate::pane::{PaneEvent, TermPane};
@@ -24,7 +28,7 @@ use parallax_style::layout_id::LayoutIdExt as _;
 use parallax_style::transition::{Props, TransitionExt as _};
 use seesaw_config::{Chord, Platform, Rgb, Side, mix};
 use seesaw_session::{default_socket, install_zsh, open_best};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -153,6 +157,32 @@ struct Tab {
     focused: Entity<TermPane>,
     /// Only the focused pane shows, filling the tab.
     zoomed: bool,
+    /// The name given by hand (double click, `renameTab`); `None` follows the focused pane.
+    name: Option<String>,
+}
+
+/// What the pointer is dragging: the rail's edge, or the gap after child `.1` of the run at path `.0`.
+#[derive(Clone, Debug, PartialEq)]
+enum Drag {
+    Rail,
+    Gap(Vec<usize>, usize),
+}
+
+/// What's measured on screen each frame, for the pointer and the direction keys.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Spot {
+    Pane(EntityId),
+    /// A run of splits by its path from the tab's root.
+    Run(Vec<usize>),
+}
+
+/// What a close asks about first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shut {
+    Tab(usize),
+    /// Every tab but this one.
+    Others(usize),
+    Window,
 }
 
 pub struct Seesaw {
@@ -167,9 +197,22 @@ pub struct Seesaw {
     rail_w: Pixels,
     /// Each program's own icon, looked up once by name (`app_icon`); `None` when it has none and wears our glyph.
     app_icons: HashMap<String, Option<Arc<Image>>>,
-    resizing: bool,
+    /// What the pointer is dragging, if anything.
+    drag: Option<Drag>,
     /// The bar menu that's open, if one is.
     menu: Option<Menu>,
+    /// What the keys type into instead of the terminal: the palette or a tab's name.
+    typing: Option<Typing>,
+    /// Closed tabs, newest last, for `reopenTab`.
+    closed: Vec<SavedTab>,
+    /// Folders worked in lately (the state file's), for the palette.
+    folders: Vec<String>,
+    /// Where panes and runs landed last frame, window px (x, y, w, h).
+    spots: Rc<RefCell<HashMap<Spot, [f32; 4]>>>,
+    /// Each pane's last state, so a change to `blocked` is told once.
+    states: HashMap<EntityId, String>,
+    /// The window title last set.
+    title: String,
     made: usize,
     /// The frame's material, once registered; `None` draws the frame colour.
     frame_shader: Option<ShaderId>,
@@ -188,9 +231,46 @@ type Action = fn(&mut Seesaw, &mut Window, &mut Context<Seesaw>);
 /// Every app action by its name in `ui.json`'s `keys`: (name, what the command menu calls it, its icon, what it does).
 /// Add a row and a key binding to add one; it shows in the command menu by itself.
 const ACTIONS: &[(&str, &str, &str, Action)] = &[
+    ("palette", "Find a command", "search", |s, w, cx| {
+        s.open_typing(
+            Typing::Palette {
+                query: String::new(),
+                lit: 0,
+            },
+            w,
+            cx,
+        )
+    }),
     ("newTab", "New tab", "plus", |s, w, cx| s.new_tab(w, cx)),
     ("closeTab", "Close tab", "x", |s, w, cx| {
-        s.close_tab(s.active, w, cx)
+        s.shut(Shut::Tab(s.active), true, w, cx)
+    }),
+    ("reopenTab", "Reopen closed tab", "plus", |s, w, cx| {
+        s.reopen(w, cx)
+    }),
+    ("renameTab", "Rename tab", "pen", |s, w, cx| {
+        let text = s.tabs.get(s.active).map(|t| s.tab_name(t, cx)).unwrap_or_default();
+        s.open_typing(Typing::Rename { tab: s.active, text }, w, cx)
+    }),
+    ("duplicateTab", "Duplicate tab", "copy", |s, w, cx| {
+        s.duplicate(s.active, w, cx)
+    }),
+    ("closeOthers", "Close other tabs", "x", |s, w, cx| {
+        s.shut(Shut::Others(s.active), true, w, cx)
+    }),
+    ("answer", "Next agent waiting", "sparkle", |s, w, cx| {
+        s.answer_next(w, cx)
+    }),
+    ("tab1", "Tab 1", "", |s, w, cx| s.jump(0, w, cx)),
+    ("tab2", "Tab 2", "", |s, w, cx| s.jump(1, w, cx)),
+    ("tab3", "Tab 3", "", |s, w, cx| s.jump(2, w, cx)),
+    ("tab4", "Tab 4", "", |s, w, cx| s.jump(3, w, cx)),
+    ("tab5", "Tab 5", "", |s, w, cx| s.jump(4, w, cx)),
+    ("tab6", "Tab 6", "", |s, w, cx| s.jump(5, w, cx)),
+    ("tab7", "Tab 7", "", |s, w, cx| s.jump(6, w, cx)),
+    ("tab8", "Tab 8", "", |s, w, cx| s.jump(7, w, cx)),
+    ("tab9", "Last tab", "", |s, w, cx| {
+        s.select(s.tabs.len().saturating_sub(1), w, cx)
     }),
     ("nextTab", "Next tab", "", |s, w, cx| {
         s.select(s.active + 1, w, cx)
@@ -205,6 +285,32 @@ const ACTIONS: &[(&str, &str, &str, Action)] = &[
         s.split(Axis::Down, w, cx)
     }),
     ("nextPane", "Next pane", "", |s, w, cx| s.next_pane(w, cx)),
+    ("focusLeft", "Pane on the left", "", |s, w, cx| {
+        s.focus_toward(-1., 0., w, cx)
+    }),
+    ("focusRight", "Pane on the right", "", |s, w, cx| {
+        s.focus_toward(1., 0., w, cx)
+    }),
+    ("focusUp", "Pane above", "", |s, w, cx| {
+        s.focus_toward(0., -1., w, cx)
+    }),
+    ("focusDown", "Pane below", "", |s, w, cx| {
+        s.focus_toward(0., 1., w, cx)
+    }),
+    ("growLeft", "Widen pane to the left", "", |s, w, cx| {
+        s.grow(Axis::Across, -1, w, cx)
+    }),
+    ("growRight", "Widen pane to the right", "", |s, w, cx| {
+        s.grow(Axis::Across, 1, w, cx)
+    }),
+    ("growUp", "Grow pane upward", "", |s, w, cx| {
+        s.grow(Axis::Down, -1, w, cx)
+    }),
+    ("growDown", "Grow pane downward", "", |s, w, cx| {
+        s.grow(Axis::Down, 1, w, cx)
+    }),
+    ("equalize", "Even out panes", "", |s, _, cx| s.equalize(cx)),
+    ("swapPane", "Swap panes", "", |s, w, cx| s.swap(w, cx)),
     ("closePane", "Close pane", "x", |s, w, cx| {
         s.close_pane(w, cx)
     }),
@@ -215,7 +321,15 @@ const ACTIONS: &[(&str, &str, &str, Action)] = &[
         cx.notify()
     }),
     ("newWindow", "New window", "window", |_, _, cx| {
-        window_for(cx)
+        window_for(State::default(), cx)
+    }),
+    ("fullscreen", "Full screen", "expand", |_, w, _| {
+        w.toggle_fullscreen()
+    }),
+    ("interface", "Edit the interface", "pen", |_, _, cx| {
+        if let Some(dir) = seesaw_config::store::config_dir() {
+            cx.open_with_system(&dir)
+        }
     }),
     ("tabs", "Show or hide tabs", "sidebar", |s, _, cx| {
         s.tabs_open = !s.tabs_open;
@@ -249,6 +363,24 @@ const ACTIONS: &[(&str, &str, &str, Action)] = &[
     }),
 ];
 
+/// The keys that only mean something while typing in the palette or a tab's name (their bindings are in `ui.json`
+/// `keys` too); while typing, no other key does anything.
+const TYPING: &[(&str, Action)] = &[
+    ("paletteNext", |s, _, _| s.move_lit(1)),
+    ("palettePrev", |s, _, _| s.move_lit(-1)),
+    ("paletteRun", |s, w, cx| s.run_typed(w, cx)),
+    ("menuClose", |s, w, cx| {
+        s.typing = None;
+        s.menu = None;
+        s.refocus(w, cx)
+    }),
+    ("fieldErase", |s, _, _| {
+        if let Some(t) = s.typing.as_mut() {
+            t.text().pop();
+        }
+    }),
+];
+
 /// The bar's menus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Menu {
@@ -258,6 +390,10 @@ enum Menu {
     Activity,
     /// Every action with its keys.
     Commands,
+    /// A tab's own menu (right click), hung under it.
+    Tab(usize),
+    /// Asking before closing what runs a program, hung under the tab.
+    Confirm(Shut),
 }
 
 /// What a bar button does when pressed: an action, or a menu hung from a corner.
@@ -273,6 +409,17 @@ enum Pick {
     Act(&'static str),
     Place(Side),
     Tab(usize),
+    Theme(usize),
+    /// A command from `commands.json`, typed at the prompt.
+    Type(usize),
+    /// A new tab in a recent folder.
+    Folder(usize),
+    Rename(usize),
+    Duplicate(usize),
+    /// Closes what's named, without asking (`true` asks first).
+    Shut(Shut, bool),
+    /// Types choice `.1` of the agent in tab `.0`.
+    Answer(usize, usize),
 }
 
 /// How narrow and how wide the side rail may be dragged.
@@ -332,23 +479,49 @@ pub fn open(cx: &mut App) {
     fonts(cx);
     // The prompt marks a shell Seesaw doesn't start (Rex's) sources from the owner's .zshrc.
     install_zsh();
+    if let Err(e) = parallax_notifications::listen(cx) {
+        log::info!("notifications: {e}");
+    }
+    // A notification clicked or answered: every window looks for the tab it came from.
+    parallax::on_app_opened(cx, |opened, cx| {
+        cx.set_global(Opened(opened.page, opened.payload));
+    });
     match live::start(cx) {
-        Ok(()) => window_for(cx),
+        Ok(()) => {
+            let restore = live::design(cx).ui.restore.clone();
+            let mut state = State::load();
+            if !restore.tabs {
+                state.tabs.clear();
+            }
+            if !restore.window {
+                state.window = None;
+            }
+            window_for(state, cx)
+        }
         Err(e) => log::error!("the bundled design doesn't parse: {e}"),
     }
     cx.activate(true);
 }
 
-/// Opens one more Seesaw window.
-fn window_for(cx: &mut App) {
-    let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
+/// The page and reply of the notification last opened, for the window that has its tab.
+#[derive(Default)]
+struct Opened(Option<String>, Option<String>);
+impl parallax::gpui::Global for Opened {}
+
+/// The window's size when nothing was saved, logical px.
+const WINDOW: [f32; 2] = [1180., 760.];
+
+/// Opens one more Seesaw window, as `state` had it (empty: one tab at the default size).
+fn window_for(state: State, cx: &mut App) {
+    let [w, h] = state.window.unwrap_or(WINDOW);
+    let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
     let options = WindowChrome::Client.options(WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         app_id: Some("dev.seesaw.Seesaw".into()),
         ..Default::default()
     });
     let opened = cx.open_window(options, move |window, cx| {
-        let app = cx.new(|cx| Seesaw::new(window, cx));
+        let app = cx.new(|cx| Seesaw::with(state, window, cx));
         cx.new(|cx| Root::new(app, window, cx))
     });
     cx.spawn(async move |_| {
@@ -382,6 +555,11 @@ fn next_theme(cx: &mut App) {
 
 impl Seesaw {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with(State::default(), window, cx)
+    }
+
+    /// A window with `state`'s tabs, rail and folders (one new tab when it has none).
+    fn with(state: State, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let look = Look::new(live::design(cx), window.scale_factor());
         look.apply(cx);
         let side = look.ui.tabs.side;
@@ -392,10 +570,16 @@ impl Seesaw {
             active: 0,
             side,
             tabs_open: true,
-            rail_w: g(58.),
+            rail_w: state.rail.map_or(g(58.), px),
             app_icons: HashMap::new(),
-            resizing: false,
+            drag: None,
             menu: None,
+            typing: None,
+            closed: Vec::new(),
+            folders: state.folders.clone(),
+            spots: Rc::new(RefCell::new(HashMap::new())),
+            states: HashMap::new(),
+            title: String::new(),
             made: 0,
             frame_shader: cx
                 .register_material_shader(include_str!("shaders/frame.wgsl"))
@@ -431,13 +615,41 @@ impl Seesaw {
                 }
             }));
         }
-        this.new_tab(window, cx);
+        // Closing the window asks first when a program runs; either way the tabs are kept for the next start.
+        let me = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            me.update(cx, |s, cx| {
+                if s.asks(Shut::Window, cx) {
+                    s.menu = Some(Menu::Confirm(Shut::Window));
+                    cx.notify();
+                    return false;
+                }
+                s.save(window, cx);
+                true
+            })
+            .unwrap_or(true)
+        });
+        cx.observe_global_in::<Opened>(window, |s, window, cx| {
+            let Opened(page, reply) = cx.global::<Opened>();
+            let (page, reply) = (page.clone().unwrap_or_default(), reply.clone());
+            s.opened(&page, reply.as_deref(), window, cx);
+        })
+        .detach();
+        for saved in &state.tabs {
+            this.open_saved(saved, window, cx);
+        }
+        if this.tabs.is_empty() {
+            this.new_tab(window, cx);
+        } else {
+            this.select(state.active, window, cx);
+        }
         this
     }
 
     /// A new pane on its own session (Rex when it's there, else a local shell).
     fn open_pane(
         &mut self,
+        folder: Option<std::path::PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<TermPane>> {
@@ -447,12 +659,16 @@ impl Seesaw {
             format!("seesaw-{}", self.made + 1)
         };
         self.made += 1;
-        let pane = open_best(default_socket(), &label, 80, 24)
+        let pane = open_best(default_socket(), folder, &label, 80, 24)
             .inspect_err(|e| log::error!("no session: {e}"))
             .ok()?;
         let (look, chords) = (self.look.clone(), self.chords.clone());
         let pane = cx.new(|cx| TermPane::new(pane, look, chords, cx));
-        cx.observe(&pane, |_, _, cx| cx.notify()).detach();
+        cx.observe_in(&pane, window, |s, pane, window, cx| {
+            s.heard(&pane, window, cx);
+            cx.notify()
+        })
+        .detach();
         cx.subscribe_in(&pane, window, |s, _, ev: &PaneEvent, window, cx| match ev {
             PaneEvent::Action(name) => s.act(name, window, cx),
         })
@@ -461,13 +677,14 @@ impl Seesaw {
     }
 
     fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(pane) = self.open_pane(window, cx) {
-            self.tabs.push(Tab {
-                root: Split::Pane(pane.clone()),
-                focused: pane,
-                zoomed: false,
-            });
-            self.select(self.tabs.len() - 1, window, cx);
+        let here = self.here(window, cx);
+        self.tab_in(here, window, cx);
+    }
+
+    /// Tab `i` when there is one.
+    fn jump(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if i < self.tabs.len() {
+            self.select(i, window, cx);
         }
     }
 
@@ -475,8 +692,10 @@ impl Seesaw {
         if i >= self.tabs.len() {
             return;
         }
+        self.remember(i, cx);
         self.tabs.remove(i);
         if self.tabs.is_empty() {
+            self.save(window, cx);
             window.remove_window();
             return;
         }
@@ -528,7 +747,8 @@ impl Seesaw {
         let Some(at) = self.focused(window, cx) else {
             return;
         };
-        let Some(new) = self.open_pane(window, cx) else {
+        let here = self.here(window, cx);
+        let Some(new) = self.open_pane(here, window, cx) else {
             return;
         };
         if let Some(t) = self.tabs.get_mut(self.active) {
@@ -603,7 +823,7 @@ impl Seesaw {
     fn act(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         match ACTIONS.iter().find(|(n, ..)| *n == name) {
             Some((.., run)) => run(self, window, cx),
-            None => log::info!("action {name} isn't built yet"),
+            None => log::warn!("no action is called {name}"),
         }
     }
 
@@ -618,6 +838,7 @@ impl Seesaw {
                     label: (*label).into(),
                     keys: caps(&self.chords, name).join(" "),
                     on: false,
+                    lit: false,
                     pick: Pick::Act(name),
                 })
         };
@@ -642,6 +863,7 @@ impl Seesaw {
                     label: (*label).into(),
                     keys: String::new(),
                     on: self.side == *side,
+                    lit: false,
                     pick: Pick::Place(*side),
                 }))
                 .collect()
@@ -663,12 +885,29 @@ impl Seesaw {
                                 let s = state_of(t);
                                 s == state || (state.is_empty() && !known(&s))
                             })
-                            .map(|(i, t)| Row::Item {
-                                icon: program(&t.focused.read(cx).names().0).1,
-                                label: t.focused.read(cx).names().0.into(),
-                                keys: String::new(),
-                                on: i == self.active,
-                                pick: Pick::Tab(i),
+                            .flat_map(|(i, t)| {
+                                let name = self.tab_name(t, cx);
+                                // A waiting agent's choices, under its tab: picking one answers it.
+                                let answers = self.choices(i, cx).into_iter().enumerate().map(
+                                    move |(c, (keys, label))| Row::Item {
+                                        icon: "chevron-right",
+                                        label: label.into(),
+                                        keys,
+                                        on: false,
+                                        lit: false,
+                                        pick: Pick::Answer(i, c),
+                                    },
+                                );
+                                let blocked = state == "blocked" && self.look.ui.tabs.answer_here;
+                                std::iter::once(Row::Item {
+                                    icon: program(&name).1,
+                                    label: name.into(),
+                                    keys: String::new(),
+                                    on: i == self.active,
+                                    lit: false,
+                                    pick: Pick::Tab(i),
+                                })
+                                .chain(answers.filter(move |_| blocked))
                             })
                             .collect();
                         let head = (!tabs.is_empty()).then(|| Row::Head(label.into()));
@@ -676,7 +915,65 @@ impl Seesaw {
                     })
                     .collect()
             }
-            Menu::Commands => ACTIONS.iter().filter_map(|(name, ..)| item(name)).collect(),
+            Menu::Commands => ACTIONS
+                .iter()
+                .filter(|(n, ..)| !TYPING.iter().any(|(t, _)| t == n))
+                .filter_map(|(name, ..)| item(name))
+                .collect(),
+            Menu::Tab(i) => {
+                // The tab's own rows wear their actions' words and icons, and act on this tab.
+                let on_tab = |name: &'static str, pick: Pick| {
+                    item(name).map(|row| match row {
+                        Row::Item {
+                            icon, label, keys, ..
+                        } => Row::Item {
+                            icon,
+                            label,
+                            keys,
+                            on: false,
+                            lit: false,
+                            pick,
+                        },
+                        other => other,
+                    })
+                };
+                [
+                    on_tab("renameTab", Pick::Rename(i)),
+                    on_tab("duplicateTab", Pick::Duplicate(i)),
+                    Some(Row::Line),
+                    on_tab("closeTab", Pick::Shut(Shut::Tab(i), true)),
+                    on_tab("closeOthers", Pick::Shut(Shut::Others(i), true)),
+                ]
+                .into_iter()
+                .flatten()
+                .collect()
+            }
+            Menu::Confirm(shut) => {
+                let t = &self.look.ui.tabs;
+                let running = match shut {
+                    Shut::Tab(i) => self.tabs.get(i).map(|t| self.tab_name(t, cx)),
+                    _ => self.tabs.iter().map(|t| self.tab_name(t, cx)).find(|n| program(n).1 != SHELL.1),
+                };
+                vec![
+                    Row::Head(t.ask.replace("{}", &running.unwrap_or_default()).into()),
+                    Row::Item {
+                        icon: "x",
+                        label: t.close.clone().into(),
+                        keys: String::new(),
+                        on: false,
+                        lit: false,
+                        pick: Pick::Shut(shut, false),
+                    },
+                    Row::Item {
+                        icon: "",
+                        label: t.keep.clone().into(),
+                        keys: String::new(),
+                        on: false,
+                        lit: false,
+                        pick: Pick::Tab(self.active),
+                    },
+                ]
+            }
         }
     }
 
@@ -689,14 +986,35 @@ impl Seesaw {
                 cx.notify()
             }
             Pick::Tab(i) => self.select(i, window, cx),
+            Pick::Theme(i) => self.use_theme(i, cx),
+            Pick::Type(i) => self.type_command(i, window, cx),
+            Pick::Folder(i) => {
+                let folder = self.folders.get(i).map(|f| crate::restore::real(f));
+                self.tab_in(folder, window, cx)
+            }
+            Pick::Rename(i) => {
+                let text = self.tabs.get(i).map(|t| self.tab_name(t, cx)).unwrap_or_default();
+                self.open_typing(Typing::Rename { tab: i, text }, window, cx)
+            }
+            Pick::Duplicate(i) => self.duplicate(i, window, cx),
+            Pick::Shut(shut, ask) => self.shut(shut, ask, window, cx),
+            Pick::Answer(i, c) => {
+                if let Some((keys, _)) = self.choices(i, cx).into_iter().nth(c)
+                    && let Some(t) = self.tabs.get(i)
+                {
+                    t.focused.read(cx).put(&keys);
+                }
+                self.select(i, window, cx)
+            }
         }
     }
 
     fn key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         let m = &k.modifiers;
-        let hit = self.chords.iter().find(|(_, c)| {
-            c.ctrl == m.control
+        let hit = self.chords.iter().find(|(name, c)| {
+            !TYPING.iter().any(|(t, _)| t == name)
+                && c.ctrl == m.control
                 && c.shift == m.shift
                 && c.alt == m.alt
                 && c.super_ == m.platform
@@ -710,17 +1028,68 @@ impl Seesaw {
 
     /// A split as sheets: a pane on its own sheet (its header, then the terminal), a run as its splits in a row or a
     /// column with the frame showing between them.
-    fn sheets(&self, split: &Split, focused: EntityId, cx: &mut Context<Self>) -> AnyElement {
+    fn sheets(
+        &self,
+        split: &Split,
+        path: Vec<usize>,
+        focused: EntityId,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         match split {
-            Split::Run(axis, kids) => div()
-                .flex()
-                .when(*axis == Axis::Down, |d| d.flex_col())
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .gap(g(2.))
-                .children(kids.iter().map(|k| self.sheets(k, focused, cx)))
-                .into_any_element(),
+            Split::Run(axis, kids) => {
+                let down = *axis == Axis::Down;
+                let last = kids.len().saturating_sub(1);
+                let mut row: Vec<AnyElement> = Vec::new();
+                for (i, (weight, kid)) in kids.iter().enumerate() {
+                    let mut at = path.clone();
+                    at.push(i);
+                    row.push(
+                        div()
+                            .flex()
+                            .flex_grow(*weight)
+                            .flex_shrink(1.)
+                            .flex_basis(px(0.))
+                            .min_w_0()
+                            .min_h_0()
+                            .child(self.sheets(kid, at, focused, cx))
+                            .into_any_element(),
+                    );
+                    // The gap after it, where the frame shows: dragged to share the run out again.
+                    if i < last {
+                        let gap = Drag::Gap(path.clone(), i);
+                        row.push(
+                            div()
+                                .id(SharedString::from(format!("gap-{path:?}-{i}")))
+                                .flex_none()
+                                .map(|d| {
+                                    if down {
+                                        d.h(g(2.)).w_full().cursor_row_resize()
+                                    } else {
+                                        d.w(g(2.)).h_full().cursor_col_resize()
+                                    }
+                                })
+                                .role(Role::Splitter)
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |s, _, window, cx| {
+                                        s.start_drag(gap.clone(), window, cx)
+                                    }),
+                                )
+                                .into_any_element(),
+                        );
+                    }
+                }
+                div()
+                    .relative()
+                    .flex()
+                    .when(down, |d| d.flex_col())
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(spot(&self.spots, Spot::Run(path)))
+                    .children(row)
+                    .into_any_element()
+            }
             Split::Pane(pane) => {
                 let r = &self.look.roles;
                 let ui = &self.look.ui;
@@ -805,10 +1174,12 @@ impl Seesaw {
                     // below). Nothing scales or pops: a pane shown again (a tab switch) just appears.
                     .transition(Props::OPACITY, motion.hover.clone());
                 div()
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
                     .flex()
+                    .child(spot(&self.spots, Spot::Pane(pane.entity_id())))
                     .child(sheet)
                     .layout_id(SharedString::from(format!("sheet-{id}")))
                     .with_transition(motion.fast_spatial)
@@ -855,6 +1226,24 @@ fn measure(seen: &Rc<Cell<[[f32; 4]; 3]>>, slot: usize) -> impl IntoElement {
                 seen.set(all);
                 window.refresh();
             }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+/// Where a pane or a run landed, kept in `spots` by its `Spot`.
+fn spot(spots: &Rc<RefCell<HashMap<Spot, [f32; 4]>>>, key: Spot) -> impl IntoElement {
+    let spots = spots.clone();
+    canvas(
+        |_, _, _| (),
+        move |b, _, _, _| {
+            let at = [
+                b.origin.x.into(),
+                b.origin.y.into(),
+                b.size.width.into(),
+                b.size.height.into(),
+            ];
+            spots.borrow_mut().insert(key.clone(), at);
         },
     )
     .absolute()
@@ -1210,7 +1599,7 @@ impl Render for Seesaw {
                 // Following the pointer while it's dragged; easing only when it opens or shuts.
                 .transition(
                     Props::OPACITY | Props::SIZE,
-                    if self.resizing {
+                    if self.drag == Some(Drag::Rail) {
                         Transition::from(Timing::new(Duration::ZERO, Cubic::new(0., 0., 1., 1.)))
                     } else {
                         spatial.clone()
@@ -1229,11 +1618,7 @@ impl Render for Seesaw {
                 .aria_label("Tab list width")
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|s, _, window, cx| {
-                        window.prevent_default();
-                        s.resizing = true;
-                        cx.notify()
-                    }),
+                    cx.listener(|s, _, window, cx| s.start_drag(Drag::Rail, window, cx)),
                 )
         });
 
@@ -1242,7 +1627,7 @@ impl Render for Seesaw {
             let focused = t.focused.entity_id();
             let zoomed = Split::Pane(t.focused.clone());
             let shown = if t.zoomed { &zoomed } else { &t.root };
-            self.sheets(shown, focused, cx)
+            self.sheets(shown, Vec::new(), focused, cx)
         });
         let pages = div()
             .relative()
@@ -1266,8 +1651,10 @@ impl Render for Seesaw {
             .on_key_down(cx.listener(|s, ev: &KeyDownEvent, window, cx| s.key(ev, window, cx)))
             .on_mouse_move(
                 cx.listener(|s, ev: &parallax::gpui::MouseMoveEvent, _, cx| {
-                    if !s.resizing {
-                        return;
+                    match s.drag.clone() {
+                        Some(Drag::Rail) => {}
+                        Some(Drag::Gap(path, i)) => return s.drag_gap(&path, i, ev, cx),
+                        None => return,
                     }
                     // From the body's inner edge on the rail's side to the pointer, less half the edge.
                     let [x, _, w, _] = s.seen.get()[SEEN_BODY];
@@ -1285,22 +1672,21 @@ impl Render for Seesaw {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|s, _, _, cx| {
-                    s.resizing = false;
+                    s.drag = None;
                     cx.notify()
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|s, _, _, cx| {
-                    s.resizing = false;
+                    s.drag = None;
                     cx.notify()
                 }),
             )
-            .capture_key_down(cx.listener(|s, ev: &KeyDownEvent, _, cx| {
-                if s.menu.is_some() && ev.keystroke.key == "escape" {
-                    s.menu = None;
-                    cx.stop_propagation();
-                    cx.notify()
+            // While typing (the palette, a tab's name) or with a menu open, the typing keys come here first.
+            .capture_key_down(cx.listener(|s, ev: &KeyDownEvent, window, cx| {
+                if s.typing.is_some() || s.menu.is_some() {
+                    s.typed(ev, window, cx)
                 }
             }))
             .child(measure(&self.seen, SEEN_BODY))
