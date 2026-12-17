@@ -228,6 +228,29 @@ impl TermPane {
         (host, path)
     }
 
+    /// The colour the program paints most of its top row in (its own ground where it paints none): the pane header
+    /// wears it, so the header and the program's first row read as one surface.
+    pub fn top_ground(&self) -> Option<Hsla> {
+        let frame = self.frame.as_ref()?;
+        let mut cover: Vec<(seesaw_vt::Rgb, u16)> = vec![(frame.bg, frame.cols)];
+        for run in frame.rows.first()? {
+            let bg = if run.look.inverse {
+                run.look.fg.unwrap_or(frame.fg)
+            } else {
+                run.look.bg.unwrap_or(frame.bg)
+            };
+            cover[0].1 = cover[0].1.saturating_sub(run.cols);
+            match cover.iter_mut().find(|(c, _)| *c == bg) {
+                Some((_, n)) => *n += run.cols,
+                None => cover.push((bg, run.cols)),
+            }
+        }
+        cover
+            .into_iter()
+            .max_by_key(|(_, n)| *n)
+            .map(|(c, _)| vt(c))
+    }
+
     /// What the tab is called and what is under its name. A shell's own `user@host:path` title becomes the folder,
     /// with the host under it; a program's title stays, with the path under it.
     pub fn names(&self) -> (String, String) {
@@ -919,8 +942,9 @@ fn paint(
     let rows = frame.rows.len().max(1);
     let cell_w = (bounds.right() - origin.x) / f32::from(frame.cols.max(1));
     let line = (bounds.bottom() - origin.y) / rows as f32;
-    // The sheet's round corners are the terminal's too (ui.json `pane.radius`).
+    // The sheet's round corners are the terminal's too (ui.json `pane.radius`); under the pane header only the bottom two.
     let r = px(look.ui.pane.radius);
+    let top = if look.ui.pane.header { px(0.) } else { r };
     let round = |cell: Bounds<Pixels>, colour: Hsla| {
         let edge = |a: Pixels, b: Pixels| (a - b).abs() < px(0.5);
         let (left, right) = (
@@ -934,8 +958,8 @@ fn paint(
         let pick = |on: bool, radius: Pixels| if on { radius } else { px(0.) };
         let mut q = fill(cell, colour);
         q.corner_radii = Corners {
-            top_left: pick(left && up, r),
-            top_right: pick(right && up, r),
+            top_left: pick(left && up, top),
+            top_right: pick(right && up, top),
             bottom_left: pick(left && down, r),
             bottom_right: pick(right && down, r),
         };
