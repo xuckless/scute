@@ -786,6 +786,13 @@ fn chords(look: &Look) -> Rc<Vec<(String, Chord)>> {
     Rc::new(chords)
 }
 
+/// The chords a terminal leaves to the window. The typing table's keys (Enter, Escape, Backspace, the arrows) work
+/// only while a menu or a field is open, so they are always the program's.
+fn grid_chords(chords: &[(String, Chord)]) -> Rc<Vec<(String, Chord)>> {
+    let typing = |name: &str| TYPING.iter().any(|(t, _)| *t == name);
+    Rc::new(chords.iter().filter(|(n, _)| !typing(n)).cloned().collect())
+}
+
 /// The theme after this one, in every window, and kept.
 fn next_theme(cx: &mut App) {
     let d = live::design(cx);
@@ -947,7 +954,7 @@ impl Seesaw {
             None => open_best(socket, folder, &label, block.as_deref(), &tuning, 80, 24),
         };
         let pane = pane.inspect_err(|e| log::error!("no session: {e}")).ok()?;
-        let (look, chords) = (self.look.clone(), self.chords.clone());
+        let (look, chords) = (self.look.clone(), grid_chords(&self.chords));
         let pane = cx.new(|cx| TermPane::new(pane, look, chords, cx));
         cx.observe_in(&pane, window, |s, pane, window, cx| {
             s.heard(&pane, window, cx);
@@ -1139,7 +1146,7 @@ impl Seesaw {
             self.side = self.look.ui.tabs.side;
         }
         for p in self.tabs.iter().flat_map(|t| t.root.panes()) {
-            let (look, chords) = (self.look.clone(), self.chords.clone());
+            let (look, chords) = (self.look.clone(), grid_chords(&self.chords));
             p.update(cx, |p, cx| p.set_look(look, chords, cx));
         }
         cx.notify();
@@ -1327,7 +1334,7 @@ impl Seesaw {
                     .chain(["newSession", "addHost"].into_iter().filter_map(&item))
                     .chain(missing)
                     .chain([Row::Line])
-                    .chain(m.sessions.iter().filter_map(&item))
+                    .chain(m.sessions.iter().map(String::as_str).filter_map(&item))
                     .chain([Row::Line])
                     .chain(m.places.iter().map(|place| Row::Item {
                         icon: SharedString::default(),
@@ -1405,7 +1412,12 @@ impl Seesaw {
                 .filter(|(n, ..)| !TYPING.iter().any(|(t, _)| t == n))
                 .filter_map(|(name, ..)| item(name))
                 .collect(),
-            Menu::Commands => m.commands.iter().filter_map(&item).collect(),
+            Menu::Commands => m
+                .commands
+                .iter()
+                .map(String::as_str)
+                .filter_map(&item)
+                .collect(),
             Menu::Tab(i) => {
                 // The tab's own rows wear their actions' words and icons, and act on this tab.
                 let on_tab = |name: &'static str, pick: Pick| {
@@ -2973,5 +2985,26 @@ impl Render for Seesaw {
             .when_some(frame, |s, m| s.backdrop(m))
             .title_bar_child(bar)
             .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_keys_reach_the_program() {
+        let (store, _) =
+            seesaw_config::store::Store::load(None).expect("the bundled design parses");
+        for platform in [Platform::Mac, Platform::Other] {
+            let (chords, bad) = store.design.ui.chords(platform);
+            assert!(bad.is_empty(), "{bad:?}");
+            let taken: Vec<_> = grid_chords(&chords)
+                .iter()
+                .filter(|(_, c)| !(c.ctrl || c.shift || c.alt || c.super_))
+                .map(|(n, c)| (n.clone(), c.key.clone()))
+                .collect();
+            assert_eq!(taken, [("fullscreen".to_owned(), "f11".to_owned())]);
+        }
     }
 }
