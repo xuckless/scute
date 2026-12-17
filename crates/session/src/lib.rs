@@ -56,10 +56,10 @@ pub enum LinkState {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Backend {
-    /// A shell on this machine (`$SHELL`, or the given program).
+    /// A shell on this machine (`$SHELL`), or the given program and its words.
     /// `cwd` is where it starts (home when `None`).
     Local {
-        program: Option<String>,
+        command: Vec<String>,
         cwd: Option<PathBuf>,
     },
     /// A Rex server at a Unix socket. The pane is the focused block of the session with `label` (or that id), made
@@ -144,9 +144,7 @@ pub enum Error {
 /// Start a pane of `cols` × `rows`. Returns once the program runs and output can flow.
 pub fn open(backend: &Backend, cols: u16, rows: u16) -> Result<Pane, Error> {
     match backend {
-        Backend::Local { program, cwd } => {
-            local::open(program.as_deref(), cwd.as_deref(), cols, rows)
-        }
+        Backend::Local { command, cwd } => local::open(command, cwd.as_deref(), cols, rows),
         Backend::Rex {
             socket,
             label,
@@ -181,7 +179,14 @@ pub fn open_best(
             Err(e) => log::warn!("Rex unavailable ({e}); using a local shell"),
         }
     }
-    open(&Backend::Local { program: None, cwd }, cols, rows)
+    open(
+        &Backend::Local {
+            command: Vec::new(),
+            cwd,
+        },
+        cols,
+        rows,
+    )
 }
 
 /// The local socket that reaches a Rex server at `endpoint`: `unix:///path` as it is, or `ssh://[user@]host` through

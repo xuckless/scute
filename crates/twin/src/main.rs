@@ -68,6 +68,7 @@ fn main() -> anyhow::Result<()> {
     };
     for at in args.iter().skip(5) {
         // `inspect` opens Parallax's layout inspector (it picks what the next click's pointer is over).
+        #[cfg(debug_assertions)]
         if at == "inspect" {
             cx.update_window(window.into(), |_, window, cx| {
                 parallax::widgets::inspector::toggle(window, cx)

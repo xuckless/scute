@@ -9,7 +9,7 @@ use crate::field::{Field, FieldEvent};
 use crate::live::{self, Live};
 use crate::look::{Look, caps, hsla};
 use crate::menu::{Place, Row};
-use crate::palette::Typing;
+use crate::palette::{Step, Typing};
 use crate::pane::{PaneEvent, TermPane};
 use crate::programs::{app_icon, first_word};
 use crate::restore::{SavedTab, State};
@@ -169,6 +169,8 @@ struct Tab {
     zoomed: bool,
     /// The name given by hand (double click, `renameTab`); `None` follows the focused pane.
     name: Option<String>,
+    /// No bell, attention or notifications from it (`muteTab`).
+    muted: bool,
 }
 
 /// What the pointer is dragging: the rail's edge, or the gap after child `.1` of the run at path `.0`.
@@ -220,7 +222,7 @@ pub struct Seesaw {
     /// Where panes and runs landed last frame, window px (x, y, w, h).
     spots: Rc<RefCell<HashMap<Spot, [f32; 4]>>>,
     /// Each pane's last state, so a change to `blocked` is told once.
-    states: HashMap<EntityId, String>,
+    states: HashMap<EntityId, (String, std::time::Instant)>,
     /// The window title last set.
     title: String,
     made: usize,
@@ -236,6 +238,8 @@ pub struct Seesaw {
     /// Each listed machine's sessions, by its place in `ui.json` `rex.hosts`; `None` while it is being reached.
     host_sessions: HashMap<usize, Option<Vec<SessionRow>>>,
     /// The field a text question is answered in, while one shows.
+    /// The command line's folder or program, until the first tab takes it.
+    launch: Option<crate::args::Launch>,
     prompt_field: Option<(Entity<Field>, Subscription)>,
     /// The windows of each Rex session opened whole, as last shown, to follow changes made elsewhere.
     followed: HashMap<String, Vec<RexWindow>>,
@@ -261,14 +265,30 @@ pub(crate) type Action = fn(&mut Seesaw, &mut Window, &mut Context<Seesaw>);
 /// Add a row and a key binding to add one; it shows in the command menu by itself.
 pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
     ("palette", "Find a command", "search", |s, w, cx| {
-        s.open_typing(
-            Typing::Palette {
-                query: String::new(),
-                lit: 0,
-            },
-            w,
-            cx,
-        )
+        s.palette(Step::Commands, String::new(), w, cx)
+    }),
+    ("goToFolder", "Go to folder", "terminal", |s, w, cx| {
+        s.palette(Step::Folder, String::new(), w, cx)
+    }),
+    ("moveTabLeft", "Move tab left", "", |s, _, cx| {
+        s.reorder(s.active, s.active.saturating_sub(1), cx)
+    }),
+    ("moveTabRight", "Move tab right", "", |s, _, cx| {
+        s.reorder(s.active, s.active + 1, cx)
+    }),
+    ("muteTab", "Mute tab", "", |s, _, cx| {
+        if let Some(t) = s.tabs.get_mut(s.active) {
+            t.muted = !t.muted;
+        }
+        cx.notify()
+    }),
+    ("markUnread", "Mark as unread", "", |s, _, cx| {
+        if let Some(t) = s.tabs.get(s.active) {
+            t.focused.update(cx, |p, cx| {
+                p.unread = true;
+                cx.notify()
+            });
+        }
     }),
     ("find", "Find", "search", |s, w, cx| {
         s.with_pane(w, cx, |p, cx| p.open_find(cx))
@@ -389,19 +409,8 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
         s.reopen(w, cx)
     }),
     ("renameTab", "Rename tab", "pen", |s, w, cx| {
-        let text = s
-            .tabs
-            .get(s.active)
-            .map(|t| s.tab_name(t, cx))
-            .unwrap_or_default();
-        s.open_typing(
-            Typing::Rename {
-                tab: s.active,
-                text,
-            },
-            w,
-            cx,
-        )
+        let name = (s.tabs.get(s.active).map(|t| s.tab_name(t, cx))).unwrap_or_default();
+        s.palette(Step::Rename(s.active), name, w, cx)
     }),
     ("duplicateTab", "Duplicate tab", "copy", |s, w, cx| {
         s.duplicate(s.active, w, cx)
@@ -477,11 +486,6 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
     ("fullscreen", "Full screen", "expand", |_, w, _| {
         w.toggle_fullscreen()
     }),
-    ("interface", "Edit the interface", "pen", |_, _, cx| {
-        if let Some(dir) = seesaw_config::store::config_dir() {
-            cx.open_with_system(&dir)
-        }
-    }),
     ("tabs", "Show or hide tabs", "sidebar", |s, _, cx| {
         s.tabs_open = !s.tabs_open;
         cx.notify()
@@ -514,6 +518,9 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
     }),
     ("shortcuts", "Keyboard shortcuts", "keyboard", |s, w, cx| {
         s.settings(Some(crate::settings::SHORTCUTS), w, cx)
+    }),
+    ("inspect", "Inspect layout", "search", |_, w, cx| {
+        parallax::widgets::inspector::toggle(w, cx)
     }),
     ("copy", "Copy", "copy", |s, w, cx| {
         s.with_pane(w, cx, |p, cx| p.copy(cx))
@@ -628,6 +635,8 @@ enum Pick {
     Shut(Shut, bool),
     /// Types choice `.1` of the agent in tab `.0`.
     Answer(usize, usize),
+    /// Goes to a known folder (`cd`) in the active pane.
+    Cd(usize),
     /// A session on the Rex server, by its place in `Seesaw::rex`.
     Session(usize),
     /// A new session on a machine from `ui.json` `rex.hosts`, or (`Some`) one of its sessions.
@@ -685,6 +694,8 @@ const FONTS: &[&[u8]] = &[
     include_bytes!("../../../assets/fonts/GeistMono-Italic.ttf"),
     include_bytes!("../../../assets/fonts/GeistMono-BoldItalic.ttf"),
     include_bytes!("../../../assets/fonts/SymbolsNerdFontMono-Regular.ttf"),
+    // Noto Color Emoji's CBDT build, renamed so an installed COLRv1 one (which GPUI can't draw) never wins.
+    include_bytes!("../../../assets/fonts/SeesawEmoji.ttf"),
 ];
 
 /// Adds the bundled type to the app's text system.
@@ -817,6 +828,7 @@ impl Seesaw {
             title: String::new(),
             made: 0,
             rex: Vec::new(),
+            launch: None,
             prompt: None,
             prompt_field: None,
             asking: None,
@@ -883,7 +895,11 @@ impl Seesaw {
         for saved in &state.tabs {
             this.open_saved(saved, window, cx);
         }
-        if this.tabs.is_empty() {
+        let launch = crate::args::launch();
+        if launch.folder.is_some() || !launch.command.is_empty() {
+            this.launch = Some(launch);
+            this.new_tab(None, window, cx);
+        } else if this.tabs.is_empty() {
             this.new_tab(None, window, cx);
         } else {
             this.select(state.active, window, cx);
@@ -918,9 +934,19 @@ impl Seesaw {
             |(socket, name, block)| (Some(socket), name, block),
         );
         let tuning = self.tuning();
-        let pane = open_best(socket, folder, &label, block.as_deref(), &tuning, 80, 24)
-            .inspect_err(|e| log::error!("no session: {e}"))
-            .ok()?;
+        // What the command line asked for runs on this machine, never in a session already doing something.
+        let pane = match self.launch.take() {
+            Some(l) => seesaw_session::open(
+                &seesaw_session::Backend::Local {
+                    command: l.command,
+                    cwd: l.folder.or(folder),
+                },
+                80,
+                24,
+            ),
+            None => open_best(socket, folder, &label, block.as_deref(), &tuning, 80, 24),
+        };
+        let pane = pane.inspect_err(|e| log::error!("no session: {e}")).ok()?;
         let (look, chords) = (self.look.clone(), self.chords.clone());
         let pane = cx.new(|cx| TermPane::new(pane, look, chords, cx));
         cx.observe_in(&pane, window, |s, pane, window, cx| {
@@ -1315,6 +1341,17 @@ impl Seesaw {
             }
             Menu::Activity => {
                 let state_of = |t: &Tab| state_of(t.focused.read(cx)).to_owned();
+                let query = match &self.typing {
+                    Some(Typing::Filter { query }) => query.clone(),
+                    _ => String::new(),
+                };
+                let a = &self.look.ui.activity;
+                let filter = Row::Typed {
+                    icon: "filter".into(),
+                    text: query.clone().into(),
+                    placeholder: a.filter.clone().into(),
+                    caret: px(self.look.ui.palette.caret),
+                };
                 programs
                     .states
                     .iter()
@@ -1328,6 +1365,9 @@ impl Seesaw {
                             .filter(|(_, t)| {
                                 let s = state_of(t);
                                 s == state || (state.is_empty() && programs.state(&s).is_none())
+                            })
+                            .filter(|(_, t)| {
+                                crate::palette::score(&query, &self.tab_name(t, cx)).is_some()
                             })
                             .flat_map(|(i, t)| {
                                 let name = self.tab_name(t, cx);
@@ -1346,7 +1386,7 @@ impl Seesaw {
                                 std::iter::once(Row::Item {
                                     icon: programs.of(&first_word(&name)).icon.clone().into(),
                                     label: name.into(),
-                                    keys: String::new(),
+                                    keys: self.ago(i),
                                     on: i == self.active,
                                     lit: false,
                                     pick: Pick::Tab(i),
@@ -1357,6 +1397,7 @@ impl Seesaw {
                         let head = (!tabs.is_empty()).then(|| Row::Head(label.to_owned().into()));
                         head.into_iter().chain(tabs)
                     })
+                    .chain([Row::Line, filter])
                     .collect()
             }
             Menu::Commands if m.commands.is_empty() => ACTIONS
@@ -1530,6 +1571,12 @@ impl Seesaw {
                 self.open_typing(Typing::Rename { tab: i, text }, window, cx)
             }
             Pick::Duplicate(i) => self.duplicate(i, window, cx),
+            Pick::Cd(i) => {
+                let folder = self.known_folders(cx).into_iter().nth(i);
+                if let Some(folder) = folder {
+                    self.cd(&folder, window, cx)
+                }
+            }
             Pick::Shut(shut, ask) => self.shut(shut, ask, window, cx),
             Pick::Answer(i, c) => {
                 if let Some((keys, _)) = self.choices(i, cx).into_iter().nth(c)
@@ -1803,6 +1850,7 @@ impl Seesaw {
                     focused,
                     zoomed: false,
                     name: None,
+                    muted: false,
                 });
             }
         }
@@ -2503,7 +2551,9 @@ impl Render for Seesaw {
                         cx.stop_propagation();
                         s.select(i, window, cx);
                         if ev.click_count() == 2 {
-                            s.act("renameTab", window, cx)
+                            let text =
+                                (s.tabs.get(i).map(|t| s.tab_name(t, cx))).unwrap_or_default();
+                            s.open_typing(Typing::Rename { tab: i, text }, window, cx)
                         }
                     }),
                 )
@@ -2643,6 +2693,10 @@ impl Render for Seesaw {
                         Press::Act(name) => s.act(name, window, cx),
                         Press::Open(m, _) => {
                             s.menu = if s.menu == Some(m) { None } else { Some(m) };
+                            // The activity menu types into its filter while it's open; the sessions menu has its field.
+                            s.typing = (s.menu == Some(Menu::Activity)).then(|| Typing::Filter {
+                                query: String::new(),
+                            });
                             if s.menu == Some(Menu::Sessions) {
                                 s.ask(Ask::Filter, "", window, cx);
                             }
@@ -2777,8 +2831,8 @@ impl Render for Seesaw {
 
         // The palette: a menu with a field on top, hung across the middle near the top of the window.
         let palette = match &self.typing {
-            Some(Typing::Palette { query, lit }) => {
-                let rows = self.palette_menu(query, *lit, cx);
+            Some(Typing::Palette { step, query, lit }) => {
+                let rows = self.palette_menu(*step, query, *lit, cx);
                 let top = window.viewport_size().height * ui.palette.top;
                 Some(div().absolute().top(top).left_1_2().child(self.menu_panel(
                     rows,

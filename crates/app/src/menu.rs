@@ -20,6 +20,7 @@ pub enum Row<T> {
     Line,
     /// A line typed in place (the palette's query): its text with the caret after it, or the placeholder when empty.
     Typed {
+        icon: SharedString,
         text: SharedString,
         placeholder: SharedString,
         caret: Pixels,
@@ -89,6 +90,7 @@ pub fn panel<T: Clone + 'static>(
                 .bg(wash(m.line))
                 .into_any_element(),
             Row::Typed {
+                icon: glyph,
                 text,
                 placeholder,
                 caret,
@@ -105,7 +107,7 @@ pub fn panel<T: Clone + 'static>(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(icon("search").color(hsla(r.ink2))),
+                        .child(icon(glyph).color(hsla(r.ink2))),
                 )
                 // The caret sits right after what's typed, or before the placeholder.
                 .child({

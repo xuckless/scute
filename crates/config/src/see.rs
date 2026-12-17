@@ -121,6 +121,24 @@ impl Show {
     }
 }
 
+/// The command with its thing to show (the first word that is neither a flag nor a flag's value) replaced by `src`:
+/// what following a link in a page writes back.
+pub fn with_source(argv: &[String], src: &str) -> Vec<String> {
+    let mut out = argv.to_vec();
+    let mut i = 1;
+    while i < out.len() {
+        match out[i].starts_with("--") {
+            true => i += if out[i].contains('=') { 1 } else { 2 },
+            false => {
+                out[i] = src.to_owned();
+                return out;
+            }
+        }
+    }
+    out.push(src.to_owned());
+    out
+}
+
 /// `--flag v` or `--flag=v` in `argv`, the last one winning.
 pub fn flag_in<'a>(argv: &'a [String], flag: &str) -> Option<&'a str> {
     let name = format!("--{flag}");
@@ -407,6 +425,26 @@ mod tests {
             };
             assert_eq!(show.flag(flag), *read, "{argv} {flag}");
             assert_eq!(show.rewrite(flag, *set).join(" "), *gives, "{argv} {flag}");
+        }
+    }
+
+    #[test]
+    fn sources_replaced() {
+        let cases: &[(&str, &str)] = &[
+            ("see page.html", "see https://x.io/"),
+            (
+                "see --rows 12 page.html --cols 70",
+                "see --rows 12 https://x.io/ --cols 70",
+            ),
+            ("see --rows=12 page.html", "see --rows=12 https://x.io/"),
+            ("see", "see https://x.io/"),
+        ];
+        for (argv, want) in cases {
+            assert_eq!(
+                with_source(&words(argv), "https://x.io/").join(" "),
+                *want,
+                "{argv}"
+            );
         }
     }
 

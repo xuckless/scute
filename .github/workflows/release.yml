@@ -22,9 +22,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: linux, os: ubuntu-24.04, command: "cargo parallax package linux --format deb --format appimage --format pacman" }
-          - { name: macos, os: macos-15, command: "cargo parallax package macos" }
-          - { name: windows, os: windows-2025, command: "cargo parallax package windows --format nsis --format wix" }
+          - { name: linux, os: ubuntu-24.04, command: "scripts/package.sh deb appimage pacman" }
+          - { name: macos, os: macos-15, command: "cd crates/app && cargo parallax package macos" }
+          - { name: windows, os: windows-2025, command: "cd crates/app && cargo parallax package windows --format nsis --format wix" }
     steps:
       - uses: actions/checkout@v4
 
@@ -49,15 +49,14 @@ jobs:
       - name: Cache
         uses: Swatinem/rust-cache@v2
 
-      - name: cargo-parallax
-        run: cargo install cargo-parallax --version "^0.10" --locked
+      - name: cargo-parallax and cargo-packager
+        run: |
+          cargo install cargo-parallax --version "^0.10" --locked
+          cargo install cargo-packager --version 0.11.8 --locked
 
-      # `see` goes into the package next to seesaw (scripts/package.sh does the same by hand).
-      - name: Build see
-        run: cargo build --release --locked -p see
-
+      # Linux goes through scripts/package.sh so that `see` sits next to seesaw; cargo parallax packs one binary.
       - name: Package
-        working-directory: crates/app
+        shell: bash
         run: ${{ matrix.command }}
 
       - name: Draft release
@@ -66,5 +65,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Seesaw ${GITHUB_REF_NAME#v}" --notes "Draft. See CHANGELOG.md."
-          find target/release/packages -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*.pkg.tar.*' -o -name '*.dmg' -o -name '*.exe' -o -name '*.msi' \) -print0 \
+          find target -maxdepth 3 -type f \( -iname 'seesaw_*.deb' -o -iname 'seesaw_*.AppImage' -o -iname 'seesaw_*.tar.gz' -o -iname 'seesaw_*.exe' -o -iname 'seesaw_*.msi' -o -iname '*.dmg' \) -print0 \
             | xargs -0 -I{} gh release upload "$GITHUB_REF_NAME" {} --clobber
