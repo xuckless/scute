@@ -50,12 +50,6 @@ fn main() -> anyhow::Result<()> {
         cx.new(|cx| Root::new(app, window, cx))
     })?;
     cx.simulate_window_scale_factor_change(window.into(), scale);
-    // TWIN_INSPECT=1 opens Parallax's layout inspector: the clicks that follow pick (and pin) what to inspect.
-    if std::env::var_os("TWIN_INSPECT").is_some() {
-        cx.update_window(window.into(), |_, window, cx| {
-            parallax::widgets::inspector::toggle(window, cx)
-        })?;
-    }
     let began = Instant::now();
     while began.elapsed().as_secs_f32() < secs {
         cx.run_until_parked();

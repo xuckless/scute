@@ -393,12 +393,11 @@ pub fn draw(ch: char, o: Point<Pixels>, m: &Metrics, colour: Hsla, window: &mut 
                 (1, 3),
             ];
             let d = (w / 4).max(1);
-            for (i, (c, r)) in DOTS
+            for (_, (c, r)) in DOTS
                 .iter()
                 .enumerate()
                 .filter(|(i, _)| bits & (1 << i) != 0)
             {
-                let _ = i;
                 let x = (w * (2 * c + 1)) / 4 - d / 2;
                 let y = (h * (2 * r + 1)) / 8 - d / 2;
                 rect(window, x, y, x + d, y + d, colour);
