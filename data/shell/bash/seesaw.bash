@@ -13,9 +13,8 @@ fi
 _seesaw_marks=1
 _seesaw_ran=
 
-# Seesaw's own setup (Starship and Sheldon in Seesaw's data folder): after the person's files so it wins.
+# Seesaw's own setup (Starship from Seesaw's data folder; Sheldon's plugins are zsh only): after the person's files so it wins.
 if [[ $SEESAW_KIT == 1 ]]; then
-  command -v sheldon >/dev/null && eval "$(sheldon source)"
   command -v starship >/dev/null && eval "$(starship init bash)"
 fi
 

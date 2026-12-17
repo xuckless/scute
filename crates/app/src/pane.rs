@@ -745,7 +745,14 @@ impl Render for TermPane {
                         .absolute()
                         .inset_0(),
                     )
-                    .children(pictures),
+                    .children(pictures)
+                    .children(crate::card::row(
+                        id,
+                        &self.place,
+                        self.term.alternate_screen(),
+                        &self.look,
+                        cx,
+                    )),
             )
     }
 }

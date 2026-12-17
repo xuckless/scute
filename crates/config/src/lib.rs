@@ -436,6 +436,13 @@ pub struct KitCard {
     pub pitch: String,
     pub switch: String,
     pub later: String,
+    /// While the kit downloads and installs.
+    pub working: String,
+    /// When it couldn't; `{why}` is filled in.
+    pub failed: String,
+    /// Agreeing to the files listed before an agent setup, and backing out.
+    pub go: String,
+    pub cancel: String,
     /// Between found things.
     pub join: String,
 }

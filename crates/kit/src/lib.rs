@@ -163,6 +163,7 @@ const STARSHIP_TOML: &str = "starship.toml";
 const SHELDON_DIR: &str = "sheldon";
 const PLUGINS_TOML: &str = "plugins.toml";
 const DOWNLOADS: &str = "downloads";
+const NU_AUTOLOAD: &str = "nushell/vendor/autoload";
 
 /// `$XDG_DATA_HOME/seesaw`, else `~/.local/share/seesaw`.
 pub fn data_dir() -> Option<PathBuf> {
@@ -318,6 +319,15 @@ pub fn install(kit: &ShellKit, roles: &Roles, data: &Path) -> std::io::Result<()
         std::fs::rename(unpack.join(&exe), bin.join(&exe))?;
     }
     std::fs::remove_dir_all(&downloads)?;
+    // Nushell can't run `starship init` at its start, so it reads the script from the kit's vendor autoload folder
+    // (the kit is on nu's XDG_DATA_DIRS when it's on).
+    let starship = bin.join(format!("starship{}", std::env::consts::EXE_SUFFIX));
+    if starship.exists() {
+        let nu = Command::new(&starship).args(["init", "nu"]).output()?;
+        let autoload = dir.join(NU_AUTOLOAD);
+        std::fs::create_dir_all(&autoload)?;
+        std::fs::write(autoload.join("starship.nu"), nu.stdout)?;
+    }
     repaint(kit, roles, data)?;
     std::fs::create_dir_all(dir.join(SHELDON_DIR))?;
     std::fs::write(dir.join(SHELDON_DIR).join(PLUGINS_TOML), sheldon_toml(kit))?;

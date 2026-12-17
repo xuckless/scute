@@ -5796,6 +5796,7 @@ dependencies = [
  "parallax-notifications",
  "parallax-style",
  "seesaw-config",
+ "seesaw-kit",
  "seesaw-session",
  "seesaw-vt",
  "serde",

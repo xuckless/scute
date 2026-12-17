@@ -47,7 +47,7 @@ _seesaw_preexec() {
 # person's own files so it wins, before our marks so they wrap its prompt.
 _seesaw_kit() {
   [[ $SEESAW_KIT == 1 ]] || return 0
-  (( $+commands[sheldon] )) && eval "$(sheldon source)"
+  (( $+commands[sheldon] )) && eval "$(sheldon --quiet source)"
   (( $+commands[starship] )) && eval "$(starship init zsh)"
 }
 

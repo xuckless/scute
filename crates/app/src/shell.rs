@@ -200,6 +200,22 @@ const ACTIONS: &[(&str, &str, &str, Action)] = &[
     ("zoomReset", "Actual text size", "", |s, w, cx| {
         s.with_pane(w, cx, |p, cx| p.zoom(0.0, cx))
     }),
+    ("shellSetup", "Set up the shell", "terminal", |_, _, cx| {
+        crate::card::set_up(cx)
+    }),
+    ("shellRemove", "Remove the shell setup", "x", |_, _, cx| {
+        crate::card::remove(cx)
+    }),
+    ("agentsSetup", "Set up agents", "sparkle", |s, _, cx| {
+        if let Some(t) = s.tabs.get(s.active) {
+            crate::card::ask(t.focused.entity_id(), crate::card::Job::Agents, cx)
+        }
+    }),
+    ("agentsRemove", "Remove the agent setup", "x", |s, _, cx| {
+        if let Some(t) = s.tabs.get(s.active) {
+            crate::card::ask(t.focused.entity_id(), crate::card::Job::RemoveAgents, cx)
+        }
+    }),
 ];
 
 /// The bar's menus.
@@ -286,7 +302,10 @@ pub fn open(cx: &mut App) {
     // The prompt marks a shell Seesaw doesn't start (Rex's) sources from the owner's .zshrc.
     install_zsh();
     match live::start(cx) {
-        Ok(()) => window_for(cx),
+        Ok(()) => {
+            crate::card::follow(cx);
+            window_for(cx)
+        }
         Err(e) => log::error!("the bundled design doesn't parse: {e}"),
     }
     cx.activate(true);

@@ -220,6 +220,10 @@ fn installs_the_pinned_tools_for_real() {
         "our config parses: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+    assert!(
+        data.join("kit/nushell/vendor/autoload/starship.nu")
+            .exists()
+    );
     uninstall(&data).expect("uninstall");
     assert!(!data.join("kit").exists());
 }
