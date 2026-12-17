@@ -655,7 +655,14 @@ impl Render for TermPane {
             })
             .flatten();
         let mut pictures = Vec::new();
+        let ground = frame.as_ref().map(|f| vt(f.bg));
         for (i, s) in self.shown.iter_mut().enumerate() {
+            let runs = s.row.checked_sub(top + 1).and_then(|r| frame.as_ref()?.rows.get(r as usize));
+            if let (Some(runs), Some(ground), false) = (runs, ground, alt) {
+                pictures.extend(crate::inlay::retold(
+                    s, runs, top, self.cell_size, font_size, ground, &look,
+                ));
+            }
             let corner = (Some(i) == follow).then_some((self.area.width, self.area.height));
             match (s.visible(top, rows_on_screen) && !alt) || corner.is_some() {
                 true => pictures.push(crate::inlay::draw(

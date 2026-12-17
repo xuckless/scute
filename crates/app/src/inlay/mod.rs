@@ -14,7 +14,8 @@ use crate::menu::{Place, Row};
 use crate::pane::TermPane;
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
-    AnyElement, App, ClickEvent, ClipboardItem, CornerShape, CursorStyle, Image, ImageFormat,
+    AnyElement, App, ClickEvent, ClipboardItem, CornerShape, CursorStyle, FontStyle, FontWeight,
+    Image, ImageFormat,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled, WeakEntity,
     Window, anchored, deferred, div, point, px,
@@ -30,6 +31,8 @@ pub struct Shown {
     pub row: u32,
     pub col: u16,
     pub show: Show,
+    /// The command as it arrived, before any change rewrote it.
+    pub first: Vec<String>,
     /// The host the command ran on, for its trust rules.
     pub host: String,
     pub body: Body,
@@ -134,6 +137,7 @@ impl Shown {
             id,
             row,
             col,
+            first: show.argv.clone(),
             show,
             host,
             body: Body::Waiting,
@@ -490,6 +494,48 @@ pub fn draw(
         .children(menu)
         .children(sizing)
         .into_any_element()
+}
+
+/// The command line, rewritten, over the row it was typed on (the one above the thing), from where its first word
+/// is in that row's `runs` to the row's end, on `ground`: the screen says what the command now is.
+#[allow(clippy::too_many_arguments)]
+pub fn retold(
+    s: &Shown,
+    runs: &[seesaw_vt::Run],
+    top: u32,
+    (cw, ch): (Pixels, Pixels),
+    font_size: Pixels,
+    ground: parallax::gpui::Hsla,
+    look: &Look,
+) -> Option<AnyElement> {
+    let first = s.first.first()?;
+    if s.show.argv == s.first || s.row == 0 || s.row - 1 < top {
+        return None;
+    }
+    let mut text: Vec<char> = Vec::new();
+    for run in runs {
+        text.resize(usize::from(run.col), ' ');
+        text.extend(run.text.chars());
+    }
+    let line: String = text.iter().collect();
+    let col = line.find(first.as_str()).map(|b| line[..b].chars().count())?;
+    Some(
+        div()
+            .absolute()
+            .left(cw * col as f32)
+            .right_0()
+            .top(ch * (s.row - 1 - top) as f32)
+            .h(ch)
+            .flex()
+            .items_center()
+            .bg(ground)
+            .font(look.mono(FontWeight::NORMAL, FontStyle::Normal))
+            .text_size(font_size)
+            .text_color(hsla(look.roles.ink))
+            .whitespace_nowrap()
+            .child(SharedString::from(quote(&s.show.argv)))
+            .into_any_element(),
+    )
 }
 
 /// The words a shown thing wears when it isn't showing: the source, and why. A click loads it when `click`.
