@@ -677,3 +677,48 @@ fn render_hold_keeps_the_last_frame() {
     let text: String = f.rows[0].iter().map(|r| r.text.as_str()).collect();
     assert!(text.starts_with("before half done"), "{text:?}");
 }
+
+#[test]
+fn anchors_follow_their_text() {
+    // (what, bytes before, anchor at screen row, bytes after, resize to cols, where it is then)
+    type Row = (
+        &'static str,
+        &'static [u8],
+        u32,
+        &'static [u8],
+        Option<u16>,
+        Option<i64>,
+    );
+    const LINES: &[u8] = b"1\r\n2\r\n3\r\n4\r\n5\r\n";
+    let rows: &[Row] = &[
+        ("stays", b"a\r\nb\r\n", 1, b"", None, Some(1)),
+        (
+            "scrolls into history",
+            b"a\r\nb\r\n",
+            1,
+            LINES,
+            None,
+            Some(1),
+        ),
+        ("reflows", b"0123456789\r\nb", 1, b"", Some(5), Some(2)),
+        (
+            "history cleared",
+            b"a\r\nb",
+            0,
+            b"1\r\n2\r\n3\r\n4\r\n5\r\n\x1b[3J",
+            None,
+            None,
+        ),
+        ("reset drops it", b"a\r\nb", 1, b"\x1bc", None, None),
+    ];
+    for (what, before, row, after, cols, want) in rows {
+        let mut t = Term::new(10, 4, 100, Replies::Drop).unwrap();
+        t.feed(before);
+        let a = t.anchor(*row, 0).unwrap();
+        t.feed(after);
+        if let Some(c) = cols {
+            t.resize(*c, 4, 8, 16).unwrap();
+        }
+        assert_eq!(t.row_of(&a).map(|(r, _)| r), *want, "{what}");
+    }
+}

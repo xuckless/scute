@@ -13,13 +13,14 @@ use libghostty_vt::effect::{
 };
 use libghostty_vt::fmt::{Format, Formatter};
 use libghostty_vt::focus::Event as FocusEvent;
+use libghostty_vt::grid_ref::TrackedGridRef;
 use libghostty_vt::key::{Action, Encoder, Event, Mods as GhosttyMods};
 use libghostty_vt::mode::Mode;
 use libghostty_vt::mouse::{
     Action as MouseAction, Button, Encoder as MouseEncoder, EncoderSize, Event as MouseEvent,
     Position,
 };
-use libghostty_vt::point::{Coordinate, Point};
+use libghostty_vt::point::{Coordinate, Point, Space};
 use libghostty_vt::render::{CellIterator, Dirty, RowIterator};
 use libghostty_vt::report::{ColorScheme, SizeReportSize};
 use libghostty_vt::screen::{CellWide, Screen};
@@ -291,6 +292,10 @@ impl OnClipboardWrite for Effects {
     }
 }
 
+/// A place in the grid that moves with its text through reflow, scrolling and scrollback trim (libghostty's
+/// tracked grid reference). It is gone once its row is: trimmed off the top, cleared, or the terminal replaced.
+pub struct Anchor(TrackedGridRef<'static>);
+
 /// Where the stream is: a Rex stream opens with a Ghostty snapshot, held until it is whole.
 enum Stage {
     /// The first bytes, held until they show whether a snapshot comes, and if so until it decodes.
@@ -473,6 +478,20 @@ impl Term {
         let y = u32::from(self.term.cursor_y().unwrap_or(0));
         let above = self.term.scrollback_rows().unwrap_or(0);
         (col, y + u32::try_from(above).unwrap_or(u32::MAX - y))
+    }
+
+    /// An anchor at a screen cell (row counted from the top of the scrollback, as `Signal::row`).
+    pub fn anchor(&self, row: u32, col: u16) -> Option<Anchor> {
+        self.term
+            .track_grid_ref(Point::Screen(Coordinate { x: col, y: row }))
+            .ok()
+            .map(Anchor)
+    }
+
+    /// Where an anchor is now, as (screen row, column); `None` once its row is gone.
+    pub fn row_of(&self, anchor: &Anchor) -> Option<(i64, u16)> {
+        let at = anchor.0.point(Space::Screen).ok()??;
+        Some((i64::from(at.y), at.x))
     }
 
     /// Bytes the terminal wants to send back to the program (answers to queries). Empty with `Replies::Drop`.
