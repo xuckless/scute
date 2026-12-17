@@ -2934,6 +2934,7 @@ dependencies = [
  "bitflags 2.13.2",
  "int-enum",
  "libghostty-vt-sys",
+ "png",
 ]
 
 [[package]]
@@ -5821,10 +5822,12 @@ dependencies = [
  "log",
  "portable-pty",
  "seesaw-vt",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite",
+ "uuid",
 ]
 
 [[package]]

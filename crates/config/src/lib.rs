@@ -335,6 +335,13 @@ pub struct Ui {
     pub inlay: InlayUi,
     pub motion: Motion,
     pub backdrop: Backdrop,
+    pub scroll: Scroll,
+    pub mouse: Mouse,
+    pub links: Links,
+    pub find: Find,
+    pub paste: Paste,
+    pub pictures: Pictures,
+    pub keyboard: Keyboard,
     pub keys: BTreeMap<String, String>,
     /// The grid every gap, inset and size of the chrome sits on, logical px.
     pub grid: f32,
@@ -349,6 +356,8 @@ pub struct Ui {
     /// What the menus call each action and its icon, by its name in `keys`; an action left out keeps its own.
     #[serde(default)]
     pub actions: BTreeMap<String, ActionLook>,
+    /// The Rex client: how it reconnects and paces itself, and the other machines the sessions menu offers.
+    pub rex: RexUi,
 }
 
 /// An action's words and icon in the menus.
@@ -550,6 +559,113 @@ impl Programs {
     pub fn state(&self, state: &str) -> Option<&State> {
         self.states.iter().find(|s| s.state == state)
     }
+}
+
+/// How Seesaw talks to Rex (`crates/session`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RexUi {
+    /// Waits before each reconnect attempt, ms; the last one repeats.
+    pub backoff_ms: Vec<u64>,
+    /// Reconnect attempts before a pane shows it is gone.
+    pub attempts: u32,
+    /// How long terminal sizes gather before one resize goes to Rex, ms.
+    pub resize_batch_ms: u64,
+    /// How often we ping the server, ms.
+    pub ping_ms: u64,
+    /// Silence after which the connection counts as dropped, ms.
+    pub silence_ms: u64,
+    /// How long the first connection may take before a local shell opens instead, ms.
+    pub connect_ms: u64,
+    /// Whether the terminal colours go to Rex too, so programs that ask see ours.
+    pub push_theme: bool,
+    /// Other machines' Rex servers, picked in the sessions menu.
+    pub hosts: Vec<Host>,
+}
+
+/// A machine with a Rex server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Host {
+    /// Its name in the sessions menu.
+    pub label: String,
+    /// `ssh://[user@]host` (through the system ssh) or `unix:///path/to/server.sock`.
+    pub endpoint: String,
+}
+
+/// The scrollback and how the view moves through it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Scroll {
+    /// Most rows kept above the screen.
+    pub scrollback: usize,
+    /// Most bytes the scrollback may take; 0 leaves it to libghostty.
+    pub scrollback_bytes: usize,
+    /// Rows the view moves per wheel row.
+    pub speed: f32,
+    /// Show the scrollbar you can grab.
+    pub bar: bool,
+    /// How long a resize settles before the program hears of it (ms).
+    pub settle: f32,
+    /// How long output rests before the scrollback is squeezed to save memory (ms).
+    pub idle: f32,
+}
+
+/// The mouse over the terminal.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Mouse {
+    /// A finished selection goes on the clipboard too (it always goes on the primary selection).
+    pub copy_on_select: bool,
+    /// The middle button pastes the primary selection.
+    pub middle_paste: bool,
+    /// The modifier that takes the mouse back from a program that reports it (`shift`, `alt`, `ctrl`, `super`).
+    pub take_back: String,
+}
+
+/// Links in the terminal: the program's own (OSC 8) and URLs or paths written as text.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Links {
+    /// The modifier held to open a link with a click (`ctrl`, `alt`, `shift`, `super`, `mod`).
+    pub open: String,
+    /// When a link underlines under the pointer: `held` (with the modifier) or `always`.
+    pub hover: String,
+    /// What a URL written as text starts with.
+    pub schemes: Vec<String>,
+}
+
+/// The find bar.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Find {
+    /// The bar's width (px).
+    pub width: f32,
+    /// How strongly matches are washed in the accent colour (0..1).
+    pub highlight: f32,
+}
+
+/// Pictures programs draw in the terminal (Kitty graphics).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pictures {
+    /// Most memory their images may take, MiB; 0 turns them off.
+    pub memory: f32,
+}
+
+/// The keyboard.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Keyboard {
+    /// Which Option keys type as Alt on a Mac: `none`, `both`, `left` or `right`.
+    pub option_as_alt: String,
+}
+
+/// Pasting.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Paste {
+    /// Ask before pasting text that could run commands (a newline outside bracketed paste).
+    pub ask_unsafe: bool,
 }
 
 /// The frame's living background (`shaders/frame.wgsl`): a cloud field, dithered where thin and ASCII where dense.
@@ -924,6 +1040,10 @@ pub struct TrustRules {
     pub video: Allow,
     pub controls: Allow,
     pub follow_links: Allow,
+    /// Programs putting text on the clipboard (OSC 52).
+    pub clipboard_write: Allow,
+    /// Programs reading the clipboard (OSC 52 `?`); a read right after a paste is always allowed.
+    pub clipboard_read: Allow,
 }
 /// One host's changes to the default rules; a rule left out keeps the default.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -935,6 +1055,8 @@ pub struct TrustOverride {
     pub video: Option<Allow>,
     pub controls: Option<Allow>,
     pub follow_links: Option<Allow>,
+    pub clipboard_write: Option<Allow>,
+    pub clipboard_read: Option<Allow>,
 }
 /// `trust.json`: the defaults, then per-host overrides.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1005,6 +1127,8 @@ impl Trust {
             video: o.video.unwrap_or(d.video),
             controls: o.controls.unwrap_or(d.controls),
             follow_links: o.follow_links.unwrap_or(d.follow_links),
+            clipboard_write: o.clipboard_write.unwrap_or(d.clipboard_write),
+            clipboard_read: o.clipboard_read.unwrap_or(d.clipboard_read),
         }
     }
 }

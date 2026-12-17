@@ -1,6 +1,8 @@
 //! One terminal pane: a session's bytes in, the grid out. libghostty parses; we draw each row's runs at their
 //! columns with GPUI's text system, and put shown things (pictures) over the rows `see` reserved for them.
 
+use crate::field::{Field, FieldEvent};
+use crate::find::Find;
 use crate::grid::paint;
 use crate::inlay::Shown;
 use crate::look::{Look, caps, to_vt, vt};
@@ -8,20 +10,25 @@ use crate::menu::{Place, Row};
 use crate::metrics::{Face, Metrics};
 use base64::Engine as _;
 use parallax::gpui::{
-    Bounds, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, HitboxBehavior, Hsla,
-    IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollEvent, Size, Styled, Task, Window,
+    AppContext as _, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler,
+    EntityInputHandler, EventEmitter, FocusHandle, HitboxBehavior, Hsla, IntoElement, KeyDownEvent,
+    KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, Render, ScrollEvent, Size, Styled, Task, UTF16Selection, Window,
     canvas, div, px,
 };
 use parallax::motion::{Curves, Timing};
 use parallax::prelude::*;
-use seesaw_config::Chord;
 use seesaw_config::see::Show;
-use seesaw_session::{Answers, Input, Output, Pane};
+use seesaw_config::{Allow, Chord, Platform};
+use seesaw_session::{Answers, Colours, Input, LinkState, Output, Pane, Remote};
+use seesaw_vt::keys::Stroke;
+use seesaw_vt::links::path_and_place;
 use seesaw_vt::scan::{Kind, fields};
-use seesaw_vt::{Frame, Pointer, Press, Replies, Surface, Term};
+use seesaw_vt::{
+    Anchor, Frame, Leave, News, Pasted, Pointer, Press, Progress, Replies, Scroll, Surface, Term,
+};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What an agent (or any program) last said about itself, from OSC 7501 or Rex's program status.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -34,6 +41,8 @@ pub struct Status {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Life {
     Running,
+    /// The link to Rex dropped; the pane comes back by itself (attempt counts from 1).
+    Reconnecting(u32),
     Exited(Option<i32>),
     Closed(String),
 }
@@ -42,6 +51,21 @@ pub enum Life {
 pub enum PaneEvent {
     /// An app action by its `ui.json` name, such as `newTab`, from the pane's menu.
     Action(&'static str),
+    /// The program rang the bell.
+    Bell,
+    /// The program asked for a desktop notification (OSC 9, OSC 777).
+    Notify { title: String, body: String },
+    /// The program's progress (OSC 9;4) changed; `Done` when it's gone.
+    Progress(Progress),
+}
+
+/// A link under the pointer: its viewport row, first and last column, and where it goes.
+#[derive(Clone, Debug, PartialEq)]
+struct Link {
+    row: u16,
+    from: u16,
+    to: u16,
+    to_url: String,
 }
 
 pub struct TermPane {
@@ -62,7 +86,34 @@ pub struct TermPane {
     pub status: Status,
     pub life: Life,
     pub place: String,
-    shown: Vec<Shown>,
+    /// What the program says of its progress (OSC 9;4), while it says anything.
+    pub progress: Option<Progress>,
+    /// The program rang or notified since the pane last had the keys.
+    pub unread: bool,
+    /// Things `see` showed, each tied to its row by an anchor that follows it through reflow and trim.
+    shown: Vec<(Anchor, Shown)>,
+    /// The find bar, while it's open.
+    find: Option<Find>,
+    _find_events: Option<parallax::gpui::Subscription>,
+    /// What gets the keys at the next draw (the find bar, or the grid when it closes).
+    hand_keys: Option<FocusHandle>,
+    /// A paste that could run commands, waiting for a yes: (text, from the primary selection).
+    asking: Option<(String, bool)>,
+    /// The link under the pointer, and the one the right-click menu is about.
+    link: Option<Link>,
+    menu_link: Option<String>,
+    /// When output last came: the caret doesn't glide while it streams.
+    streamed: Instant,
+    /// A resize waiting to settle, and the scrollback squeeze waiting for output to rest.
+    _settle: Option<Task<()>>,
+    _idle: Option<Task<()>>,
+    /// Kitty graphics images made for drawing, and the next animation frame's wake-up.
+    pictures: crate::kitty::Cache,
+    /// Text the input method is still composing, drawn underlined at the cursor.
+    preedit: Option<String>,
+    /// The animations' clock starts here.
+    born: Instant,
+    _animate: Option<Task<()>>,
     /// The caret's half of its blink: shown or not. Output brings it back at once.
     caret_on: bool,
     /// Where the right-click menu is open, if it is.
@@ -84,6 +135,11 @@ impl EventEmitter<PaneEvent> for TermPane {}
 const MENU: &[(&str, &str, &str)] = &[
     ("Copy", "copy", "copy"),
     ("Paste", "paste", "paste"),
+    ("Select all", "selectAll", ""),
+    ("Copy last output", "copyOutput", "copy"),
+    ("", "", ""),
+    ("Find", "find", "search"),
+    ("Clear", "clear", ""),
     ("", "", ""),
     ("New tab", "newTab", "plus"),
     ("Close tab", "closeTab", "x"),
@@ -103,11 +159,11 @@ impl TermPane {
         } else {
             Replies::Drop
         };
-        let mut term = Term::new(80, 24, 10_000, replies).unwrap_or_else(|e| {
+        let mut term = Term::new(80, 24, look.ui.scroll.scrollback, replies).unwrap_or_else(|e| {
             log::error!("terminal: {e:?}");
             std::process::exit(1)
         });
-        Self::colour(&mut term, &look);
+        Self::colour(&mut term, &look, pane.remote.as_ref());
         let output = pane.output.clone();
         let pump = cx.spawn(async move |this, cx| {
             while let Ok(first) = output.recv().await {
@@ -120,7 +176,7 @@ impl TermPane {
                 }
                 let alive = this.update(cx, |p, cx| {
                     for out in batch {
-                        p.take(out);
+                        p.take(out, cx);
                     }
                     cx.notify();
                 });
@@ -129,23 +185,8 @@ impl TermPane {
                 }
             }
         });
-        let period = Duration::from_millis(look.ui.prompt.blink as u64);
-        let blink = cx.spawn(async move |this, cx| {
-            if period.is_zero() {
-                return;
-            }
-            loop {
-                cx.background_executor().timer(period).await;
-                let alive = this.update(cx, |p, cx| {
-                    p.caret_on = !p.caret_on;
-                    cx.notify();
-                });
-                if alive.is_err() {
-                    break;
-                }
-            }
-        });
-        Self {
+        let blink = Self::blink(look.ui.prompt.blink, cx);
+        let mut pane = Self {
             term,
             caret_on: true,
             menu_at: None,
@@ -168,16 +209,110 @@ impl TermPane {
             status: Status::default(),
             life: Life::Running,
             shown: Vec::new(),
+            progress: None,
+            unread: false,
+            find: None,
+            _find_events: None,
+            hand_keys: None,
+            asking: None,
+            link: None,
+            menu_link: None,
+            streamed: Instant::now(),
+            _settle: None,
+            _idle: None,
+            pictures: crate::kitty::Cache::new(),
+            born: Instant::now(),
+            preedit: None,
+            _animate: None,
             _pump: pump,
-        }
+        };
+        pane.limits(cx);
+        pane
     }
 
-    fn colour(term: &mut Term, look: &Look) {
+    /// The caret's blink, a half every `period` ms; none at 0.
+    fn blink(period: f32, cx: &mut Context<Self>) -> Task<()> {
+        let period = Duration::from_millis(period as u64);
+        cx.spawn(async move |this, cx| {
+            if period.is_zero() {
+                return;
+            }
+            loop {
+                cx.background_executor().timer(period).await;
+                let alive = this.update(cx, |p, cx| {
+                    p.caret_on = !p.caret_on;
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+    }
+
+    /// The settings the terminal itself keeps: scrollback limits, and what trust lets programs do with the
+    /// clipboard on this pane's host.
+    fn limits(&mut self, cx: &mut Context<Self>) {
+        let s = &self.look.ui.scroll;
+        let bytes = (s.scrollback_bytes > 0).then_some(s.scrollback_bytes);
+        if let Err(e) = self.term.set_scrollback(s.scrollback, bytes) {
+            log::warn!("scrollback: {e:?}");
+        }
+        let option = OPTION_AS_ALT
+            .iter()
+            .find(|(n, _)| *n == self.look.ui.keyboard.option_as_alt)
+            .map_or(seesaw_vt::OptionAsAlt::False, |(_, o)| *o);
+        self.term.set_option_as_alt(option);
+        let images = (self.look.ui.pictures.memory * 1048576.) as u64;
+        if let Err(e) = self.term.set_image_limit(images) {
+            log::warn!("pictures: {e:?}");
+        }
+        let rules = crate::live::design(cx)
+            .trust
+            .rules_for(&self.whereabouts().0);
+        let leave = |a: Allow| {
+            if a == Allow::Show {
+                Leave::Allow
+            } else {
+                Leave::Deny
+            }
+        };
+        self.term
+            .set_clipboard(leave(rules.clipboard_write), leave(rules.clipboard_read));
+    }
+
+    /// The trust rule for following links on this pane's host.
+    fn follow(&self, cx: &Context<Self>) -> Allow {
+        crate::live::design(cx)
+            .trust
+            .rules_for(&self.whereabouts().0)
+            .follow_links
+    }
+
+    /// Wears the look's colours, and gives them to Rex too (`ui.json` `rex.pushTheme`).
+    fn colour(term: &mut Term, look: &Look, remote: Option<&Remote>) {
         let r = &look.roles;
         let ansi = look.ansi.map(to_vt);
         if let Err(e) = term.set_colors(to_vt(r.ink), to_vt(r.ground), to_vt(r.accent), ansi) {
             log::warn!("terminal colours: {e:?}");
         }
+        if let Some(remote) = remote.filter(|_| look.ui.rex.push_theme) {
+            remote.set_theme(&Colours {
+                foreground: r.ink.hex(),
+                background: r.ground.hex(),
+                cursor: r.accent.hex(),
+                palette: (0..)
+                    .zip(look.ansi)
+                    .map(|(i, c)| format!("{i}={}", c.hex()))
+                    .collect(),
+                scheme: if look.light { "light" } else { "dark" }.into(),
+            });
+        }
+    }
+
+    /// The Rex block behind this pane, for files, status and the rest; `None` for a local shell.
+    pub fn remote(&self) -> Option<&Remote> {
+        self.pane.remote.as_ref()
     }
 
     pub fn set_look(
@@ -186,9 +321,17 @@ impl TermPane {
         chords: Rc<Vec<(String, Chord)>>,
         cx: &mut Context<Self>,
     ) {
-        Self::colour(&mut self.term, &look);
+        Self::colour(&mut self.term, &look, self.pane.remote.as_ref());
+        if look.ui.prompt.blink != self.look.ui.prompt.blink {
+            self._blink = Self::blink(look.ui.prompt.blink, cx);
+        }
+        if let Some(f) = &self.find {
+            let l = look.clone();
+            f.field.update(cx, |f, cx| f.set_look(l, cx));
+        }
         self.chords = chords;
         self.look = look;
+        self.limits(cx);
         self.frame = None;
         cx.notify();
     }
@@ -278,19 +421,27 @@ impl TermPane {
     }
 
     /// One message from the session.
-    fn take(&mut self, out: Output) {
+    fn take(&mut self, out: Output, cx: &mut Context<Self>) {
         match out {
             Output::Bytes(b) => {
                 self.caret_on = true;
+                self.streamed = Instant::now();
+                if self.look.ui.scroll.idle > 0.0 {
+                    self.rest(cx);
+                }
                 for s in self.term.feed(&b) {
                     match s.kind {
                         Kind::See => {
-                            if let Some(show) = Show::decode(&fields(&s.body)) {
-                                self.shown.push(Shown {
+                            if let (Some(show), Some(anchor)) = (
+                                Show::decode(&fields(&s.body)),
+                                self.term.anchor(s.row, s.col),
+                            ) {
+                                let shown = Shown {
                                     row: s.row,
                                     col: s.col,
                                     show,
-                                });
+                                };
+                                self.shown.push((anchor, shown));
                             }
                         }
                         Kind::Status => self.status = status(&fields(&s.body)),
@@ -300,6 +451,30 @@ impl TermPane {
                 let reply = self.term.take_replies();
                 if !reply.is_empty() {
                     self.send(Input::Bytes(reply));
+                }
+                for news in self.term.take_news() {
+                    match news {
+                        News::Named => self.limits(cx),
+                        News::Bell => {
+                            self.unread = true;
+                            cx.emit(PaneEvent::Bell)
+                        }
+                        News::Notify { title, body } => {
+                            self.unread = true;
+                            cx.emit(PaneEvent::Notify { title, body })
+                        }
+                        News::Progress(p) => {
+                            self.progress = (p != Progress::Done).then_some(p);
+                            cx.emit(PaneEvent::Progress(p))
+                        }
+                        News::Copy {
+                            text,
+                            primary: true,
+                        } => cx.write_to_primary(ClipboardItem::new_string(text)),
+                        News::Copy { text, .. } => {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text))
+                        }
+                    }
                 }
             }
             Output::Nonce(n) => self.term.set_nonce(n),
@@ -319,9 +494,22 @@ impl TermPane {
                 self.status = Status::default()
             }
             Output::Event { .. } => {}
+            Output::Link(link) => {
+                self.life = match (link, &self.life) {
+                    (LinkState::Connected, Life::Reconnecting(_)) => Life::Running,
+                    (
+                        LinkState::Reconnecting { attempt },
+                        Life::Running | Life::Reconnecting(_),
+                    ) => Life::Reconnecting(attempt),
+                    (LinkState::Gone(why), Life::Running | Life::Reconnecting(_)) => {
+                        Life::Closed(why)
+                    }
+                    _ => self.life.clone(),
+                }
+            }
             Output::Exited(code) => self.life = Life::Exited(code),
             Output::Closed(why) => {
-                if self.life == Life::Running {
+                if matches!(self.life, Life::Running | Life::Reconnecting(_)) {
                     self.life = Life::Closed(why);
                 }
             }
@@ -341,16 +529,226 @@ impl TermPane {
 
     pub fn paste(&mut self, cx: &mut Context<Self>) {
         let text = cx.read_from_clipboard().and_then(|c| c.text());
-        self.paste_text(text);
+        self.paste_text(text, false, false, cx);
     }
 
-    fn paste_text(&mut self, text: Option<String>) {
+    /// Pastes through libghostty; text that could run commands waits for a yes when `paste.askUnsafe` is on.
+    fn paste_text(
+        &mut self,
+        text: Option<String>,
+        primary: bool,
+        sure: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(text) = text else {
             return;
         };
-        match self.term.paste(&text) {
-            Ok(bytes) => self.send(Input::Bytes(bytes)),
+        let sure = sure || !self.look.ui.paste.ask_unsafe;
+        match self.term.paste(&text, primary, sure) {
+            Ok(Pasted::Bytes(bytes)) => {
+                let _ = self.term.scroll_to_bottom();
+                self.send(Input::Bytes(bytes))
+            }
+            Ok(Pasted::Unsafe) => self.asking = Some((text, primary)),
             Err(e) => log::warn!("paste: {e:?}"),
+        }
+        cx.notify();
+    }
+
+    /// Squeezes the scrollback a step at a time once output has rested `scroll.idle` ms.
+    fn rest(&mut self, cx: &mut Context<Self>) {
+        let idle = Duration::from_millis(self.look.ui.scroll.idle as u64);
+        self._idle = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(idle).await;
+            while let Ok(true) = this.update(cx, |p, _| p.term.compress()) {
+                cx.background_executor()
+                    .timer(Duration::from_millis(1))
+                    .await;
+            }
+        }));
+    }
+
+    /// Moves the view: by prompts, rows, or to an end.
+    pub fn view(&mut self, to: Scroll, cx: &mut Context<Self>) {
+        if let Err(e) = self.term.scroll_to(to) {
+            log::warn!("scroll: {e:?}");
+        }
+        cx.notify();
+    }
+
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        let _ = self.term.select_all();
+        cx.notify();
+    }
+
+    /// Puts the last command's output on the clipboard (and leaves it selected).
+    pub fn copy_output(&mut self, cx: &mut Context<Self>) {
+        if let Ok(true) = self.term.select_last_output() {
+            self.copy(cx);
+        }
+        cx.notify();
+    }
+
+    /// Clears the screen the way the shell does (Ctrl+L) and forgets the scrollback.
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.term.clear_history();
+        if !self.term.alternate_screen() {
+            self.send(Input::Bytes(b"\x0c".to_vec()));
+        }
+        self.shown.clear();
+        cx.notify();
+    }
+
+    /// A fresh terminal, as `reset` would leave it.
+    pub fn reset(&mut self, cx: &mut Context<Self>) {
+        self.term.reset();
+        self.shown.clear();
+        self.find = None;
+        self.frame = None;
+        cx.notify();
+    }
+
+    /// Opens the find bar (or gives it the keys again).
+    pub fn open_find(&mut self, cx: &mut Context<Self>) {
+        if self.find.is_none() {
+            let look = self.look.clone();
+            let field = cx.new(|cx| Field::new("", "Find", look, cx));
+            self._find_events = Some(cx.subscribe(&field, |p, field, ev, cx| match ev {
+                FieldEvent::Change => {
+                    let needle = field.read(cx).text().to_owned();
+                    p.search(needle, cx)
+                }
+                FieldEvent::Submit => p.find_step(true, cx),
+                FieldEvent::Cancel => p.close_find(cx),
+            }));
+            self.find = Some(Find {
+                field,
+                needle: String::new(),
+                at: None,
+                total: 0,
+            });
+        }
+        self.hand_keys = self.find.as_ref().map(|f| f.field.read(cx).focus.clone());
+        cx.notify();
+    }
+
+    fn search(&mut self, needle: String, cx: &mut Context<Self>) {
+        let total = self.term.find(&needle).unwrap_or(0);
+        if let Some(f) = &mut self.find {
+            (f.needle, f.total, f.at) = (needle, total, None);
+        }
+        cx.notify();
+    }
+
+    /// Picks the next older (`older`) or newer match and scrolls to it.
+    pub fn find_step(&mut self, older: bool, cx: &mut Context<Self>) {
+        if let (Some(f), Ok(step)) = (&mut self.find, self.term.find_step(older)) {
+            f.at = step.map(|(at, _)| at);
+        }
+        cx.notify();
+    }
+
+    pub fn close_find(&mut self, cx: &mut Context<Self>) {
+        self.term.find_clear();
+        self.find = None;
+        self._find_events = None;
+        self.hand_keys = Some(self.focus.clone());
+        cx.notify();
+    }
+
+    /// The link the right-click menu is about: open it, as trust's `follow_links` allows.
+    pub fn open_link(&mut self, cx: &mut Context<Self>) {
+        let Some(to) = self.menu_link.take() else {
+            return;
+        };
+        self.go(&to, cx);
+    }
+
+    fn go(&self, to: &str, cx: &mut Context<Self>) {
+        if self.follow(cx) == Allow::Never {
+            return;
+        }
+        match self.local_path(to) {
+            Some(path) => cx.open_with_system(&path),
+            None => cx.open_url(to),
+        }
+    }
+
+    /// A link that is a path on this machine, made whole: `~` is home, a relative one is from the working folder.
+    fn local_path(&self, link: &str) -> Option<std::path::PathBuf> {
+        let (path, ..) = path_and_place(link.strip_prefix("file://").unwrap_or(link));
+        if link.contains("://") && !link.starts_with("file://") || self.via() == "rex" {
+            return None;
+        }
+        let home = std::env::var("HOME").unwrap_or_default();
+        let (_, pwd) = self.whereabouts();
+        let pwd = pwd.replacen('~', &home, 1);
+        Some(match path.strip_prefix("~/") {
+            Some(rest) => std::path::Path::new(&home).join(rest),
+            None => std::path::Path::new(&pwd).join(path),
+        })
+    }
+
+    /// Copies the right-click menu's link, whole or (`path_only`) without its `:line:col`.
+    pub fn copy_link(&mut self, path_only: bool, cx: &mut Context<Self>) {
+        let Some(to) = self.menu_link.take() else {
+            return;
+        };
+        let text = if path_only {
+            path_and_place(&to).0.to_owned()
+        } else {
+            to
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+    }
+
+    /// Types `see <path>` at the prompt for the right-click menu's link, for the person to run.
+    pub fn show_here(&mut self, cx: &mut Context<Self>) {
+        let Some(to) = self.menu_link.take() else {
+            return;
+        };
+        let line = format!("see {}", path_and_place(&to).0);
+        self.paste_text(Some(line), false, true, cx);
+    }
+
+    /// The viewport cell under a window point.
+    fn cell_under(&self, at: Point<Pixels>) -> (u16, u16) {
+        let local = at - self.origin;
+        let (w, h) = self.cell_size;
+        let cell = |v: Pixels, c: Pixels| (f32::from(v) / f32::from(c).max(1.)).max(0.) as u16;
+        (cell(local.x, w), cell(local.y, h))
+    }
+
+    /// The link under a window point, with its extent on its row.
+    fn link_under(&self, at: Point<Pixels>) -> Option<Link> {
+        let (col, row) = self.cell_under(at);
+        let schemes = &self.look.ui.links.schemes;
+        let to_url = self.term.link_at(col, row, schemes)?;
+        let same = |c: u16| self.term.link_at(c, row, schemes).as_ref() == Some(&to_url);
+        let from = (0..col)
+            .rev()
+            .take_while(|c| same(*c))
+            .last()
+            .unwrap_or(col);
+        let to = (col + 1..self.grid.0)
+            .take_while(|c| same(*c))
+            .last()
+            .unwrap_or(col);
+        Some(Link {
+            row,
+            from,
+            to,
+            to_url,
+        })
+    }
+
+    /// The pointer moved with no button down: a link under it underlines (with `links.open` held, or always).
+    fn hover(&mut self, at: Point<Pixels>, m: &Modifiers, cx: &mut Context<Self>) {
+        let shown = self.look.ui.links.hover == "always" || held(&self.look.ui.links.open, m);
+        let link = shown.then(|| self.link_under(at)).flatten();
+        if link != self.link {
+            self.link = link;
+            cx.notify();
         }
     }
 
@@ -378,18 +776,32 @@ impl TermPane {
     /// menu and a middle press pastes the primary selection, unless the program reports the mouse and Shift isn't
     /// held; everything else goes to the terminal, which selects or reports it.
     fn pointer(&mut self, what: Pointer, at: Point<Pixels>, m: &Modifiers, cx: &mut Context<Self>) {
-        let mods = mods(m);
-        let ours = !self.term.mouse_tracking() || m.shift;
+        let mut mods = mods(m);
+        let take_back = held(&self.look.ui.mouse.take_back, m);
+        let ours = !self.term.mouse_tracking() || take_back;
+        // The terminal's own rule takes Shift back; the setting may name another key, which then counts as Shift.
+        mods.shift |= take_back;
         match what {
+            Pointer::Down(Press::Left) if held(&self.look.ui.links.open, m) => {
+                if let Some(link) = self.link_under(at) {
+                    self.go(&link.to_url, cx);
+                    return;
+                }
+            }
             Pointer::Down(Press::Right) if ours => {
+                self.menu_link = self.link_under(at).map(|l| l.to_url);
                 self.menu_at = Some(at);
                 cx.notify();
                 return;
             }
-            Pointer::Down(Press::Middle) if ours => {
-                self.paste_text(cx.read_from_primary().and_then(|c| c.text()));
+            Pointer::Down(Press::Middle) if ours && self.look.ui.mouse.middle_paste => {
+                let text = cx.read_from_primary().and_then(|c| c.text());
+                self.paste_text(text, true, false, cx);
                 return;
             }
+            _ => {}
+        }
+        match what {
             Pointer::Down(_) => self.pressing = true,
             Pointer::Up(_) if !self.pressing => return,
             Pointer::Up(_) => self.pressing = false,
@@ -432,13 +844,15 @@ impl TermPane {
         if what == Pointer::Up(Press::Left)
             && let Ok(Some(text)) = self.term.selected_text()
         {
+            if self.look.ui.mouse.copy_on_select {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            }
             cx.write_to_primary(ClipboardItem::new_string(text));
         }
         cx.notify();
     }
 
-    fn key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
-        let k = &ev.keystroke;
+    fn key(&mut self, k: &Keystroke, stroke: Stroke, cx: &mut Context<Self>) {
         let m = &k.modifiers;
         let app_key = self.chords.iter().any(|(_, c)| {
             c.ctrl == m.control
@@ -450,10 +864,25 @@ impl TermPane {
         if app_key {
             return; // bubbles up to the window's shortcuts
         }
-        match self.term.encode_key(&k.key, mods(m), k.key_char.as_deref()) {
+        // Plain typing goes on to the input method, which hands back the text (dead keys, compose, IME).
+        let typing = k
+            .key_char
+            .as_deref()
+            .is_some_and(|t| !t.chars().any(char::is_control))
+            && !(m.control || m.alt || m.platform)
+            && self.term.plain_typing();
+        if typing || self.preedit.is_some() {
+            return;
+        }
+        match self
+            .term
+            .encode_stroke(stroke, &k.key, mods(m), k.key_char.as_deref())
+        {
             Ok(bytes) if !bytes.is_empty() => {
-                let _ = self.term.scroll_to_bottom();
-                let _ = self.term.clear_selection();
+                if stroke != Stroke::Release {
+                    let _ = self.term.scroll_to_bottom();
+                    let _ = self.term.clear_selection();
+                }
                 self.send(Input::Bytes(bytes));
                 cx.stop_propagation();
             }
@@ -463,7 +892,8 @@ impl TermPane {
     }
 
     fn wheel(&mut self, ev: &ScrollEvent, line: Pixels, cx: &mut Context<Self>) {
-        self.scroll_rows += f32::from(ev.delta.pixel_delta(line).y) / f32::from(line);
+        self.scroll_rows +=
+            f32::from(ev.delta.pixel_delta(line).y) / f32::from(line) * self.look.ui.scroll.speed;
         let rows = self.scroll_rows.trunc();
         if rows == 0.0 {
             return;
@@ -503,7 +933,7 @@ impl TermPane {
     }
 
     /// The pane was laid out at `bounds`: fit the grid to it and tell the session.
-    fn fit(&mut self, bounds: Bounds<Pixels>, m: &Metrics) {
+    fn fit(&mut self, bounds: Bounds<Pixels>, m: &Metrics, cx: &mut Context<Self>) {
         self.area = bounds.size;
         self.origin = bounds.origin;
         let (cols, rows) = m.fit(f32::from(bounds.size.width), f32::from(bounds.size.height));
@@ -512,9 +942,27 @@ impl TermPane {
         if (cols, rows) == self.grid {
             return;
         }
+        // The first size is the program's from the start; later ones settle.
+        let first = self.grid == (0, 0);
         self.grid = (cols, rows);
         let (w, h) = (cell_w.round() as u16, line.round() as u16);
-        // A Rex screen resizes when Rex says it did, in its stream (seesaw-vt); a local one at once.
+        // A drag sends one resize once it settles (`scroll.settle` ms).
+        let settle = Duration::from_millis(self.look.ui.scroll.settle as u64);
+        if first || settle.is_zero() {
+            self.resize_now(cols, rows, w, h);
+            return;
+        }
+        self._settle = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(settle).await;
+            let _ = this.update(cx, |p, cx| {
+                p.resize_now(cols, rows, w, h);
+                cx.notify()
+            });
+        }));
+    }
+
+    /// Sizes the screen (a local one at once, a Rex one when Rex says so) and tells the session.
+    fn resize_now(&mut self, cols: u16, rows: u16, w: u16, h: u16) {
         if self.pane.answers != Answers::Server
             && let Err(e) = self.term.resize(cols, rows, u32::from(w), u32::from(h))
         {
@@ -554,7 +1002,22 @@ impl Render for TermPane {
         }
         let metrics = self.cell(window);
         let line = px(metrics.cell().1);
+        if let Some(keys) = self.hand_keys.take() {
+            window.focus(&keys, cx);
+        }
         let focused = self.focus.is_focused(window);
+        if focused {
+            self.unread = false;
+        }
+        // Shown things follow their anchors; one whose row is gone goes too.
+        let term = &self.term;
+        self.shown.retain_mut(|(a, s)| match term.row_of(a) {
+            Some((row, col)) => {
+                (s.row, s.col) = (u32::try_from(row).unwrap_or(0), col);
+                true
+            }
+            None => false,
+        });
         let frame = self.frame.clone();
         let look = self.look.clone();
         let this = cx.entity().downgrade();
@@ -572,8 +1035,11 @@ impl Render for TermPane {
         let top = self.term.viewport_top();
         let rows_on_screen = u32::from(self.grid.1);
         // The cursor glides to its new cell (`prompt.glide` ms); it jumps under reduce motion.
+        let glide_ms = Duration::from_millis(look.ui.prompt.glide as u64);
+        // While output streams the caret jumps: gliding behind every character reads as lag.
+        let streaming = self.streamed.elapsed() < glide_ms * 2;
         let glide = Timing::new(
-            Duration::from_millis(look.ui.prompt.glide as u64),
+            if streaming { Duration::ZERO } else { glide_ms },
             Curves::EASE_OUT,
         );
         let id = cx.entity_id();
@@ -581,7 +1047,7 @@ impl Render for TermPane {
         let cursor_at = frame
             .as_ref()
             .and_then(|f| f.cursor)
-            .filter(|_| caret_on)
+            .filter(|c| caret_on || !c.blinking)
             .map(|c| {
                 (
                     window.animated(
@@ -604,23 +1070,55 @@ impl Render for TermPane {
         let shown = self
             .shown
             .iter()
+            .map(|(_, s)| s)
             .filter(|s| s.row + u32::from(s.show.rows) > top && s.row < top + rows_on_screen);
-        let pictures = shown
+        let mut pictures = shown
             .map(|s| crate::inlay::draw(s, top, self.cell_size, &look))
             .collect::<Vec<_>>();
+        pictures.extend(crate::kitty::draw(
+            &mut self.term,
+            &mut self.pictures,
+            self.cell_size,
+        ));
+        // A playing Kitty animation wakes the pane for its next frame.
+        if self._animate.is_none()
+            && let Some(wait) = self
+                .term
+                .tick_pictures(self.born.elapsed().as_millis() as u64)
+        {
+            self._animate = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(wait.max(8)))
+                    .await;
+                let _ = this.update(cx, |p, cx| {
+                    p._animate = None;
+                    cx.notify()
+                });
+            }));
+        }
 
         let me = cx.entity().downgrade();
+        let is_path = self
+            .menu_link
+            .as_deref()
+            .is_some_and(|l| self.local_path(l).is_some());
+        let link_rows = LINK_MENU
+            .iter()
+            .filter(|_| self.menu_link.is_some())
+            .filter(|(.., path)| !path || is_path)
+            .map(|(label, action, glyph, _)| (*label, *action, *glyph))
+            .chain(self.menu_link.as_ref().map(|_| ("", "", "")));
         let menu = self.menu_at.map(|at| {
-            let rows = MENU
-                .iter()
-                .map(|(label, action, glyph)| match *label {
+            let rows = link_rows
+                .chain(MENU.iter().copied())
+                .map(|(label, action, glyph)| match label {
                     "" => Row::Line,
                     _ => Row::Item {
-                        icon: (*glyph).into(),
-                        label: (*label).into(),
+                        icon: glyph.into(),
+                        label: label.into(),
                         keys: caps(&self.chords, action).join(" "),
                         on: false,
-                        pick: *action,
+                        pick: action,
                     },
                 })
                 .collect();
@@ -645,6 +1143,103 @@ impl Render for TermPane {
                 },
             )
         });
+        // A paste that could run commands asks first, in place, in the menu's words.
+        let ask = self.asking.as_ref().map(|_| {
+            let rows = std::iter::once(Row::Head("This paste can run commands".into()))
+                .chain(ASK.iter().map(|(label, yes)| Row::Item {
+                    icon: "".into(),
+                    label: (*label).into(),
+                    keys: String::new(),
+                    on: false,
+                    pick: *yes,
+                }))
+                .collect();
+            let (pick, close) = (me.clone(), me.clone());
+            crate::menu::panel(
+                "paste-ask",
+                &self.look,
+                rows,
+                Place::At(self.origin + parallax::gpui::point(px(8.), px(8.))),
+                move |yes, _, cx| {
+                    let _ = pick.update(cx, |p, cx| {
+                        if let Some((text, primary)) = p.asking.take()
+                            && yes
+                        {
+                            p.paste_text(Some(text), primary, true, cx);
+                        }
+                        cx.notify()
+                    });
+                },
+                move |_, cx| {
+                    let _ = close.update(cx, |p, cx| {
+                        p.asking = None;
+                        cx.notify()
+                    });
+                },
+            )
+        });
+        // Find matches washed in the accent, and the hovered link underlined.
+        let (cw, ch) = (f32::from(self.cell_size.0), f32::from(self.cell_size.1));
+        let mark = |row: u16, from: u16, to: u16, top_frac: f32, h: f32| {
+            div()
+                .absolute()
+                .left(px(f32::from(from) * cw))
+                .top(px((f32::from(row) + top_frac) * ch))
+                .w(px(f32::from(to.saturating_sub(from) + 1) * cw))
+                .h(px(h))
+        };
+        let wash = crate::look::hsla(look.roles.accent).opacity(look.ui.find.highlight);
+        let found = if self.find.is_some() {
+            self.term.found()
+        } else {
+            Vec::new()
+        };
+        let marks =
+            found
+                .into_iter()
+                .map(|(row, from, to)| mark(row, from, to, 0., ch).bg(wash))
+                .chain(self.link.as_ref().map(|l| {
+                    mark(l.row, l.from, l.to, 1., 1.).bg(crate::look::hsla(look.roles.ink))
+                }))
+                .collect::<Vec<_>>();
+        let bar = self.find.as_ref().map(|f| {
+            let me = me.clone();
+            crate::find::bar(f, &look, move |action, _, cx| {
+                let _ = me.update(cx, |p, cx| match action {
+                    "findNext" => p.find_step(true, cx),
+                    "findPrev" => p.find_step(false, cx),
+                    _ => p.close_find(cx),
+                });
+            })
+        });
+        let (typing, keys) = (cx.entity().downgrade(), self.focus.clone());
+        // What the input method is composing, underlined at the cursor in the grid's type.
+        let composing = self
+            .preedit
+            .clone()
+            .zip(frame.as_ref().and_then(|f| f.cursor))
+            .map(|(text, c)| {
+                div()
+                    .absolute()
+                    .left(px(f32::from(c.col) * cw))
+                    .top(px(f32::from(c.row) * ch))
+                    .h(px(ch))
+                    .flex()
+                    .items_center()
+                    .bg(crate::look::hsla(look.roles.ground))
+                    .text_color(crate::look::hsla(look.roles.ink))
+                    .font_family(SharedString::from(look.ui.kind.mono.clone()))
+                    .text_size(px(metrics.size))
+                    .underline()
+                    .child(text)
+            });
+        let pointer_shape = if self.link.is_some() {
+            Some(CursorStyle::PointingHand)
+        } else {
+            self.term
+                .pointer_shape()
+                .and_then(|s| SHAPES.iter().find(|(k, _)| *k == s).map(|(_, c)| *c))
+        };
         div()
             .id("pane")
             .track_focus(&self.focus)
@@ -653,7 +1248,22 @@ impl Render for TermPane {
             .min_w_0()
             .flex()
             .flex_col()
-            .on_key_down(cx.listener(|p, ev: &KeyDownEvent, _, cx| p.key(ev, cx)))
+            // Keys typed in the find bar bubble through here: only the grid's own go to the program.
+            .on_key_down(cx.listener(|p, ev: &KeyDownEvent, window, cx| {
+                let stroke = if ev.is_held {
+                    Stroke::Repeat
+                } else {
+                    Stroke::Press
+                };
+                if p.focus.is_focused(window) {
+                    p.key(&ev.keystroke, stroke, cx)
+                }
+            }))
+            .on_key_up(cx.listener(|p, ev: &KeyUpEvent, window, cx| {
+                if p.focus.is_focused(window) {
+                    p.key(&ev.keystroke, Stroke::Release, cx)
+                }
+            }))
             .on_scroll(cx.listener(move |p, ev: &ScrollEvent, _, cx| p.wheel(ev, line, cx)))
             .on_mouse_down(
                 MouseButton::Left,
@@ -664,6 +1274,7 @@ impl Render for TermPane {
                 cx.listener(|p, _, window, cx| window.focus(&p.focus, cx)),
             )
             .children(menu)
+            .children(ask)
             .child(
                 div()
                     .relative()
@@ -673,13 +1284,24 @@ impl Render for TermPane {
                     .child(
                         canvas(
                             move |bounds, window, cx| {
-                                let _ = this.update(cx, |p, _| p.fit(bounds, &metrics));
+                                let _ = this.update(cx, |p, cx| p.fit(bounds, &metrics, cx));
                                 window.insert_hitbox(bounds, HitboxBehavior::Normal)
                             },
                             move |bounds, hitbox, window, cx| {
                                 // Text under the pointer reads as selectable, unless the program has the mouse.
-                                if !tracking {
-                                    window.set_cursor_style(CursorStyle::IBeam, &hitbox);
+                                match pointer_shape {
+                                    Some(shape) => window.set_cursor_style(shape, &hitbox),
+                                    None if !tracking => {
+                                        window.set_cursor_style(CursorStyle::IBeam, &hitbox)
+                                    }
+                                    None => {}
+                                }
+                                if let Some(me) = typing.upgrade() {
+                                    window.handle_input(
+                                        &keys,
+                                        ElementInputHandler::new(bounds, me),
+                                        cx,
+                                    );
                                 }
                                 // A press starts over the grid; its drag and release follow wherever they go.
                                 let (down, up, moved) =
@@ -707,6 +1329,9 @@ impl Render for TermPane {
                                     move |ev: &MouseMoveEvent, phase, window, cx| {
                                         if phase.bubble() {
                                             let _ = moved.update(cx, |p, cx| {
+                                                if !p.pressing && hitbox.is_hovered(window) {
+                                                    p.hover(ev.position, &ev.modifiers, cx);
+                                                }
                                                 if p.pressing
                                                     || (p.term.mouse_tracking()
                                                         && hitbox.is_hovered(window))
@@ -733,10 +1358,189 @@ impl Render for TermPane {
                         .absolute()
                         .inset_0(),
                     )
-                    .children(pictures),
+                    .children(pictures)
+                    .children(marks)
+                    .children(composing)
+                    .children(bar),
             )
     }
 }
+
+/// The input method's view of the pane: no text of its own, only what it is composing, at the cursor.
+impl EntityInputHandler for TermPane {
+    fn text_for_range(
+        &mut self,
+        range: std::ops::Range<usize>,
+        actual: &mut Option<std::ops::Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let units: Vec<u16> = self
+            .preedit
+            .as_deref()
+            .unwrap_or("")
+            .encode_utf16()
+            .collect();
+        let r = range.start.min(units.len())..range.end.min(units.len());
+        actual.replace(r.clone());
+        Some(String::from_utf16_lossy(&units[r]))
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let end = self.preedit.as_deref().unwrap_or("").encode_utf16().count();
+        Some(UTF16Selection {
+            range: end..end,
+            reversed: false,
+        })
+    }
+
+    fn set_selected_text_range(
+        &mut self,
+        _: std::ops::Range<usize>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+    }
+
+    fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        Some(self.preedit.as_deref().unwrap_or("").encode_utf16().count())
+    }
+
+    fn marked_text_range(
+        &self,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<std::ops::Range<usize>> {
+        self.preedit.as_ref().map(|t| 0..t.encode_utf16().count())
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.preedit = None;
+        cx.notify()
+    }
+
+    /// Text the input method committed: typed, as the program hears typing.
+    fn replace_text_in_range(
+        &mut self,
+        _: Option<std::ops::Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.preedit = None;
+        if !text.is_empty() {
+            let _ = self.term.scroll_to_bottom();
+            let _ = self.term.clear_selection();
+            self.send(Input::Bytes(text.as_bytes().to_vec()));
+        }
+        cx.notify()
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<std::ops::Range<usize>>,
+        text: &str,
+        _: Option<std::ops::Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.preedit = (!text.is_empty()).then(|| text.to_owned());
+        cx.notify()
+    }
+
+    /// Where the composing text sits: the cursor's cell, so the input method's window opens beside it.
+    fn bounds_for_range(
+        &mut self,
+        _: std::ops::Range<usize>,
+        bounds: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let c = self.frame.as_ref()?.cursor?;
+        let (w, h) = self.cell_size;
+        Some(Bounds::new(
+            bounds.origin + parallax::gpui::point(w * f32::from(c.col), h * f32::from(c.row)),
+            parallax::gpui::size(w, h),
+        ))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+}
+
+/// The menu's rows over a link: (label, action, icon, only for a path). Above `MENU`.
+const LINK_MENU: &[(&str, &str, &str, bool)] = &[
+    ("Open link", "openLink", "globe", false),
+    ("Copy link", "copyLink", "copy", false),
+    ("Copy path", "copyPath", "copy", true),
+    ("Show here", "showHere", "eye", true),
+];
+
+/// `keyboard.optionAsAlt` by name.
+const OPTION_AS_ALT: &[(&str, seesaw_vt::OptionAsAlt)] = &[
+    ("none", seesaw_vt::OptionAsAlt::False),
+    ("both", seesaw_vt::OptionAsAlt::True),
+    ("left", seesaw_vt::OptionAsAlt::Left),
+    ("right", seesaw_vt::OptionAsAlt::Right),
+];
+
+/// The question a paste that could run commands asks: (label, what it does).
+const ASK: &[(&str, bool)] = &[("Paste anyway", true), ("Don't paste", false)];
+
+/// Whether the modifier a setting names (`shift`, `ctrl`, `alt`, `super`, `mod`, joined by `+`) is held.
+fn held(spec: &str, m: &Modifiers) -> bool {
+    seesaw_config::Chord::parse(&format!("{spec}+x"), Platform::current()).is_some_and(|c| {
+        (!c.ctrl || m.control)
+            && (!c.shift || m.shift)
+            && (!c.alt || m.alt)
+            && (!c.super_ || m.platform)
+    })
+}
+
+/// The pointer shape a program asked for (OSC 22), as GPUI's.
+const SHAPES: &[(seesaw_vt::Shape, CursorStyle)] = &[
+    (seesaw_vt::Shape::Pointer, CursorStyle::PointingHand),
+    (seesaw_vt::Shape::Text, CursorStyle::IBeam),
+    (seesaw_vt::Shape::Crosshair, CursorStyle::Crosshair),
+    (seesaw_vt::Shape::Grab, CursorStyle::OpenHand),
+    (seesaw_vt::Shape::Grabbing, CursorStyle::ClosedHand),
+    (seesaw_vt::Shape::Move, CursorStyle::ClosedHand),
+    (
+        seesaw_vt::Shape::NotAllowed,
+        CursorStyle::OperationNotAllowed,
+    ),
+    (seesaw_vt::Shape::NoDrop, CursorStyle::OperationNotAllowed),
+    (seesaw_vt::Shape::ContextMenu, CursorStyle::ContextualMenu),
+    (seesaw_vt::Shape::Copy, CursorStyle::DragCopy),
+    (seesaw_vt::Shape::Alias, CursorStyle::DragLink),
+    (seesaw_vt::Shape::ColResize, CursorStyle::ResizeColumn),
+    (seesaw_vt::Shape::EwResize, CursorStyle::ResizeLeftRight),
+    (seesaw_vt::Shape::EResize, CursorStyle::ResizeRight),
+    (seesaw_vt::Shape::WResize, CursorStyle::ResizeLeft),
+    (seesaw_vt::Shape::RowResize, CursorStyle::ResizeRow),
+    (seesaw_vt::Shape::NsResize, CursorStyle::ResizeUpDown),
+    (seesaw_vt::Shape::NResize, CursorStyle::ResizeUp),
+    (seesaw_vt::Shape::SResize, CursorStyle::ResizeDown),
+    (
+        seesaw_vt::Shape::NwseResize,
+        CursorStyle::ResizeUpLeftDownRight,
+    ),
+    (
+        seesaw_vt::Shape::NeswResize,
+        CursorStyle::ResizeUpRightDownLeft,
+    ),
+];
 
 /// GPUI's modifiers as the terminal's.
 fn mods(m: &Modifiers) -> seesaw_vt::keys::Mods {
