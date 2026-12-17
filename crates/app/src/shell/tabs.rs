@@ -118,35 +118,54 @@ impl Seesaw {
     fn command_rows(&self, cx: &App) -> Vec<(String, (SharedString, String, Pick))> {
         let design = live::design(cx);
         let p = &self.look.ui.palette;
-        let actions = ACTIONS
+        // `palette.first` in its order, then the ones run lately, then the rest as `ACTIONS` has them.
+        let place = |name: &str| {
+            let first = p.first.iter().position(|n| n == name);
+            let recent = self.recent.iter().position(|n| *n == name);
+            first
+                .or(recent.map(|r| p.first.len() + r))
+                .unwrap_or(usize::MAX)
+        };
+        let mut ordered: Vec<_> = ACTIONS
             .iter()
             .filter(|(n, ..)| *n != "palette" && !TYPING.iter().any(|(t, _)| t == n))
-            .map(|(name, label, glyph, _)| {
-                let own = self.look.ui.actions.get(*name);
+            .collect();
+        ordered.sort_by_key(|(n, ..)| place(n));
+        let actions = ordered.into_iter().map(|(name, label, glyph, _)| {
+            let own = self.look.ui.actions.get(*name);
+            (
+                own.map_or(*label, |a| &a.label).to_owned(),
                 (
-                    own.map_or(*label, |a| &a.label).to_owned(),
-                    (
-                        own.map_or(*glyph, |a| &a.icon).to_owned().into(),
-                        caps(&self.chords, name).join(" "),
-                        Pick::Act(name),
-                    ),
-                )
-            });
+                    if p.icons {
+                        own.map_or(*glyph, |a| &a.icon).to_owned().into()
+                    } else {
+                        SharedString::default()
+                    },
+                    caps(&self.chords, name).join(" "),
+                    Pick::Act(name),
+                ),
+            )
+        });
         let tabs = self.tabs.iter().enumerate().map(|(i, t)| {
             let name = self.tab_name(t, cx);
             let glyph = self.look.ui.programs.of(&first_word(&name)).icon.clone();
-            (name, (glyph.into(), String::new(), Pick::Tab(i)))
+            let glyph = if p.icons {
+                glyph.into()
+            } else {
+                SharedString::default()
+            };
+            (name, (glyph, String::new(), Pick::Tab(i)))
         });
         let themes = design.themes.iter().enumerate().map(|(i, t)| {
             (
                 p.theme.replace("{}", &t.name),
-                ("contrast".into(), String::new(), Pick::Theme(i)),
+                (SharedString::default(), String::new(), Pick::Theme(i)),
             )
         });
         let commands = design.commands.iter().enumerate().map(|(i, (name, c))| {
             (
                 c.does.clone(),
-                ("chevron-right".into(), name.clone(), Pick::Type(i)),
+                (SharedString::default(), name.clone(), Pick::Type(i)),
             )
         });
         let folders = self.folders.iter().enumerate().map(|(i, f)| {
@@ -172,7 +191,16 @@ impl Seesaw {
         cx: &App,
     ) -> Vec<Row<Pick>> {
         let p = &self.look.ui.palette;
-        let ranked = rank(query, self.palette_rows(step, cx), p.rows);
+        // Every match is ranked; `palette.rows` of them show, scrolled so the lit one is in view.
+        let ranked = rank(query, self.palette_rows(step, cx), usize::MAX);
+        let lit = lit.min(ranked.len().saturating_sub(1));
+        let from = (lit + 1).saturating_sub(p.rows);
+        let hints = Row::Hints(
+            [(&p.change, "paletteShortcut"), (&p.run, "paletteRun")]
+                .into_iter()
+                .map(|(words, key)| (words.clone().into(), caps(&self.chords, key).join(" ")))
+                .collect(),
+        );
         let placeholder = match step {
             Step::Commands => &p.placeholder,
             Step::Rename(_) => &p.rename,
@@ -182,23 +210,20 @@ impl Seesaw {
             icon: "search".into(),
             text: SharedString::from(query.to_owned()),
             placeholder: placeholder.clone().into(),
-            caret: parallax::gpui::px(self.look.ui.palette.caret),
+            caret: parallax::gpui::px(p.caret),
         };
-        let lit = lit.min(ranked.len().saturating_sub(1));
         std::iter::once(field)
-            .chain(
-                ranked
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, (label, (glyph, keys, pick)))| Row::Item {
-                        icon: glyph,
-                        label: label.into(),
-                        keys,
-                        on: false,
-                        lit: i == lit,
-                        pick,
-                    }),
-            )
+            .chain(ranked.into_iter().enumerate().skip(from).take(p.rows).map(
+                |(i, (label, (glyph, keys, pick)))| Row::Item {
+                    icon: glyph,
+                    label: label.into(),
+                    keys,
+                    on: false,
+                    lit: i == lit,
+                    pick,
+                },
+            ))
+            .chain([Row::Line, hints])
             .collect()
     }
 
@@ -247,11 +272,7 @@ impl Seesaw {
                 }
             }
             Some(Typing::Palette { step, query, lit }) => {
-                let rows = rank(
-                    &query,
-                    self.palette_rows(step, cx),
-                    self.look.ui.palette.rows,
-                );
+                let rows = rank(&query, self.palette_rows(step, cx), usize::MAX);
                 let at = lit.min(rows.len().saturating_sub(1));
                 match rows.into_iter().nth(at) {
                     Some((_, (.., pick))) => return self.pick(pick, window, cx),
@@ -288,9 +309,15 @@ impl Seesaw {
         }
     }
 
-    pub(super) fn move_lit(&mut self, by: isize) {
+    /// Moves the palette's lit row by `by`, within its matches.
+    pub(super) fn move_lit(&mut self, by: isize, cx: &App) {
+        let Some(Typing::Palette { step, query, lit }) = &self.typing else {
+            return;
+        };
+        let count = rank(query, self.palette_rows(*step, cx), usize::MAX).len();
+        let next = lit.saturating_add_signed(by).min(count.saturating_sub(1));
         if let Some(Typing::Palette { lit, .. }) = &mut self.typing {
-            *lit = lit.saturating_add_signed(by);
+            *lit = next;
         }
     }
 

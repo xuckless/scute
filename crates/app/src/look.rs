@@ -284,8 +284,23 @@ const CAPS: &[(fn(&Chord) -> bool, &str)] = &[
     (|c| c.super_, "⌘"),
 ];
 
+/// Keys whose cap reads as words of their own; any other key is its name with a capital.
+const KEY_WORDS: &[(&str, &str)] = &[
+    ("pageup", "Page up"),
+    ("pagedown", "Page down"),
+    ("backspace", "Backspace"),
+    ("escape", "Esc"),
+];
+
 /// The keycaps for one chord: its modifiers in order, then the key.
 pub fn keycaps(chord: &Chord) -> Vec<String> {
+    if let Some((_, word)) = KEY_WORDS.iter().find(|(k, _)| *k == chord.key) {
+        let mods = CAPS.iter().filter(|(on, _)| on(chord));
+        return mods
+            .map(|(_, cap)| (*cap).to_owned())
+            .chain([(*word).to_owned()])
+            .collect();
+    }
     let mut key = chord.key.chars();
     CAPS.iter()
         .filter(|(on, _)| on(chord))

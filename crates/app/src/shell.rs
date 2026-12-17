@@ -225,6 +225,8 @@ pub struct Seesaw {
     states: HashMap<EntityId, (String, std::time::Instant)>,
     /// The window title last set.
     title: String,
+    /// Actions run from the palette, newest first.
+    recent: Vec<&'static str>,
     made: usize,
     /// The sessions on the Rex server, read again each time the sessions menu opens.
     rex: Vec<SessionRow>,
@@ -509,8 +511,12 @@ const MENUS: &[(&str, Menu)] = &[
 /// The keys that only mean something while typing in the palette or a tab's name (their bindings are in `ui.json`
 /// `keys` too); while typing, no other key does anything.
 const TYPING: &[(&str, Action)] = &[
-    ("paletteNext", |s, _, _| s.move_lit(1)),
-    ("palettePrev", |s, _, _| s.move_lit(-1)),
+    ("paletteNext", |s, _, cx| s.move_lit(1, cx)),
+    ("palettePrev", |s, _, cx| s.move_lit(-1, cx)),
+    ("paletteShortcut", |s, w, cx| {
+        s.typing = None;
+        s.settings(Some(crate::settings::SHORTCUTS), w, cx)
+    }),
     ("paletteRun", |s, w, cx| s.run_typed(w, cx)),
     ("menuClose", |s, w, cx| {
         s.typing = None;
@@ -739,6 +745,7 @@ impl Seesaw {
             spots: Rc::new(RefCell::new(HashMap::new())),
             states: HashMap::new(),
             title: String::new(),
+            recent: Vec::new(),
             made: 0,
             rex: Vec::new(),
             launch: None,
@@ -1345,6 +1352,11 @@ impl Seesaw {
     }
 
     fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
+        // An action run from the palette comes up first next time, after `palette.first`.
+        if let (Some(Typing::Palette { .. }), Pick::Act(name)) = (&self.typing, pick) {
+            self.recent.retain(|n| *n != name);
+            self.recent.insert(0, name);
+        }
         (self.menu, self.typing) = (None, None);
         match pick {
             Pick::Act(name) => self.act(name, window, cx),
@@ -2454,11 +2466,23 @@ impl Render for Seesaw {
             Some(Typing::Palette { step, query, lit }) => {
                 let rows = self.palette_menu(*step, query, *lit, cx);
                 let top = window.viewport_size().height * ui.palette.top;
-                Some(div().absolute().top(top).left_1_2().child(self.menu_panel(
-                    rows,
-                    Place::Hang(Anchor::TopCenter),
-                    cx,
-                )))
+                // The wheel moves the lit row through every match.
+                let wheel = cx.listener(|s, ev: &parallax::gpui::ScrollEvent, window, cx| {
+                    let dy = f32::from(ev.delta.pixel_delta(window.line_height()).y);
+                    if dy != 0. {
+                        cx.stop_propagation();
+                        s.move_lit(if dy < 0. { 1 } else { -1 }, cx);
+                        cx.notify()
+                    }
+                });
+                Some(
+                    div()
+                        .absolute()
+                        .top(top)
+                        .left_1_2()
+                        .on_scroll(wheel)
+                        .child(self.menu_panel(rows, Place::Hang(Anchor::TopCenter), cx)),
+                )
             }
             _ => None,
         };

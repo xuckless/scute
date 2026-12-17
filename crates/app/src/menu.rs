@@ -38,6 +38,8 @@ pub enum Row<T> {
     },
     /// A text field on a row of its own (`field.rs`), such as the answer to a question.
     Field(AnyView),
+    /// A quiet last row of what keys do here, right-aligned: (words, keys).
+    Hints(Vec<(SharedString, String)>),
 }
 
 /// Where the panel goes.
@@ -66,6 +68,10 @@ pub fn panel<T: Clone + 'static>(
     let wash = |a: f32| look.wash(a);
     let squircle = CornerShape::Continuous;
     let pick = Rc::new(pick);
+    // The icon column shows only when some row has an icon.
+    let icons = rows
+        .iter()
+        .any(|r| matches!(r, Row::Item { icon, .. } if !icon.is_empty()));
     let rows = rows.into_iter().enumerate().map(|(i, row)| match row {
         Row::Head(words) => div()
             .h(g(m.head))
@@ -117,6 +123,25 @@ pub fn panel<T: Clone + 'static>(
                 })
             })
             .into_any_element(),
+        Row::Hints(hints) => div()
+            .h(g(m.head))
+            .px(g(m.pad_x))
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(g(m.gap))
+            .text_size(small)
+            .text_color(hsla(r.ink3))
+            .children(hints.into_iter().flat_map(|(words, keys)| {
+                [
+                    div().child(words).into_any_element(),
+                    div()
+                        .text_color(hsla(r.ink2))
+                        .child(keys)
+                        .into_any_element(),
+                ]
+            }))
+            .into_any_element(),
         Row::Field(field) => div()
             .h(g(m.row))
             .px(g(m.pad_x))
@@ -152,17 +177,19 @@ pub fn panel<T: Clone + 'static>(
                     cx.stop_propagation();
                     pick(value.clone(), window, cx)
                 })
-                .child(
-                    div()
-                        .flex_none()
-                        .size(g(m.icon))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(!glyph.is_empty(), |d| {
-                            d.child(icon(glyph).color(hsla(r.ink2)))
-                        }),
-                )
+                .when(icons, |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .size(g(m.icon))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(!glyph.is_empty(), |d| {
+                                d.child(icon(glyph).color(hsla(r.ink2)))
+                            }),
+                    )
+                })
                 .child(
                     div()
                         .flex_1()
