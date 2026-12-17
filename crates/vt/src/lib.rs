@@ -3,6 +3,7 @@
 
 pub mod keys;
 pub mod links;
+pub mod pictures;
 pub mod scan;
 
 use libghostty_vt::color::{Palette, Rgb as GhosttyRgb};
@@ -173,6 +174,9 @@ pub struct Frame {
     pub cursor_color: Option<Rgb>,
     /// Each row's selected columns, both ends included.
     pub selected: Vec<Option<(u16, u16)>>,
+    /// Rows after the screen's own in `rows` (one while looking back), for scrolling by pixels: the view can
+    /// stand part of a row lower, the next one showing under it.
+    pub below: u16,
 }
 
 /// Something the program asked for that the app acts on: drained with `Term::take_news` after each feed.
@@ -487,7 +491,11 @@ impl Term {
         };
         Ok(Self {
             term: configure(Terminal::new(cols, rows)?, &setup, replies)?,
-            render: RenderState::new()?,
+            render: {
+                let mut r = RenderState::new()?;
+                r.set_overscan(libghostty_vt::render::Overscan { above: 0, below: 1 })?;
+                r
+            },
             rows: RowIterator::new()?,
             cells: CellIterator::new()?,
             drawn: Vec::new(),
@@ -572,6 +580,24 @@ impl Term {
         for piece in self.scanner.push(bytes) {
             match piece {
                 Piece::Bytes(b) => self.term.vt_write(&b),
+                // Pictures in iTerm2's and Sixel's protocols become Kitty's, written where they stood.
+                Piece::Signal {
+                    kind: Kind::Iterm,
+                    body,
+                } => {
+                    if let Some(cmd) = pictures::iterm(&body) {
+                        self.term.vt_write(&cmd);
+                    }
+                }
+                Piece::Signal {
+                    kind: Kind::Sixel,
+                    body,
+                } => {
+                    if let Some((w, h, rgba)) = pictures::sixel(&body) {
+                        self.term
+                            .vt_write(&pictures::kitty(w, h, &rgba, (None, None)));
+                    }
+                }
                 Piece::Signal { kind, body } => {
                     // Rex's resize sits in the stream exactly where the size changed: applied here, in order, our
                     // screen stays in step with Rex's byte for byte. Sizing ahead of it (when we asked) reflowed
@@ -877,6 +903,13 @@ impl Term {
             .apply(&mut self.gesture, &self.term, cell, geometry)?;
         self.term.set_selection(sel)?;
         Ok(self.wants_autoscroll())
+    }
+
+    /// True when the wheel moves our own history (the program neither reports the mouse nor asked for arrows
+    /// on its alternate screen).
+    pub fn wheel_is_ours(&self) -> bool {
+        let arrows = self.alternate_screen() && self.term.mode(Mode::ALT_SCROLL).unwrap_or(false);
+        !self.mouse_tracking() && !arrows
     }
 
     /// What one wheel step at a surface point sends the program, if it wants it: a wheel press and release when it
@@ -1213,6 +1246,18 @@ impl Term {
             .filter(|s| *s != libghostty_vt::mouse::Shape::Default)
     }
 
+    /// How selecting by pointer goes: what ends a word for a double-click (and its drags), and how close two
+    /// clicks come to count as one double- or triple-click.
+    pub fn set_selecting(&mut self, word_breaks: &str, click: std::time::Duration) -> Result<()> {
+        let breaks: Vec<char> = word_breaks.chars().collect();
+        self.press
+            .set_word_boundary_codepoints(&breaks)?
+            .set_repeat_interval(click)?;
+        self.drag.set_word_boundary_codepoints(&breaks)?;
+        self.tick.set_word_boundary_codepoints(&breaks)?;
+        Ok(())
+    }
+
     /// Which Option keys type as Alt on a Mac.
     pub fn set_option_as_alt(&mut self, o: OptionAsAlt) {
         self.setup.option_as_alt = o;
@@ -1438,6 +1483,7 @@ impl Term {
             cursor,
             cursor_color: colors.cursor.map(Rgb::from),
             selected,
+            below: snap.overscan()?.below,
         }))
     }
 }

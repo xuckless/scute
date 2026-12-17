@@ -15,9 +15,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .find(|a| *a != "local")
         .map_or("lane-rex-probe", String::as_str);
     let pane = match args.first().map(String::as_str) {
-        Some("local") => open(&Backend::Local { program: None }, cols, rows)?,
+        Some("local") => open(
+            &Backend::Local {
+                program: None,
+                cwd: None,
+            },
+            cols,
+            rows,
+        )?,
         _ => open_best(
             default_socket(),
+            None,
             label,
             None,
             &Tuning::default(),

@@ -70,6 +70,7 @@ pub fn paint(
     focused: bool,
     cursor_at: Option<(f32, f32)>,
     span: (u64, u64, u64),
+    lift: Pixels,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -81,7 +82,8 @@ pub fn paint(
     let (w, h) = (m.w as f32, m.h as f32);
     // Device px → logical, from the grid's corner (itself on a device pixel).
     let ox = (f32::from(bounds.origin.x) * s).round();
-    let oy = (f32::from(bounds.origin.y) * s).round();
+    // Scrolled by pixels, the rows stand `lift` higher and the row after the screen's own (`frame.below`) shows.
+    let oy = ((f32::from(bounds.origin.y) - f32::from(lift)) * s).round();
     let at = |x: f32, y: f32| point(px((ox + x) / s), px((oy + y) / s));
     let (right, bottom) = (
         f32::from(bounds.right()) * s - ox,
