@@ -83,7 +83,7 @@ pub fn open(backend: &Backend, cols: u16, rows: u16) -> Result<Pane, Error> {
     match backend {
         Backend::Local { program, cwd } => {
             local::open(program.as_deref(), cwd.as_deref(), cols, rows)
-        },
+        }
         Backend::Rex { socket, label } => rex::open(socket, label, cols, rows),
     }
 }

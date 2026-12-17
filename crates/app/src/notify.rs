@@ -27,9 +27,10 @@ pub fn choices<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<(String, Str
     for line in lines {
         let rest = line.trim_start_matches(|c: char| !c.is_alphanumeric());
         let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-        let label = rest[digits.len()..]
-            .strip_prefix(['.', ')'])
-            .map(|l| l.trim().trim_end_matches(|c: char| !c.is_alphanumeric() && c != ')'));
+        let label = rest[digits.len()..].strip_prefix(['.', ')']).map(|l| {
+            l.trim()
+                .trim_end_matches(|c: char| !c.is_alphanumeric() && c != ')')
+        });
         let n: Option<usize> = digits.parse().ok();
         match (n, label) {
             (Some(n), Some(label)) if !label.is_empty() => {

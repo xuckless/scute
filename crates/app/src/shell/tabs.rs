@@ -2,25 +2,47 @@
 //! a tab's new name), closing with a question when a program runs, reopening, splits by direction and weight, agents
 //! waiting for an answer, and the state kept for the next start.
 
-use super::{ACTIONS, Axis, Drag, Menu, Pick, Seesaw, Shut, Split, Spot, Tab, TYPING};
+use super::{ACTIONS, Axis, Drag, Menu, Pick, Seesaw, Shut, Split, Spot, TYPING, Tab};
 use crate::live;
 use crate::look::caps;
-use crate::menu::Row;
+use crate::menu::{Place, Row};
 use crate::notify::{choices, tell};
 use crate::palette::{Typing, rank, type_into};
 use crate::pane::TermPane;
 use crate::programs::{SHELL, program};
 use crate::restore::{Saved, SavedTab, State, real};
 use parallax::gpui::{
-    App, Context, Entity, KeyDownEvent, MouseMoveEvent, SharedString, Window,
+    AnyElement, App, Context, Entity, KeyDownEvent, MouseMoveEvent, SharedString, Window,
 };
 
 impl Seesaw {
-    /// Every row the palette can show, before ranking: (what it reads, (icon, keys, pick)).
-    pub(super) fn palette_rows(
+    /// A menu of ours, picking into `pick`; a press outside closes it (and the palette).
+    pub(super) fn menu_panel(
         &self,
-        cx: &App,
-    ) -> Vec<(String, (&'static str, String, Pick))> {
+        rows: Vec<Row<Pick>>,
+        place: Place,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (pick, close) = (cx.entity().downgrade(), cx.entity().downgrade());
+        crate::menu::panel(
+            "menu",
+            &self.look,
+            rows,
+            place,
+            move |p, window, cx| {
+                let _ = pick.update(cx, |s, cx| s.pick(p, window, cx));
+            },
+            move |window, cx| {
+                let _ = close.update(cx, |s, cx| {
+                    (s.menu, s.typing) = (None, None);
+                    s.refocus(window, cx)
+                });
+            },
+        )
+    }
+
+    /// Every row the palette can show, before ranking: (what it reads, (icon, keys, pick)).
+    pub(super) fn palette_rows(&self, cx: &App) -> Vec<(String, (&'static str, String, Pick))> {
         let design = live::design(cx);
         let p = &self.look.ui.palette;
         let actions = ACTIONS
@@ -73,16 +95,19 @@ impl Seesaw {
         };
         let lit = lit.min(ranked.len().saturating_sub(1));
         std::iter::once(field)
-            .chain(ranked.into_iter().enumerate().map(|(i, (label, (glyph, keys, pick)))| {
-                Row::Item {
-                    icon: glyph,
-                    label: label.into(),
-                    keys,
-                    on: false,
-                    lit: i == lit,
-                    pick,
-                }
-            }))
+            .chain(
+                ranked
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (label, (glyph, keys, pick)))| Row::Item {
+                        icon: glyph,
+                        label: label.into(),
+                        keys,
+                        on: false,
+                        lit: i == lit,
+                        pick,
+                    }),
+            )
             .collect()
     }
 
@@ -182,7 +207,13 @@ impl Seesaw {
     }
 
     /// Closes what `shut` names; with `ask`, first asks in place when it would end a program.
-    pub(super) fn shut(&mut self, shut: Shut, ask: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn shut(
+        &mut self,
+        shut: Shut,
+        ask: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if ask && self.asks(shut, cx) {
             self.menu = Some(Menu::Confirm(shut));
             cx.notify();
@@ -258,8 +289,18 @@ impl Seesaw {
     }
 
     /// Opens a saved tab: its panes in their folders, split as they were.
-    pub(super) fn open_saved(&mut self, saved: &SavedTab, window: &mut Window, cx: &mut Context<Self>) {
-        fn build(s: &Saved, me: &mut Seesaw, window: &mut Window, cx: &mut Context<Seesaw>) -> Option<Split> {
+    pub(super) fn open_saved(
+        &mut self,
+        saved: &SavedTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        fn build(
+            s: &Saved,
+            me: &mut Seesaw,
+            window: &mut Window,
+            cx: &mut Context<Seesaw>,
+        ) -> Option<Split> {
             let (axis, kids) = match s {
                 Saved::Pane(dir) => {
                     return me.open_pane(Some(real(dir)), window, cx).map(Split::Pane);
@@ -325,7 +366,13 @@ impl Seesaw {
     }
 
     /// The nearest pane from the focused one in a direction (`dx`, `dy` of -1, 0 or 1), by where they are on screen.
-    pub(super) fn focus_toward(&mut self, dx: f32, dy: f32, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_toward(
+        &mut self,
+        dx: f32,
+        dy: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(at) = self.focused(window, cx) else {
             return;
         };
@@ -338,7 +385,11 @@ impl Seesaw {
         let Some((cx0, cy0)) = centre(&at) else {
             return;
         };
-        let panes = self.tabs.get(self.active).map(|t| t.root.panes()).unwrap_or_default();
+        let panes = self
+            .tabs
+            .get(self.active)
+            .map(|t| t.root.panes())
+            .unwrap_or_default();
         let best = panes
             .into_iter()
             .filter(|p| *p != at)
@@ -357,7 +408,13 @@ impl Seesaw {
     }
 
     /// Moves the focused pane's edge toward `toward` (+1 right or down, -1 left or up) along `axis` by `splits.step`.
-    pub(super) fn grow(&mut self, axis: Axis, toward: isize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn grow(
+        &mut self,
+        axis: Axis,
+        toward: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some((_, mut path)) = self.focused_path(window, cx) else {
             return;
         };
@@ -385,7 +442,13 @@ impl Seesaw {
     }
 
     /// The gap after child `i` of the run at `path` follows the pointer.
-    pub(super) fn drag_gap(&mut self, path: &[usize], i: usize, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+    pub(super) fn drag_gap(
+        &mut self,
+        path: &[usize],
+        i: usize,
+        ev: &MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) {
         let least = self.look.ui.splits.least;
         let Some([x, y, w, h]) = self.spots.borrow().get(&Spot::Run(path.to_vec())).copied() else {
             return;
@@ -406,7 +469,8 @@ impl Seesaw {
         let total: f32 = kids.iter().map(|(w, _)| *w).sum();
         let before: f32 = kids[..i].iter().map(|(w, _)| *w).sum();
         let pair = kids[i].0 + kids[i + 1].0;
-        let want = ((at - from) / length * total - before).clamp(least * total, pair - least * total);
+        let want =
+            ((at - from) / length * total - before).clamp(least * total, pair - least * total);
         if pair > 2. * least * total {
             kids[i].0 = want;
             kids[i + 1].0 = pair - want;
@@ -463,7 +527,12 @@ impl Seesaw {
     }
 
     /// A pane's state changed: an agent now waiting tells you, when you can't see it.
-    pub(super) fn heard(&mut self, pane: &Entity<TermPane>, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn heard(
+        &mut self,
+        pane: &Entity<TermPane>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let p = pane.read(cx);
         let (state, message) = (p.status.state.clone(), p.status.message.clone());
         let was = self.states.insert(pane.entity_id(), state.clone());
@@ -491,7 +560,13 @@ impl Seesaw {
     }
 
     /// A notification of ours was clicked or answered: show its tab, type the answer.
-    pub(super) fn opened(&mut self, page: &str, reply: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn opened(
+        &mut self,
+        page: &str,
+        reply: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let found = self.tabs.iter().enumerate().find_map(|(i, t)| {
             t.root
                 .panes()
@@ -534,7 +609,12 @@ impl Seesaw {
     }
 
     /// Opens a new tab in `folder`.
-    pub(super) fn tab_in(&mut self, folder: Option<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn tab_in(
+        &mut self,
+        folder: Option<std::path::PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(pane) = self.open_pane(folder, window, cx) {
             self.tabs.push(Tab {
                 root: Split::Pane(pane.clone()),
@@ -562,10 +642,14 @@ impl Seesaw {
         }
     }
 
-    pub(super) fn open_typing(&mut self, typing: Typing, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_typing(
+        &mut self,
+        typing: Typing,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.menu = None;
         self.typing = Some(typing);
         self.refocus(window, cx);
     }
 }
-

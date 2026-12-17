@@ -339,7 +339,11 @@ impl TermPane {
 
     /// The screen's last `n` rows as text, for an agent's choices.
     pub fn last_lines(&self, n: usize) -> Vec<String> {
-        let rows = self.frame.as_ref().map(|f| f.rows.as_slice()).unwrap_or_default();
+        let rows = self
+            .frame
+            .as_ref()
+            .map(|f| f.rows.as_slice())
+            .unwrap_or_default();
         rows[rows.len().saturating_sub(n)..]
             .iter()
             .map(|runs| runs.iter().map(|r| r.text.as_str()).collect())

@@ -4,12 +4,12 @@
 mod tabs;
 
 use crate::live::{self, Live};
-use crate::palette::Typing;
-use crate::restore::{SavedTab, State};
 use crate::look::{Look, caps, hsla};
 use crate::menu::{Place, Row};
+use crate::palette::Typing;
 use crate::pane::{PaneEvent, TermPane};
 use crate::programs::{SHELL, STATES, app_icon, first_word, program};
+use crate::restore::{SavedTab, State};
 use parallax::gpui::{
     Anchor, AnyElement, App, AppContext, Bounds, Context, CornerShape, CustomMaterial, Entity,
     EntityId, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
@@ -75,7 +75,8 @@ impl Split {
             Split::Run(along, kids) => {
                 let mut new = new;
                 for i in 0..kids.len() {
-                    if *along == axis && matches!(&kids[i].1, Split::Pane(p) if p.entity_id() == at) {
+                    if *along == axis && matches!(&kids[i].1, Split::Pane(p) if p.entity_id() == at)
+                    {
                         kids[i].0 /= 2.;
                         let half = kids[i].0;
                         kids.insert(i + 1, (half, Split::Pane(new)));
@@ -249,8 +250,19 @@ const ACTIONS: &[(&str, &str, &str, Action)] = &[
         s.reopen(w, cx)
     }),
     ("renameTab", "Rename tab", "pen", |s, w, cx| {
-        let text = s.tabs.get(s.active).map(|t| s.tab_name(t, cx)).unwrap_or_default();
-        s.open_typing(Typing::Rename { tab: s.active, text }, w, cx)
+        let text = s
+            .tabs
+            .get(s.active)
+            .map(|t| s.tab_name(t, cx))
+            .unwrap_or_default();
+        s.open_typing(
+            Typing::Rename {
+                tab: s.active,
+                text,
+            },
+            w,
+            cx,
+        )
     }),
     ("duplicateTab", "Duplicate tab", "copy", |s, w, cx| {
         s.duplicate(s.active, w, cx)
@@ -403,6 +415,18 @@ enum Press {
     Open(Menu, Anchor),
 }
 
+/// A tab being dragged, by its focused pane (its index changes as it moves).
+#[derive(Clone, Copy)]
+struct DragTab(EntityId);
+
+/// What follows the pointer while a tab is dragged: nothing; the tab itself moves through the row.
+struct Dragless;
+impl Render for Dragless {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
 /// What a menu row does when picked.
 #[derive(Clone, Copy)]
 enum Pick {
@@ -421,6 +445,9 @@ enum Pick {
     /// Types choice `.1` of the agent in tab `.0`.
     Answer(usize, usize),
 }
+
+/// The palette's width for centring: the menu panel's widest (`menu.rs`, 90 grid units).
+const PALETTE_W: Pixels = g(90.);
 
 /// How narrow and how wide the side rail may be dragged.
 const RAIL_MIN: Pixels = g(40.);
@@ -952,7 +979,11 @@ impl Seesaw {
                 let t = &self.look.ui.tabs;
                 let running = match shut {
                     Shut::Tab(i) => self.tabs.get(i).map(|t| self.tab_name(t, cx)),
-                    _ => self.tabs.iter().map(|t| self.tab_name(t, cx)).find(|n| program(n).1 != SHELL.1),
+                    _ => self
+                        .tabs
+                        .iter()
+                        .map(|t| self.tab_name(t, cx))
+                        .find(|n| program(n).1 != SHELL.1),
                 };
                 vec![
                     Row::Head(t.ask.replace("{}", &running.unwrap_or_default()).into()),
@@ -978,7 +1009,7 @@ impl Seesaw {
     }
 
     fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
-        self.menu = None;
+        (self.menu, self.typing) = (None, None);
         match pick {
             Pick::Act(name) => self.act(name, window, cx),
             Pick::Place(side) => {
@@ -993,7 +1024,11 @@ impl Seesaw {
                 self.tab_in(folder, window, cx)
             }
             Pick::Rename(i) => {
-                let text = self.tabs.get(i).map(|t| self.tab_name(t, cx)).unwrap_or_default();
+                let text = self
+                    .tabs
+                    .get(i)
+                    .map(|t| self.tab_name(t, cx))
+                    .unwrap_or_default();
                 self.open_typing(Typing::Rename { tab: i, text }, window, cx)
             }
             Pick::Duplicate(i) => self.duplicate(i, window, cx),
@@ -1276,7 +1311,6 @@ impl Render for Seesaw {
         let top = self.side == Side::Top;
         let wash = |a: f32| tint(r.ink, if light { a * 1.6 } else { a });
         let round = SharedString::from(ui.kind.round.clone());
-        let me = cx.entity().downgrade();
         let milk = |amount: f32| self.look.milk(amount);
 
         // The tabs. Along the top: a row in a frosted well, each a coloured tile and the title, short. Down the side:
@@ -1348,95 +1382,171 @@ impl Render for Seesaw {
                 });
             let close_tab = cx.listener(move |s, _, window, cx| {
                 cx.stop_propagation();
-                s.close_tab(i, window, cx)
+                s.shut(Shut::Tab(i), true, window, cx)
             });
+            // The tab's own menus hang under it: its right-click menu, and the question before closing.
+            let hung = match self.menu {
+                Some(m @ (Menu::Tab(at) | Menu::Confirm(Shut::Tab(at) | Shut::Others(at))))
+                    if at == i =>
+                {
+                    Some(m)
+                }
+                Some(m @ Menu::Confirm(Shut::Window)) if on => Some(m),
+                _ => None,
+            }
+            .map(|m| {
+                div().absolute().top(g(9.)).left_0().child(self.menu_panel(
+                    self.menu_rows(m, cx),
+                    Place::Hang(Anchor::TopLeft),
+                    cx,
+                ))
+            });
+            let renaming = match &self.typing {
+                Some(Typing::Rename { tab, text }) if *tab == i => Some(text.clone()),
+                _ => None,
+            };
+            let label = renaming.clone().unwrap_or_else(|| self.tab_name(t, cx));
+            let caret = renaming.map(|_| {
+                div()
+                    .flex_none()
+                    .w(px(ui.palette.caret))
+                    .h(g(4.))
+                    .bg(hsla(r.accent))
+            });
+            let tab_id = t.focused.entity_id();
+            let tab = div()
+                .id(("tab", i))
+                .group("tab")
+                .relative()
+                .flex()
+                .items_center()
+                .gap(g(2.))
+                .when(top, |d| {
+                    d.flex_1()
+                        .min_w_0()
+                        .max_w(g(50.))
+                        .h(g(7.))
+                        .pl(g(1.))
+                        .pr(g(1.))
+                })
+                .when(!top, |d| d.h(g(9.)).pl(g(2.)).pr(g(1.5)))
+                .rounded(g(2.5))
+                .corner_shape(squircle)
+                .cursor_pointer()
+                .font_family(round.clone())
+                // Every tab stands on frost of its own, so it reads over the busiest field: quiet ones lightly,
+                // lifting under the pointer; the active one wears the milky pill.
+                .when(!on, |d| {
+                    d.backdrop(milk(0.3))
+                        .hover(|d| d.bg(wash(0.12)))
+                        .active(|d| d.bg(wash(0.16)))
+                })
+                .role(Role::Tab)
+                .aria_label(SharedString::from(label.clone()))
+                .aria_selected(on)
+                // In the bar a press on a tab picks it; it doesn't move the window. Twice names it in place; the
+                // middle button closes it; the right one opens its menu; dragged, it takes another tab's place.
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(
+                    cx.listener(move |s, ev: &parallax::gpui::ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        s.select(i, window, cx);
+                        if ev.click_count() == 2 {
+                            s.act("renameTab", window, cx)
+                        }
+                    }),
+                )
+                .on_aux_click(
+                    cx.listener(move |s, ev: &parallax::gpui::ClickEvent, window, cx| {
+                        if ev.is_middle_click() {
+                            cx.stop_propagation();
+                            s.shut(Shut::Tab(i), true, window, cx)
+                        }
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |s, _, window, cx| {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        s.menu = Some(Menu::Tab(i));
+                        cx.notify()
+                    }),
+                )
+                .on_drag(DragTab(tab_id), |_, _, _, cx| cx.new(|_| Dragless))
+                .on_drag_move(cx.listener(
+                    move |s, ev: &parallax::gpui::DragMoveEvent<DragTab>, _, cx| {
+                        if ev.bounds.contains(&ev.event.position) {
+                            let DragTab(id) = *ev.drag(cx);
+                            if let Some(from) =
+                                s.tabs.iter().position(|t| t.focused.entity_id() == id)
+                            {
+                                s.reorder(from, i, cx)
+                            }
+                        }
+                    },
+                ))
+                .when(on, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(g(2.5))
+                            .corner_shape(squircle)
+                            .backdrop(milk(0.72).fallback(hsla(r.raised_hover)))
+                            .child(measure(&self.seen, SEEN_PILL))
+                            .layout_id("tab-pill")
+                            .with_transition(spatial.clone()),
+                    )
+                })
+                .child(tile)
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(hsla(r.ink).opacity(if on { 1. } else { 0.78 }))
+                        .font_weight(if on {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .child(label),
+                )
+                .children(caret)
+                .children(hung)
+                .child(
+                    div()
+                        .id(("close", i))
+                        .relative()
+                        .flex_none()
+                        .size(g(5.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(g(1.5))
+                        .corner_shape(squircle)
+                        .opacity(0.)
+                        .group_hover("tab", |d| d.opacity(1.))
+                        .hover(|d| d.bg(wash(0.1)))
+                        .role(Role::Button)
+                        .aria_label("Close tab")
+                        .on_click(close_tab)
+                        .child(icon("x").color(hsla(r.ink3)))
+                        .transition(Props::OPACITY | Props::COLORS, hover.clone()),
+                )
+                .transition(Props::COLORS, hover.clone())
+                .starting_style(|s| s.opacity(0.));
+            // Reordered, the tabs glide to their new places.
             tabs.push(
                 div()
-                    .id(("tab", i))
-                    .group("tab")
-                    .relative()
                     .flex()
-                    .items_center()
-                    .gap(g(2.))
-                    .when(top, |d| {
-                        d.flex_1()
-                            .min_w_0()
-                            .max_w(g(50.))
-                            .h(g(7.))
-                            .pl(g(1.))
-                            .pr(g(1.))
-                    })
-                    .when(!top, |d| d.h(g(9.)).pl(g(2.)).pr(g(1.5)))
-                    .rounded(g(2.5))
-                    .corner_shape(squircle)
-                    .cursor_pointer()
-                    .font_family(round.clone())
-                    // Every tab stands on frost of its own, so it reads over the busiest field: quiet ones lightly,
-                    // lifting under the pointer; the active one wears the milky pill.
-                    .when(!on, |d| {
-                        d.backdrop(milk(0.3))
-                            .hover(|d| d.bg(wash(0.12)))
-                            .active(|d| d.bg(wash(0.16)))
-                    })
-                    .role(Role::Tab)
-                    .aria_label(SharedString::from(name.clone()))
-                    .aria_selected(on)
-                    // In the bar a press on a tab picks it; it doesn't move the window.
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(cx.listener(move |s, _, window, cx| {
-                        cx.stop_propagation();
-                        s.select(i, window, cx)
-                    }))
-                    .when(on, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .rounded(g(2.5))
-                                .corner_shape(squircle)
-                                .backdrop(milk(0.72).fallback(hsla(r.raised_hover)))
-                                .child(measure(&self.seen, SEEN_PILL))
-                                .layout_id("tab-pill")
-                                .with_transition(spatial.clone()),
-                        )
-                    })
-                    .child(tile)
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(hsla(r.ink).opacity(if on { 1. } else { 0.78 }))
-                            .font_weight(if on {
-                                FontWeight::MEDIUM
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .id(("close", i))
-                            .relative()
-                            .flex_none()
-                            .size(g(5.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(g(1.5))
-                            .corner_shape(squircle)
-                            .opacity(0.)
-                            .group_hover("tab", |d| d.opacity(1.))
-                            .hover(|d| d.bg(wash(0.1)))
-                            .role(Role::Button)
-                            .aria_label("Close tab")
-                            .on_click(close_tab)
-                            .child(icon("x").color(hsla(r.ink3)))
-                            .transition(Props::OPACITY | Props::COLORS, hover.clone()),
-                    )
-                    .transition(Props::COLORS, hover.clone())
-                    .starting_style(|s| s.opacity(0.))
+                    .flex_col()
+                    .when(top, |d| d.flex_1().min_w_0().max_w(g(50.)))
+                    .child(tab)
+                    .layout_id(SharedString::from(format!("tab-{}", tab_id.as_u64())))
+                    .with_transition(spatial.clone())
                     .into_any_element(),
             );
         }
@@ -1451,27 +1561,9 @@ impl Render for Seesaw {
                       cx: &mut Context<Self>| {
             let open = matches!(press, Press::Open(m, _) if self.menu == Some(m));
             let menu = match press {
-                Press::Open(m, corner) if open => Some(crate::menu::panel(
-                    "menu",
-                    &self.look,
-                    self.menu_rows(m, cx),
-                    Place::Hang(corner),
-                    {
-                        let me = me.clone();
-                        move |p, window, cx| {
-                            let _ = me.update(cx, |s, cx| s.pick(p, window, cx));
-                        }
-                    },
-                    {
-                        let me = me.clone();
-                        move |_, cx| {
-                            let _ = me.update(cx, |s, cx| {
-                                s.menu = None;
-                                cx.notify()
-                            });
-                        }
-                    },
-                )),
+                Press::Open(m, corner) if open => {
+                    Some(self.menu_panel(self.menu_rows(m, cx), Place::Hang(corner), cx))
+                }
                 _ => None,
             };
             let right = matches!(press, Press::Open(_, Anchor::TopRight));
@@ -1622,6 +1714,30 @@ impl Render for Seesaw {
                 )
         });
 
+        // The palette: a menu with a field on top, hung across the middle near the top of the window.
+        let palette = match &self.typing {
+            Some(Typing::Palette { query, lit }) => {
+                let rows = self.palette_menu(query, *lit, cx);
+                let view = window.viewport_size();
+                let at = parallax::gpui::point(
+                    (view.width - PALETTE_W) / 2.,
+                    view.height * ui.palette.top,
+                );
+                Some(self.menu_panel(rows, Place::At(at), cx))
+            }
+            _ => None,
+        };
+        // The window is called what its active tab is.
+        let title = self
+            .tabs
+            .get(self.active)
+            .map(|t| self.tab_name(t, cx))
+            .unwrap_or_default();
+        if title != self.title {
+            window.set_window_title(&title);
+            self.title = title;
+        }
+
         // The active tab's sheets, or only its focused pane while zoomed.
         let pages = self.tabs.get(self.active).map(|t| {
             let focused = t.focused.entity_id();
@@ -1690,6 +1806,7 @@ impl Render for Seesaw {
                 }
             }))
             .child(measure(&self.seen, SEEN_BODY))
+            .children(palette)
             .children(rail)
             .children(edge)
             .child(pages);
