@@ -6,8 +6,8 @@
 use crate::look::{Look, hsla, vt};
 use crate::metrics::Metrics;
 use parallax::gpui::{
-    App, Bounds, CornerShape, Corners, DecorationRun, Font, Hsla, LineLayout, PathBuilder, Pixels,
-    Rgba, ShapedGlyph, ShapedRun, TextAlign, TextRun, Window, fill, point, px, size,
+    App, Bounds, CornerShape, Corners, DecorationRun, Hsla, LineLayout, PathBuilder, Pixels, Rgba,
+    ShapedGlyph, ShapedRun, TextAlign, TextRun, Window, fill, point, px, size,
 };
 use seesaw_vt::{CursorShape, Frame, Line, Run};
 
