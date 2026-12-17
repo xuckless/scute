@@ -128,6 +128,7 @@ pub fn paint(
     focused: bool,
     cursor_at: Option<(f32, f32)>,
     span: (u64, u64, u64),
+    lift: Pixels,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -135,12 +136,13 @@ pub fn paint(
     let scale = window.scale_factor();
     let origin = point(
         px((f32::from(bounds.origin.x) * scale).round() / scale),
-        px((f32::from(bounds.origin.y) * scale).round() / scale),
+        px(((f32::from(bounds.origin.y) - f32::from(lift)) * scale).round() / scale),
     );
     // The grid covers the sheet edge to edge: each cell takes its share of it (fit stretched the grid to match).
-    let rows = frame.rows.len().max(1);
+    // Scrolled by pixels, the rows stand `lift` higher and the row after the screen's own (`frame.below`) shows.
+    let rows = (frame.rows.len() - usize::from(frame.below)).max(1);
     let cell_w = (bounds.right() - origin.x) / f32::from(frame.cols.max(1));
-    let line = (bounds.bottom() - origin.y) / rows as f32;
+    let line = (bounds.bottom() - origin.y - lift) / rows as f32;
     // The sheet's round corners are the terminal's too (ui.json `pane.radius`); under the pane header only the bottom two.
     let r = px(look.ui.pane.radius);
     let top = if look.ui.pane.header { px(0.) } else { r };

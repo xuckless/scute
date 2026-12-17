@@ -147,6 +147,9 @@ pub struct Frame {
     pub cursor_color: Option<Rgb>,
     /// Each row's selected columns, both ends included.
     pub selected: Vec<Option<(u16, u16)>>,
+    /// Rows after the screen's own in `rows` (one while looking back), for scrolling by pixels: the view can
+    /// stand part of a row lower, the next one showing under it.
+    pub below: u16,
 }
 
 /// Something the program asked for that the app acts on: drained with `Term::take_news` after each feed.
@@ -459,7 +462,11 @@ impl Term {
         };
         Ok(Self {
             term: configure(Terminal::new(cols, rows)?, &setup, replies)?,
-            render: RenderState::new()?,
+            render: {
+                let mut r = RenderState::new()?;
+                r.set_overscan(libghostty_vt::render::Overscan { above: 0, below: 1 })?;
+                r
+            },
             rows: RowIterator::new()?,
             cells: CellIterator::new()?,
             scanner: Scanner::new(None),
@@ -846,6 +853,13 @@ impl Term {
             .apply(&mut self.gesture, &self.term, cell, geometry)?;
         self.term.set_selection(sel)?;
         Ok(self.wants_autoscroll())
+    }
+
+    /// True when the wheel moves our own history (the program neither reports the mouse nor asked for arrows
+    /// on its alternate screen).
+    pub fn wheel_is_ours(&self) -> bool {
+        let arrows = self.alternate_screen() && self.term.mode(Mode::ALT_SCROLL).unwrap_or(false);
+        !self.mouse_tracking() && !arrows
     }
 
     /// What one wheel step at a surface point sends the program, if it wants it: a wheel press and release when it
@@ -1385,6 +1399,7 @@ impl Term {
             cursor,
             cursor_color: colors.cursor.map(Rgb::from),
             selected,
+            below: snap.overscan()?.below,
         }))
     }
 }

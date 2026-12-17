@@ -916,3 +916,21 @@ fn key_strokes_encode() {
         );
     }
 }
+
+#[test]
+fn looking_back_shows_the_row_under_the_screen() {
+    // (scroll by, rows drawn, rows after the screen's own, the last row's text)
+    let rows: &[(isize, usize, u16, &str)] = &[(0, 3, 0, "9"), (-2, 4, 1, "8")];
+    for (by, drawn, below, last) in rows {
+        let mut t = Term::new(10, 3, 100, Replies::Drop).unwrap();
+        t.feed(b"0\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9");
+        t.scroll(*by).unwrap();
+        let f = t.frame().unwrap().unwrap();
+        assert_eq!((f.rows.len(), f.below), (*drawn, *below), "scrolled {by}");
+        assert_eq!(
+            f.rows.last().unwrap()[0].text.trim(),
+            *last,
+            "scrolled {by}"
+        );
+    }
+}

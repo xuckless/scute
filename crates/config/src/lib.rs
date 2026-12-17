@@ -568,8 +568,12 @@ pub struct Scroll {
     pub scrollback_bytes: usize,
     /// Rows the view moves per wheel row.
     pub speed: f32,
+    /// Scroll our history by pixels, not whole rows.
+    pub smooth: bool,
     /// Show the scrollbar you can grab.
     pub bar: bool,
+    /// How wide the strip is that takes hold of the scrollbar (px).
+    pub grab: f32,
     /// How long a resize settles before the program hears of it (ms).
     pub settle: f32,
     /// How long output rests before the scrollback is squeezed to save memory (ms).

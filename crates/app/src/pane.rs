@@ -80,6 +80,10 @@ pub struct TermPane {
     origin: Point<Pixels>,
     cell_size: (Pixels, Pixels),
     scroll_rows: f32,
+    /// How far the rows stand higher than the view's top row, in pixels (scrolling by pixels, under a row).
+    lift: f32,
+    /// The scrollbar is held: drags move the view.
+    dragging_bar: bool,
     pub status: Status,
     pub life: Life,
     pub place: String,
@@ -203,6 +207,8 @@ impl TermPane {
             origin: Point::default(),
             cell_size: (px(1.), px(1.)),
             scroll_rows: 0.0,
+            lift: 0.0,
+            dragging_bar: false,
             status: Status::default(),
             life: Life::Running,
             shown: Vec::new(),
@@ -858,8 +864,12 @@ impl TermPane {
     }
 
     fn wheel(&mut self, ev: &ScrollEvent, line: Pixels, cx: &mut Context<Self>) {
-        self.scroll_rows +=
-            f32::from(ev.delta.pixel_delta(line).y) / f32::from(line) * self.look.ui.scroll.speed;
+        let moved = f32::from(ev.delta.pixel_delta(line).y) * self.look.ui.scroll.speed;
+        if self.look.ui.scroll.smooth && self.term.wheel_is_ours() {
+            self.glide(moved, cx);
+            return;
+        }
+        self.scroll_rows += moved / f32::from(line);
         let rows = self.scroll_rows.trunc();
         if rows == 0.0 {
             return;
@@ -879,6 +889,36 @@ impl TermPane {
             }
         }
         cx.notify();
+    }
+
+    /// Moves our history by pixels (positive: back): whole rows go to the terminal's view, the rest is `lift`,
+    /// how far the rows stand higher with the next one showing under them.
+    fn glide(&mut self, moved: f32, cx: &mut Context<Self>) {
+        let line = f32::from(self.cell_size.1).max(1.);
+        self.lift -= moved;
+        let rows = (self.lift / line).floor();
+        self.lift -= rows * line;
+        if let Err(e) = self.term.scroll(rows as isize) {
+            log::warn!("scroll: {e:?}");
+        }
+        let (top, shown, total) = self.term.span();
+        if top + shown >= total {
+            self.lift = 0.;
+        }
+        cx.notify();
+    }
+
+    /// The scrollbar held at a window point: the thumb's middle goes there.
+    fn drag_bar(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let (_, shown, total) = self.term.span();
+        let h = f32::from(self.area.height);
+        // The thumb's length as grid.rs draws it.
+        let len = (h * shown as f32 / total.max(1) as f32).max(24.);
+        let y = f32::from(at.y - self.origin.y) - len / 2.;
+        let share = (y / (h - len).max(1.)).clamp(0., 1.);
+        let row = (share * total.saturating_sub(shown) as f32).round() as usize;
+        self.lift = 0.;
+        self.view(Scroll::Row(row), cx);
     }
 
     /// Cell size for the current type and zoom.
@@ -1050,6 +1090,34 @@ impl Render for TermPane {
                 )
             });
         let span = self.term.span();
+        // Pixels of scroll only while looking back, where the row under the screen exists to show.
+        if frame.as_ref().is_none_or(|f| f.below == 0) {
+            self.lift = 0.;
+        }
+        let lift = self.lift;
+        // `scroll.bar` off: grid.rs draws no thumb.
+        let thumb = if look.ui.scroll.bar { span } else { (0, 0, 0) };
+        // The history thumb (grid.rs draws it) takes a press and a drag over a wider strip, only while looking back.
+        let (offset, shown, total) = span;
+        let scrollbar =
+            (look.ui.scroll.bar && total > shown && offset + shown < total).then(|| {
+                div()
+                    .id("scrollbar")
+                    .occlude()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .w(px(look.ui.scroll.grab))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|p, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            p.dragging_bar = true;
+                            p.drag_bar(ev.position, cx)
+                        }),
+                    )
+            });
 
         // Pictures `see` asked for, wherever their rows are on screen now.
         let shown = self
@@ -1306,6 +1374,9 @@ impl Render for TermPane {
                                     if phase.bubble() {
                                         let what = Pointer::Up(press(ev.button));
                                         let _ = up.update(cx, |p, cx| {
+                                            if std::mem::take(&mut p.dragging_bar) {
+                                                return;
+                                            }
                                             p.pointer(what, ev.position, &ev.modifiers, cx)
                                         });
                                     }
@@ -1314,6 +1385,9 @@ impl Render for TermPane {
                                     move |ev: &MouseMoveEvent, phase, window, cx| {
                                         if phase.bubble() {
                                             let _ = moved.update(cx, |p, cx| {
+                                                if p.dragging_bar {
+                                                    return p.drag_bar(ev.position, cx);
+                                                }
                                                 if !p.pressing && hitbox.is_hovered(window) {
                                                     p.hover(ev.position, &ev.modifiers, cx);
                                                 }
@@ -1334,8 +1408,16 @@ impl Render for TermPane {
                                 );
                                 if let Some(frame) = frame {
                                     paint(
-                                        &frame, &look, bounds, font_size, focused, cursor_at, span,
-                                        window, cx,
+                                        &frame,
+                                        &look,
+                                        bounds,
+                                        font_size,
+                                        focused,
+                                        cursor_at,
+                                        thumb,
+                                        px(lift),
+                                        window,
+                                        cx,
                                     );
                                 }
                             },
@@ -1343,9 +1425,18 @@ impl Render for TermPane {
                         .absolute()
                         .inset_0(),
                     )
-                    .children(pictures)
-                    .children(marks)
-                    .children(composing)
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .top(px(-lift))
+                            .bottom(px(lift))
+                            .children(pictures)
+                            .children(marks)
+                            .children(composing),
+                    )
+                    .children(scrollbar)
                     .children(bar),
             )
     }
