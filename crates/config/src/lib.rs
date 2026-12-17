@@ -1311,6 +1311,7 @@ pub struct Icons {
 
 /// `shell.json`: the shell kit Seesaw offers (Starship, Sheldon, plugins), pinned, and the words the offer uses.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ShellKit {
     /// Offer the kit on a host's first connect. Off in the twin and tests.
     pub offer: bool,
@@ -1328,10 +1329,25 @@ pub struct ShellKit {
     pub symbol: String,
     pub plugins: Vec<Plugin>,
     pub tools: Vec<Tool>,
+    /// The Recommendations section, top to bottom; "Set up all" installs every one.
+    pub recommend: Vec<Recommend>,
+    /// Path links open in skink instead of the system's app.
+    pub open_files_in_skink: bool,
+}
+
+/// One row of Recommendations: a tool from `tools`, what it's called, its icon (ours, or `app:<name>` for a
+/// program's own from `data/apps`), and its one-line help, shown on hover.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Recommend {
+    pub tool: String,
+    pub name: String,
+    pub icon: String,
+    pub help: String,
 }
 
 /// The words on the first-connect row. `{found}` and `{shell}` are filled in.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct KitCard {
     pub found: String,
     /// When nothing but the shell itself is found.
@@ -1346,6 +1362,18 @@ pub struct KitCard {
     /// Agreeing to the files listed before an agent setup, and backing out.
     pub go: String,
     pub cancel: String,
+    /// The card's one button for everything, and its link to the settings section.
+    pub set_up: String,
+    pub more: String,
+    /// Recommendations' words: the button for all, each row's buttons and its state (`{version}` filled in).
+    pub set_up_all: String,
+    pub install: String,
+    pub remove: String,
+    pub installed: String,
+    /// On PATH from elsewhere.
+    pub theirs: String,
+    pub missing: String,
+    pub update: String,
     /// Between found things.
     pub join: String,
 }
