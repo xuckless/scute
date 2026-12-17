@@ -207,10 +207,12 @@ const ACTIONS: &[(&str, &str, &str, Action)] = &[
         s.with_pane(w, cx, |p, cx| p.paste(cx))
     }),
     ("zoomIn", "Bigger text", "", |s, w, cx| {
-        s.with_pane(w, cx, |p, cx| p.zoom(0.1, cx))
+        let step = s.look.ui.pane.zoom;
+        s.with_pane(w, cx, |p, cx| p.zoom(step, cx))
     }),
     ("zoomOut", "Smaller text", "", |s, w, cx| {
-        s.with_pane(w, cx, |p, cx| p.zoom(-0.1, cx))
+        let step = s.look.ui.pane.zoom;
+        s.with_pane(w, cx, |p, cx| p.zoom(-step, cx))
     }),
     ("zoomReset", "Actual text size", "", |s, w, cx| {
         s.with_pane(w, cx, |p, cx| p.zoom(0.0, cx))
@@ -583,9 +585,17 @@ impl Seesaw {
             ACTIONS
                 .iter()
                 .find(|(n, ..)| *n == name)
-                .map(|(name, label, glyph, _)| Row::Item {
-                    icon: (*glyph).into(),
-                    label: (*label).into(),
+                .map(|(name, label, glyph, _)| {
+                    let own = self.look.ui.actions.get(*name);
+                    (
+                        name,
+                        own.map_or(*label, |a| &a.label),
+                        own.map_or(*glyph, |a| &a.icon),
+                    )
+                })
+                .map(|(name, label, glyph)| Row::Item {
+                    icon: glyph.to_owned().into(),
+                    label: label.to_owned().into(),
                     keys: caps(&self.chords, name).join(" "),
                     on: false,
                     pick: Pick::Act(name),

@@ -68,7 +68,7 @@ pub fn panel<T: Clone + 'static>(
         Row::Line => div()
             .my(g(m.line_around[0]))
             .mx(g(m.line_around[1]))
-            .h(px(1.))
+            .h(px(m.line_width))
             .bg(wash(m.line))
             .into_any_element(),
         Row::Item {

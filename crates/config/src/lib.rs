@@ -345,6 +345,16 @@ pub struct Ui {
     pub controls: Controls,
     pub programs: Programs,
     pub derive: Derive,
+    /// What the menus call each action and its icon, by its name in `keys`; an action left out keeps its own.
+    #[serde(default)]
+    pub actions: BTreeMap<String, ActionLook>,
+}
+
+/// An action's words and icon in the menus.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ActionLook {
+    pub label: String,
+    pub icon: String,
 }
 
 /// The window itself.
@@ -427,6 +437,8 @@ pub struct MenuUi {
     pub press: f32,
     /// How strong a hairline between groups is, and the room above/below and beside it (grid).
     pub line: f32,
+    /// The hairline's thickness, logical px.
+    pub line_width: f32,
     pub line_around: [f32; 2],
     /// The icon's box (grid).
     pub icon: f32,
@@ -789,6 +801,8 @@ pub struct Pane {
     pub gap: f32,
     /// The sheet's corner, logical px.
     pub radius: f32,
+    /// How much bigger or smaller one step of `zoomIn` / `zoomOut` makes the text.
+    pub zoom: f32,
     /// The header row above the terminal.
     pub header: bool,
     /// A pane without focus dims, to `dim` (0..1).
