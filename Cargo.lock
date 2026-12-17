@@ -5796,7 +5796,7 @@ checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
 
 [[package]]
 name = "see"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "imagesize",
  "libc",
@@ -5806,7 +5806,7 @@ dependencies = [
 
 [[package]]
 name = "seesaw"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "async-channel",
  "base64 0.23.1",
@@ -5824,6 +5824,7 @@ dependencies = [
  "parallax-style",
  "parallax-system",
  "seesaw-config",
+ "seesaw-kit",
  "seesaw-session",
  "seesaw-vt",
  "serde",
@@ -5832,7 +5833,7 @@ dependencies = [
 
 [[package]]
 name = "seesaw-config"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.23.1",
  "log",
@@ -5841,8 +5842,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "seesaw-kit"
+version = "1.0.0"
+dependencies = [
+ "log",
+ "portable-pty",
+ "seesaw-config",
+ "seesaw-vt",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "seesaw-session"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "async-channel",
  "base64 0.23.1",
@@ -5860,7 +5873,7 @@ dependencies = [
 
 [[package]]
 name = "seesaw-twin"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "env_logger",
@@ -5875,8 +5888,10 @@ dependencies = [
 
 [[package]]
 name = "seesaw-vt"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
+ "base64 0.23.1",
+ "image",
  "libghostty-vt",
  "serde_json",
 ]

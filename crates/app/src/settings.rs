@@ -447,6 +447,7 @@ impl Settings {
                             },
                             keys: String::new(),
                             on: c == text,
+                            lit: false,
                             pick: c,
                         })
                         .collect();

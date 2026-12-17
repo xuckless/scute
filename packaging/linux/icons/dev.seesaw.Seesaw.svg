@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- Placeholder: our own terminal icon (data/icons.json, 15-unit grid, one unit of stroke) on the xuckless ground. -->
+  <rect width="256" height="256" rx="58" fill="#030A22"/>
+  <g transform="translate(38 38) scale(12)" fill="none" stroke="#8CCBFF" stroke-width="1" stroke-linecap="butt" stroke-linejoin="miter">
+    <path d="M3 4L6.5 7.5L3 11M8 11.5H12"/>
+  </g>
+</svg>

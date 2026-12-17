@@ -102,6 +102,29 @@ fn cell_aspect() -> f32 {
     0.5
 }
 
+/// `see --init <shell>`: the one line to add to a shell's own startup file on a host where Seesaw doesn't start the
+/// shell (ssh, Rex). It reads Seesaw's integration from where the app writes it, and only inside Seesaw (SEESAW, or
+/// LC_TERMINAL, which ssh passes on by default) or Rex (REX_SERVER). Nushell's `source` needs the file at parse time,
+/// so its line is unguarded: the file only switches on nushell's own marks.
+const INIT: &[(&str, &str)] = &[
+    (
+        "zsh",
+        r#"[[ ( -n $SEESAW$REX_SERVER || $LC_TERMINAL == Seesaw ) && -r ${XDG_DATA_HOME:-$HOME/.local/share}/seesaw/shell/zsh/seesaw.zsh ]] && source ${XDG_DATA_HOME:-$HOME/.local/share}/seesaw/shell/zsh/seesaw.zsh"#,
+    ),
+    (
+        "bash",
+        r#"[[ ( -n $SEESAW$REX_SERVER || $LC_TERMINAL == Seesaw ) && -r ${XDG_DATA_HOME:-$HOME/.local/share}/seesaw/shell/bash/seesaw.bash ]] && _seesaw_rc=1 source ${XDG_DATA_HOME:-$HOME/.local/share}/seesaw/shell/bash/seesaw.bash"#,
+    ),
+    (
+        "fish",
+        r#"set -q SEESAW; or set -q REX_SERVER; or test "$LC_TERMINAL" = Seesaw; and set -l f (set -q XDG_DATA_HOME; and echo $XDG_DATA_HOME; or echo ~/.local/share)/seesaw/shell/fish/vendor_conf.d/seesaw.fish; and test -r $f; and source $f"#,
+    ),
+    (
+        "nu",
+        r#"source ($nu.data-dir | path dirname | path join seesaw shell nushell vendor autoload seesaw.nu)"#,
+    ),
+];
+
 fn fail(code: i32, why: &str) -> ! {
     eprintln!("see: {why}");
     std::process::exit(code)
@@ -111,9 +134,20 @@ fn main() {
     let commands: BTreeMap<String, Command> = serde_json::from_str(seesaw_config::DEFAULT_COMMANDS)
         .unwrap_or_else(|e| fail(2, &format!("commands.json is broken: {e}")));
     let argv: Vec<String> = std::env::args().collect();
+    if argv.get(1).is_some_and(|w| w == "--init") {
+        let shell = argv.get(2).map(String::as_str).unwrap_or_default();
+        match INIT.iter().find(|(s, _)| *s == shell) {
+            Some((_, line)) => println!("{line}"),
+            None => {
+                let known: Vec<_> = INIT.iter().map(|(s, _)| *s).collect();
+                fail(2, &format!("--init takes one of {}", known.join(", ")))
+            }
+        }
+        return;
+    }
     if argv.iter().any(|w| w == "-h" || w == "--help") {
         println!(
-            "see <file, folder or url> [--as kind] [--flag value]\nShows it in a Seesaw terminal.\n"
+            "see <file, folder or url> [--as kind] [--flag value]\nShows it in a Seesaw terminal.\nsee --init <zsh|bash|fish|nu> prints the line that sets up a shell Seesaw did not start.\n"
         );
         for c in commands
             .values()

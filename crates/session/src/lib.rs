@@ -57,7 +57,11 @@ pub enum LinkState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Backend {
     /// A shell on this machine (`$SHELL`, or the given program).
-    Local { program: Option<String> },
+    /// `cwd` is where it starts (home when `None`).
+    Local {
+        program: Option<String>,
+        cwd: Option<PathBuf>,
+    },
     /// A Rex server at a Unix socket. The pane is the focused block of the session with `label` (or that id), made
     /// if missing.
     Rex {
@@ -137,7 +141,9 @@ pub enum Error {
 /// Start a pane of `cols` × `rows`. Returns once the program runs and output can flow.
 pub fn open(backend: &Backend, cols: u16, rows: u16) -> Result<Pane, Error> {
     match backend {
-        Backend::Local { program } => local::open(program.as_deref(), cols, rows),
+        Backend::Local { program, cwd } => {
+            local::open(program.as_deref(), cwd.as_deref(), cols, rows)
+        }
         Backend::Rex {
             socket,
             label,
@@ -147,9 +153,10 @@ pub fn open(backend: &Backend, cols: u16, rows: u16) -> Result<Pane, Error> {
     }
 }
 
-/// Rex if its server answers at `socket`, else a local shell. This is the fallback the app starts with.
+/// Rex if its server answers at `socket`, else a local shell in `cwd`. This is the fallback the app starts with.
 pub fn open_best(
     socket: Option<PathBuf>,
+    cwd: Option<PathBuf>,
     label: &str,
     block: Option<&str>,
     tuning: &Tuning,
@@ -171,7 +178,7 @@ pub fn open_best(
             Err(e) => log::warn!("Rex unavailable ({e}); using a local shell"),
         }
     }
-    open(&Backend::Local { program: None }, cols, rows)
+    open(&Backend::Local { program: None, cwd }, cols, rows)
 }
 
 /// The local socket that reaches a Rex server at `endpoint`: `unix:///path` as it is, or `ssh://[user@]host` through

@@ -18,6 +18,12 @@ pub enum Row<T> {
     Head(SharedString),
     /// A hairline between groups.
     Line,
+    /// A line typed in place (the palette's query): its text with the caret after it, or the placeholder when empty.
+    Typed {
+        text: SharedString,
+        placeholder: SharedString,
+        caret: Pixels,
+    },
     /// A row to pick: its icon (none when empty), its words, its keys, and whether it's the current choice (a check
     /// where the keys go).
     Item {
@@ -25,6 +31,8 @@ pub enum Row<T> {
         label: SharedString,
         keys: String,
         on: bool,
+        /// Lit as under the pointer (the palette's row Enter picks).
+        lit: bool,
         pick: T,
     },
     /// A text field on a row of its own (`field.rs`), such as the answer to a question.
@@ -73,6 +81,40 @@ pub fn panel<T: Clone + 'static>(
             .h(px(m.line_width))
             .bg(wash(m.line))
             .into_any_element(),
+        Row::Typed {
+            text,
+            placeholder,
+            caret,
+        } => div()
+            .h(g(m.row))
+            .px(g(m.pad_x))
+            .flex()
+            .items_center()
+            .gap(g(m.gap))
+            .child(
+                div()
+                    .flex_none()
+                    .size(g(m.icon))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon("search").color(hsla(r.ink2))),
+            )
+            // The caret sits right after what's typed, or before the placeholder.
+            .child({
+                let caret = div().flex_none().w(caret).h(g(m.icon)).bg(hsla(r.accent));
+                let words = div().truncate();
+                div().flex().items_center().min_w_0().map(|d| {
+                    if text.is_empty() {
+                        d.child(caret)
+                            .child(words.text_color(hsla(r.ink3)).child(placeholder))
+                    } else {
+                        d.child(words.text_color(hsla(r.ink)).child(text))
+                            .child(caret)
+                    }
+                })
+            })
+            .into_any_element(),
         Row::Field(field) => div()
             .h(g(m.row))
             .px(g(m.pad_x))
@@ -85,6 +127,7 @@ pub fn panel<T: Clone + 'static>(
             label,
             keys,
             on,
+            lit,
             pick: value,
         } => {
             let pick = pick.clone();
@@ -98,6 +141,7 @@ pub fn panel<T: Clone + 'static>(
                 .rounded(g(m.radius))
                 .corner_shape(squircle)
                 .cursor_pointer()
+                .when(lit, |d| d.bg(wash(m.hover)))
                 .hover(|d| d.bg(wash(m.hover)))
                 .active(|d| d.bg(wash(m.press)))
                 .role(Role::MenuItem)

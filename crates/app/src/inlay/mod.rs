@@ -614,6 +614,7 @@ fn menu(s: &Shown, at: Point<Pixels>, look: &Look, pane: &WeakEntity<TermPane>) 
                 label: row.label.clone().into(),
                 keys: String::new(),
                 on: false,
+                lit: false,
                 pick,
             })
         })
