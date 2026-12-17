@@ -1249,6 +1249,9 @@ pub struct Command {
     /// File endings this command shows; `see` picks the command whose list holds the file's.
     #[serde(default)]
     pub ends: Vec<String>,
+    /// Rows `see` adds under what it shows, for its controls (a film's bar).
+    #[serde(default)]
+    pub bar: u16,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Flag {

@@ -267,7 +267,7 @@ fn main() {
         lines.len(),
         rows_given,
         explicit,
-    );
+    ) + if explicit { 0 } else { cmd.bar };
     let show = Show {
         kind,
         src: path,
