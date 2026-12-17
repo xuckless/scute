@@ -296,12 +296,7 @@ pub fn open(cx: &mut App) {
 /// Opens one more Seesaw window.
 fn window_for(cx: &mut App) {
     let w = &live::design(cx).ui.window;
-    // A see-through frame lets the desktop show, blurred where the compositor can (`window.blur`).
-    let background = match (w.opacity < 1., w.blur) {
-        (false, _) => WindowBackgroundAppearance::Opaque,
-        (true, false) => WindowBackgroundAppearance::Transparent,
-        (true, true) => WindowBackgroundAppearance::Blurred,
-    };
+    let background = see_through(w);
     let bounds = Bounds::centered(None, size(px(w.width), px(w.height)), cx);
     let options = WindowChrome::Client.options(WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -319,6 +314,15 @@ fn window_for(cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// A see-through frame lets the desktop show, blurred where the compositor can (`window.blur`).
+fn see_through(w: &seesaw_config::WindowUi) -> WindowBackgroundAppearance {
+    match (w.opacity < 1., w.blur) {
+        (false, _) => WindowBackgroundAppearance::Opaque,
+        (true, false) => WindowBackgroundAppearance::Transparent,
+        (true, true) => WindowBackgroundAppearance::Blurred,
+    }
 }
 
 /// The key bindings in `ui.json`, as chords.
@@ -368,7 +372,7 @@ impl Seesaw {
             _tick: None,
             seen: Rc::new(Cell::new([[0.; 4]; 3])),
             _activation: None,
-            _design: cx.observe_global::<Live>(Self::wear),
+            _design: cx.observe_global_in::<Live>(window, Self::wear),
         };
         // A Rex terminal takes its size from the client that owns it, and another window (or device) on the same
         // session may have taken it: coming to the front takes it back.
@@ -538,11 +542,12 @@ impl Seesaw {
     }
 
     /// A setting changed: draw the design as it is now, here and in every pane.
-    fn wear(&mut self, cx: &mut Context<Self>) {
+    fn wear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let side = self.look.ui.tabs.side;
         self.look = Look::new(live::design(cx), self.look.scale);
         self.look.apply(cx);
         self.chords = chords(&self.look);
+        window.set_background_appearance(see_through(&self.look.ui.window));
         let source = self.look.frame_shader();
         if source != self.frame_source {
             self.frame_shader = cx
