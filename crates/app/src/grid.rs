@@ -60,7 +60,8 @@ fn readable(fg: Hsla, bg: Hsla, min: f32) -> Hsla {
     }
 }
 
-/// Draw one frame. `cursor_at` is where the cursor is (gliding between cells), `None` while it blinks off.
+/// Draw one frame. `cursor_at` is where the cursor is (gliding between cells), `None` while it blinks off;
+/// `blink_on` is the blink's half (`prompt.blink`) that shows blinking text (SGR 5).
 #[allow(clippy::too_many_arguments)]
 pub fn paint(
     frame: &Frame,
@@ -69,12 +70,15 @@ pub fn paint(
     m: &Metrics,
     focused: bool,
     cursor_at: Option<(f32, f32)>,
+    blink_on: bool,
     span: (u64, u64, u64),
     window: &mut Window,
     cx: &mut App,
 ) {
     let started = std::time::Instant::now();
     let t = &look.ui.kind;
+    // Hidden text (SGR 8), and blinking text in the blink's off half.
+    let hidden = |run: &Run| run.look.invisible || (run.look.blink && !blink_on);
     let default_fg = vt(frame.fg);
     let default_bg = vt(frame.bg);
     let s = m.scale;
@@ -301,7 +305,7 @@ pub fn paint(
                 underline: None,
                 strikethrough: None,
             });
-            if run.look.invisible {
+            if hidden(run) {
                 continue;
             }
             let x0 = f32::from(run.col) * w;
@@ -371,7 +375,7 @@ pub fn paint(
             let ch = text[start..].chars().next().unwrap_or(' ');
             let under_cursor = inked.is_some_and(|cur| usize::from(cur.row) == y && cur.col == col);
             let ink = if under_cursor { ink_under } else { inks[r] };
-            if !runs[r].look.invisible {
+            if !hidden(&runs[r]) {
                 crate::sprites::draw(ch, at(f32::from(col) * w, y0), m, ink, window);
             }
         }
@@ -387,7 +391,7 @@ pub fn paint(
             let i = marks.partition_point(|mark| mark.0 <= glyph.index);
             let &(start, col, cols, r) = marks.get(i.checked_sub(1)?)?;
             let ch = text[start..].chars().next()?;
-            if runs[r].look.invisible || ch == ' ' || crate::sprites::ours(ch) || glyph.is_emoji {
+            if hidden(&runs[r]) || ch == ' ' || crate::sprites::ours(ch) || glyph.is_emoji {
                 return None;
             }
             // A glyph narrower or wider than its cells (a wide character, an emoji) sits centred in them.
@@ -466,7 +470,7 @@ pub fn paint(
                 let Some(ch) = text[start..].chars().next() else {
                     continue;
                 };
-                if runs[r].look.invisible {
+                if hidden(&runs[r]) {
                     continue;
                 }
                 let text_system = window.text_system();
