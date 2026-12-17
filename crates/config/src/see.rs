@@ -1,23 +1,51 @@
 //! OSC 7337, Seesaw's own sequence: "show this here". `see` (the host helper) writes it; the app reads it.
 //! `ESC ] 7337 ; key=value:key=value ST`, the field list OSC 7501 uses; text values are base64, so they never
-//! hold `:`. Unknown keys are ignored, so later versions can add them.
+//! hold `:`. Unknown keys are ignored, so later versions can add them. Also the pure half of the inlays: tables
+//! (csv, tsv, json) parsed and sorted, a command's flags read and rewritten.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 
-/// What kind of thing is shown. Each kind is drawn by one inlay in the app.
+/// What kind of thing is shown. Each kind is drawn by one inlay in the app; its wire name is the `inlay` a command
+/// in `commands.json` names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Image,
-    Video,
+    Film,
+    Audio,
     Web,
+    Pdf,
+    Table,
+    Plot,
+    Files,
+    Page,
+    Diff,
 }
 
 /// Each kind's wire name. Add a kind as a row here and in `Kind`.
-const KINDS: &[(Kind, &str)] = &[
+pub const KINDS: &[(Kind, &str)] = &[
     (Kind::Image, "image"),
-    (Kind::Video, "video"),
+    (Kind::Film, "film"),
+    (Kind::Audio, "audio"),
     (Kind::Web, "web"),
+    (Kind::Pdf, "pdf"),
+    (Kind::Table, "table"),
+    (Kind::Plot, "plot"),
+    (Kind::Files, "files"),
+    (Kind::Page, "page"),
+    (Kind::Diff, "diff"),
 ];
+
+impl Kind {
+    pub fn name(self) -> &'static str {
+        KINDS
+            .iter()
+            .find(|(k, _)| *k == self)
+            .map_or("image", |(_, n)| n)
+    }
+    pub fn named(name: &str) -> Option<Kind> {
+        KINDS.iter().find(|(_, n)| *n == name).map(|(k, _)| *k)
+    }
+}
 
 /// One thing to show, and the command that asked for it (so moving it can rewrite that command).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,13 +63,10 @@ pub struct Show {
 impl Show {
     /// The OSC body (without `ESC ] 7337 ;` and the terminator).
     pub fn encode(&self) -> String {
-        let kind = KINDS
-            .iter()
-            .find(|(k, _)| *k == self.kind)
-            .map_or("image", |(_, n)| n);
         let argv = self.argv.join("\0");
         format!(
-            "kind={kind}:src={}:cols={}:rows={}:argv={}",
+            "kind={}:src={}:cols={}:rows={}:argv={}",
+            self.kind.name(),
             B64.encode(&self.src),
             self.cols,
             self.rows,
@@ -61,9 +86,8 @@ impl Show {
                 .and_then(|v| B64.decode(v).ok())
                 .and_then(|b| String::from_utf8(b).ok())
         };
-        let kind = KINDS.iter().find(|(_, n)| Some(*n) == get("kind"))?.0;
         Some(Show {
-            kind,
+            kind: Kind::named(get("kind")?)?,
             src: text("src")?,
             cols: get("cols")?.parse().ok()?,
             rows: get("rows")?.parse().ok()?,
@@ -71,6 +95,11 @@ impl Show {
                 .map(|a| a.split('\0').map(str::to_owned).collect())
                 .unwrap_or_default(),
         })
+    }
+
+    /// The value of `--flag v` or `--flag=v` on the command line, the last one winning, as the shell would.
+    pub fn flag(&self, flag: &str) -> Option<&str> {
+        flag_in(&self.argv, flag)
     }
 
     /// The command with `--flag value` set (or removed with `None`): what moving the inlay writes back.
@@ -89,5 +118,374 @@ impl Show {
             out.extend([name, v.to_owned()]);
         }
         out
+    }
+}
+
+/// `--flag v` or `--flag=v` in `argv`, the last one winning.
+pub fn flag_in<'a>(argv: &'a [String], flag: &str) -> Option<&'a str> {
+    let name = format!("--{flag}");
+    let mut found = None;
+    let mut words = argv.iter();
+    while let Some(w) = words.next() {
+        if *w == name {
+            found = words.next().map(String::as_str);
+        } else if let Some(v) = w.strip_prefix(&name).and_then(|r| r.strip_prefix('=')) {
+            found = Some(v);
+        }
+    }
+    found
+}
+
+/// A command line as one string a shell reads back as the same words: plain words bare, the rest in single quotes.
+pub fn quote(argv: &[String]) -> String {
+    let plain = |w: &str| {
+        !w.is_empty()
+            && w.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_./=:,+@%".contains(c))
+    };
+    argv.iter()
+        .map(|w| match plain(w) {
+            true => w.clone(),
+            false => format!("'{}'", w.replace('\'', r"'\''")),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Seconds written as `90`, `1:30` or `1:02:03`.
+pub fn seconds(s: &str) -> Option<f64> {
+    s.split(':').try_fold(0.0, |acc, part| {
+        Some(acc * 60.0 + part.parse::<f64>().ok()?)
+    })
+}
+
+/// Seconds as `m:ss`, or `h:mm:ss` from an hour on.
+pub fn clock(s: f64) -> String {
+    let t = s.max(0.0) as u64;
+    match t >= 3600 {
+        true => format!("{}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60),
+        false => format!("{}:{:02}", t / 60, t % 60),
+    }
+}
+
+/// A table: a header row and the rows under it, every row as wide as the header.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Table {
+    pub head: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+}
+
+impl Table {
+    /// Text as a table: a JSON array of objects (or of arrays), else separated values, `\t` when the first line has
+    /// a tab and `,` otherwise. Quoted fields (`"a, b"`, `""` for a quote) are read as one.
+    pub fn parse(text: &str) -> Table {
+        if let Ok(serde_json::Value::Array(items)) = serde_json::from_str(text) {
+            return Table::from_json(&items);
+        }
+        let sep = match text.lines().next().is_some_and(|l| l.contains('\t')) {
+            true => '\t',
+            false => ',',
+        };
+        let mut lines = text.lines().filter(|l| !l.trim().is_empty()).map(|l| {
+            let mut out = vec![String::new()];
+            let mut quoted = false;
+            let mut chars = l.chars().peekable();
+            while let Some(c) = chars.next() {
+                match (c, quoted) {
+                    ('"', true) if chars.peek() == Some(&'"') => {
+                        chars.next();
+                        if let Some(f) = out.last_mut() {
+                            f.push('"')
+                        }
+                    }
+                    ('"', _) => quoted = !quoted,
+                    (c, false) if c == sep => out.push(String::new()),
+                    (c, _) => {
+                        if let Some(f) = out.last_mut() {
+                            f.push(c)
+                        }
+                    }
+                }
+            }
+            out
+        });
+        let head = lines.next().unwrap_or_default();
+        let rows = lines
+            .map(|mut r| {
+                r.resize(head.len(), String::new());
+                r
+            })
+            .collect();
+        Table { head, rows }
+    }
+
+    fn from_json(items: &[serde_json::Value]) -> Table {
+        let cell = |v: &serde_json::Value| match v {
+            serde_json::Value::String(s) => s.clone(),
+            v => v.to_string(),
+        };
+        let mut head: Vec<String> = Vec::new();
+        for item in items {
+            match item {
+                serde_json::Value::Object(o) => {
+                    for k in o.keys() {
+                        if !head.contains(k) {
+                            head.push(k.clone());
+                        }
+                    }
+                }
+                serde_json::Value::Array(a) => {
+                    for i in head.len()..a.len() {
+                        head.push((i + 1).to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+        let width = head.len().max(1);
+        let rows = items
+            .iter()
+            .map(|item| {
+                let mut r: Vec<String> = match item {
+                    serde_json::Value::Object(o) => head
+                        .iter()
+                        .map(|k| o.get(k).map(cell).unwrap_or_default())
+                        .collect(),
+                    serde_json::Value::Array(a) => a.iter().map(cell).collect(),
+                    v => vec![cell(v)],
+                };
+                r.resize(width, String::new());
+                r
+            })
+            .collect();
+        Table { head, rows }
+    }
+
+    /// Rows ordered by the column named `by` (a leading `-` reverses): as numbers where both cells read as one,
+    /// else as text. A column that isn't there leaves the order alone.
+    pub fn sort(&mut self, by: &str) {
+        let (name, down) = by.strip_prefix('-').map_or((by, false), |n| (n, true));
+        let Some(i) = self.head.iter().position(|h| h.eq_ignore_ascii_case(name)) else {
+            return;
+        };
+        let num = |s: &str| s.trim().parse::<f64>().ok();
+        self.rows.sort_by(|a, b| {
+            let order = match (num(&a[i]), num(&b[i])) {
+                (Some(x), Some(y)) => x.total_cmp(&y),
+                _ => a[i].to_lowercase().cmp(&b[i].to_lowercase()),
+            };
+            match down {
+                true => order.reverse(),
+                false => order,
+            }
+        });
+    }
+
+    /// The columns whose every cell is a number, by index: what a plot draws.
+    pub fn numeric(&self) -> Vec<usize> {
+        (0..self.head.len())
+            .filter(|&i| {
+                !self.rows.is_empty()
+                    && self.rows.iter().all(|r| r[i].trim().parse::<f64>().is_ok())
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(s: &str) -> Vec<String> {
+        s.split(' ').map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn every_kind_round_trips() {
+        for (kind, name) in KINDS {
+            let show = Show {
+                kind: *kind,
+                src: "/tmp/a b:c.png".into(),
+                cols: 40,
+                rows: 12,
+                argv: words("see a.png --cols 40"),
+            };
+            let body = show.encode();
+            assert!(body.starts_with(&format!("kind={name}:")));
+            let fields: Vec<(String, String)> = body
+                .split(':')
+                .filter_map(|f| f.split_once('='))
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect();
+            assert_eq!(Show::decode(&fields), Some(show));
+        }
+    }
+
+    #[test]
+    fn flags_read_and_rewrite() {
+        let cases: &[(&str, &str, Option<&str>, Option<&str>, &str)] = &[
+            // argv, flag, read, set to, gives
+            ("see a.png", "cols", None, Some("40"), "see a.png --cols 40"),
+            (
+                "see a.png --cols 30",
+                "cols",
+                Some("30"),
+                Some("40"),
+                "see a.png --cols 40",
+            ),
+            (
+                "see a.png --cols=30",
+                "cols",
+                Some("30"),
+                Some("40"),
+                "see a.png --cols 40",
+            ),
+            (
+                "see f.mp4 --at 10 --cols 50",
+                "at",
+                Some("10"),
+                Some("1:20"),
+                "see f.mp4 --cols 50 --at 1:20",
+            ),
+            (
+                "see d.csv --sort size",
+                "sort",
+                Some("size"),
+                Some("-size"),
+                "see d.csv --sort -size",
+            ),
+            (
+                "see d.csv --sort size",
+                "sort",
+                Some("size"),
+                None,
+                "see d.csv",
+            ),
+            (
+                "see d.csv --as plot --from 2",
+                "to",
+                None,
+                Some("9"),
+                "see d.csv --as plot --from 2 --to 9",
+            ),
+            (
+                "see p.pdf --page 2 --page 3",
+                "page",
+                Some("3"),
+                Some("4"),
+                "see p.pdf --page 4",
+            ),
+            (
+                "see p.jpg --light 10",
+                "warmth",
+                None,
+                Some("-5"),
+                "see p.jpg --light 10 --warmth -5",
+            ),
+            (
+                "see p.jpg --colour 5",
+                "colour",
+                Some("5"),
+                Some("0"),
+                "see p.jpg --colour 0",
+            ),
+            (
+                "see s.mp3 --cols",
+                "cols",
+                None,
+                Some("20"),
+                "see s.mp3 --cols 20",
+            ),
+        ];
+        for (argv, flag, read, set, gives) in cases {
+            let show = Show {
+                kind: Kind::Image,
+                src: String::new(),
+                cols: 1,
+                rows: 1,
+                argv: words(argv),
+            };
+            assert_eq!(show.flag(flag), *read, "{argv} {flag}");
+            assert_eq!(show.rewrite(flag, *set).join(" "), *gives, "{argv} {flag}");
+        }
+    }
+
+    #[test]
+    fn quoting_and_times() {
+        let cases: &[(&[&str], &str)] = &[
+            (&["see", "a.png"], "see a.png"),
+            (&["see", "my photo.png"], "see 'my photo.png'"),
+            (&["see", "it's.png"], r"see 'it'\''s.png'"),
+            (&["see", ""], "see ''"),
+            (&["see", "https://x.io/a?b=1"], "see 'https://x.io/a?b=1'"),
+        ];
+        for (argv, line) in cases {
+            let argv: Vec<String> = argv.iter().map(|w| (*w).to_owned()).collect();
+            assert_eq!(quote(&argv), *line);
+        }
+        let times: &[(&str, Option<f64>, &str)] = &[
+            ("90", Some(90.0), "1:30"),
+            ("1:20", Some(80.0), "1:20"),
+            ("1:02:03", Some(3723.0), "1:02:03"),
+            ("0:05", Some(5.0), "0:05"),
+            ("x", None, ""),
+        ];
+        for (text, secs, back) in times {
+            assert_eq!(seconds(text), *secs, "{text}");
+            if let Some(s) = secs {
+                assert_eq!(clock(*s), *back);
+            }
+        }
+    }
+
+    #[test]
+    fn tables_parse() {
+        let cases: &[(&str, &[&str], &[&[&str]])] = &[
+            ("a,b\n1,2\n3,4\n", &["a", "b"], &[&["1", "2"], &["3", "4"]]),
+            ("a\tb\n1\t2", &["a", "b"], &[&["1", "2"]]),
+            (
+                "n,q\n\"x, y\",\"say \"\"hi\"\"\"\n",
+                &["n", "q"],
+                &[&["x, y", "say \"hi\""]],
+            ),
+            ("a,b,c\n1\n", &["a", "b", "c"], &[&["1", "", ""]]),
+            ("a,b\n\n1,2\n\n", &["a", "b"], &[&["1", "2"]]),
+            (
+                r#"[{"a":1,"b":"x"},{"b":"y","c":true}]"#,
+                &["a", "b", "c"],
+                &[&["1", "x", ""], &["", "y", "true"]],
+            ),
+            ("[[1,2],[3]]", &["1", "2"], &[&["1", "2"], &["3", ""]]),
+            ("", &[], &[]),
+        ];
+        for (text, head, rows) in cases {
+            let t = Table::parse(text);
+            assert_eq!(t.head, *head, "{text}");
+            let want: Vec<Vec<String>> = rows
+                .iter()
+                .map(|r| r.iter().map(|c| (*c).to_owned()).collect())
+                .collect();
+            assert_eq!(t.rows, want, "{text}");
+        }
+    }
+
+    #[test]
+    fn tables_sort() {
+        let text = "name,size\nb,10\nA,9\nc,100\n";
+        let cases: &[(&str, &[&str])] = &[
+            ("name", &["A", "b", "c"]),
+            ("-name", &["c", "b", "A"]),
+            ("size", &["A", "b", "c"]),
+            ("-size", &["c", "b", "A"]),
+            ("SIZE", &["A", "b", "c"]),
+            ("nope", &["b", "A", "c"]),
+        ];
+        for (by, order) in cases {
+            let mut t = Table::parse(text);
+            t.sort(by);
+            let got: Vec<&str> = t.rows.iter().map(|r| r[0].as_str()).collect();
+            assert_eq!(got, *order, "{by}");
+        }
+        assert_eq!(Table::parse(text).numeric(), vec![1]);
     }
 }
