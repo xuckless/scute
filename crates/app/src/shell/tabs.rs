@@ -9,7 +9,7 @@ use crate::menu::{Place, Row};
 use crate::notify::{choices, tell};
 use crate::palette::{Typing, rank, type_into};
 use crate::pane::{PaneEvent, TermPane};
-use crate::programs::{SHELL, program};
+use crate::programs::first_word;
 use crate::restore::{Saved, SavedTab, State, real};
 use parallax::gpui::{
     AnyElement, App, Context, Entity, KeyDownEvent, MouseMoveEvent, SharedString, Window,
@@ -58,39 +58,44 @@ impl Seesaw {
     }
 
     /// Every row the palette can show, before ranking: (what it reads, (icon, keys, pick)).
-    pub(super) fn palette_rows(&self, cx: &App) -> Vec<(String, (&'static str, String, Pick))> {
+    pub(super) fn palette_rows(&self, cx: &App) -> Vec<(String, (SharedString, String, Pick))> {
         let design = live::design(cx);
         let p = &self.look.ui.palette;
         let actions = ACTIONS
             .iter()
             .filter(|(n, ..)| !TYPING.iter().any(|(t, _)| t == n))
             .map(|(name, label, glyph, _)| {
+                let own = self.look.ui.actions.get(*name);
                 (
-                    (*label).to_owned(),
-                    (*glyph, caps(&self.chords, name).join(" "), Pick::Act(name)),
+                    own.map_or(*label, |a| &a.label).to_owned(),
+                    (
+                        own.map_or(*glyph, |a| &a.icon).to_owned().into(),
+                        caps(&self.chords, name).join(" "),
+                        Pick::Act(name),
+                    ),
                 )
             });
         let tabs = self.tabs.iter().enumerate().map(|(i, t)| {
             let name = self.tab_name(t, cx);
-            let glyph = program(&name).1;
-            (name, (glyph, String::new(), Pick::Tab(i)))
+            let glyph = self.look.ui.programs.of(&first_word(&name)).icon.clone();
+            (name, (glyph.into(), String::new(), Pick::Tab(i)))
         });
         let themes = design.themes.iter().enumerate().map(|(i, t)| {
             (
                 p.theme.replace("{}", &t.name),
-                ("contrast", String::new(), Pick::Theme(i)),
+                ("contrast".into(), String::new(), Pick::Theme(i)),
             )
         });
         let commands = design.commands.iter().enumerate().map(|(i, (name, c))| {
             (
                 c.does.clone(),
-                ("chevron-right", name.clone(), Pick::Type(i)),
+                ("chevron-right".into(), name.clone(), Pick::Type(i)),
             )
         });
         let folders = self.folders.iter().enumerate().map(|(i, f)| {
             (
                 p.folder.replace("{}", f),
-                ("terminal", String::new(), Pick::Folder(i)),
+                ("terminal".into(), String::new(), Pick::Folder(i)),
             )
         });
         actions
@@ -201,23 +206,24 @@ impl Seesaw {
     }
 
     /// Whether closing `t` would end a program (not a bare shell) that's running.
-    fn busy(t: &Tab, cx: &App) -> bool {
+    fn busy(&self, t: &Tab, cx: &App) -> bool {
+        let programs = &self.look.ui.programs;
         t.root
             .panes()
             .iter()
-            .any(|p| program(&p.read(cx).names().0).1 != SHELL.1)
+            .any(|p| programs.of(&first_word(&p.read(cx).names().0)).name != programs.shell.name)
     }
 
     /// Whether closing what `shut` names asks first: a program runs there and `tabs.confirmClose` is on.
     pub(super) fn asks(&self, shut: Shut, cx: &App) -> bool {
         let busy = match shut {
-            Shut::Tab(i) => self.tabs.get(i).is_some_and(|t| Self::busy(t, cx)),
+            Shut::Tab(i) => self.tabs.get(i).is_some_and(|t| self.busy(t, cx)),
             Shut::Others(i) => self
                 .tabs
                 .iter()
                 .enumerate()
-                .any(|(j, t)| j != i && Self::busy(t, cx)),
-            Shut::Window => self.tabs.iter().any(|t| Self::busy(t, cx)),
+                .any(|(j, t)| j != i && self.busy(t, cx)),
+            Shut::Window => self.tabs.iter().any(|t| self.busy(t, cx)),
         };
         busy && self.look.ui.tabs.confirm_close
     }

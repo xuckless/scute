@@ -17,26 +17,15 @@
 //   6  frame: the sheet (x, y, w, h, logical px, in this element)     sheet: x, y where this element sits in the frame
 //   7  frame: the tab pill (x, y, w, h)                                 sheet: unused
 
-const GLYPHS = array<u32, 10>(0u, 4194304u, 4194432u, 14336u, 459200u, 145536u, 4897444u, 11512810u, 20288345u,
-    520838702u);
-const CELL = vec2<f32>(6.0, 8.0);
-// Blocks per glyph pixel: a glyph is 10 x 12 device px at 1x, big enough to read as a character, still whole pixels.
-const GLYPH_PIXEL = 2.0;
-// What floats, and how high (logical px): the sheet well up, the pill just off the frame. The pill is frosted glass:
-// it stops part of the light, not all.
-const SHEET_HEIGHT = 10.0;
-const PILL_HEIGHT = 4.0;
-const PILL_RADIUS = 12.0;
-const PILL_STOPS = 0.5;
-// The light: high and a little to the left (x right, y down, z up), as wide as a soft window light.
-const LIGHT = vec3<f32>(-0.18, -0.42, 1.0);
-const LIGHT_SPREAD = 0.2;
-const KEY_RAYS = 24;
-const SKY_RAYS = 16;
+// The constants (the glyph ramp, the cell, the light, the field's shape) are written above this file from
+// `ui.json` `backdrop` (look.rs `frame_shader`): GLYPHS, CELL, GLYPH_PIXEL, SHEET_HEIGHT, PILL_HEIGHT, PILL_RADIUS,
+// PILL_STOPS, LIGHT, LIGHT_SPREAD, KEY_RAYS, SKY_RAYS, SHARES (key, sky), GLYPH_TONE (floor, gain over level),
+// GLYPH_GAIN, COVERAGE, LATTICE, TURN, LACUNARITY, SHIFT, WARP, DRIFT, SHEET_CLEAR (1: no shade under a see-through
+// sheet), OPACITY (the frame's own, for a see-through window).
 
 fn hash(p: vec2<f32>) -> f32 {
-    let q = fract(p * vec2<f32>(0.1031, 0.1030));
-    let r = q + dot(q, q.yx + 33.33);
+    let q = fract(p * LATTICE.xy);
+    let r = q + dot(q, q.yx + LATTICE.z);
     return fract((r.x + r.y) * r.x);
 }
 
@@ -56,10 +45,10 @@ fn fbm(p0: vec2<f32>) -> f32 {
     var sum = 0.0;
     var amp = 0.5;
     // Each octave turned a little so the grid of the noise never lines up with the pixel grid.
-    let turn = mat2x2<f32>(0.8, 0.6, -0.6, 0.8);
+    let turn = mat2x2<f32>(TURN.x, TURN.y, -TURN.y, TURN.x);
     for (var i = 0; i < 5; i++) {
         sum += amp * noise(p);
-        p = turn * p * 2.03 + vec2<f32>(17.1, 9.2);
+        p = turn * p * LACUNARITY + SHIFT;
         amp *= 0.5;
     }
     return sum;
@@ -67,10 +56,10 @@ fn fbm(p0: vec2<f32>) -> f32 {
 
 // The cloud at a logical point: fbm of fbm of fbm (Inigo Quilez's domain warping), drifting with time.
 fn cloud(at: vec2<f32>, zoom: f32, t: f32, drift: f32) -> f32 {
-    let p = at * zoom + vec2<f32>(t * drift * zoom, t * drift * zoom * 0.35);
+    let p = at * zoom + vec2<f32>(t * drift * zoom * DRIFT.x, t * drift * zoom * DRIFT.y);
     let q = vec2<f32>(fbm(p + vec2<f32>(0.0, t * 0.02)), fbm(p + vec2<f32>(5.2, 1.3)));
-    let r = vec2<f32>(fbm(p + 3.5 * q + vec2<f32>(1.7, 9.2)), fbm(p + 3.5 * q + vec2<f32>(8.3, 2.8) - t * 0.015));
-    return fbm(p + 3.0 * r);
+    let r = vec2<f32>(fbm(p + WARP.x * q + vec2<f32>(1.7, 9.2)), fbm(p + WARP.x * q + vec2<f32>(8.3, 2.8) - t * 0.015));
+    return fbm(p + WARP.y * r);
 }
 
 // Bayer's ordered-dither threshold for a block, in (0, 1).
@@ -154,17 +143,17 @@ fn material(i: MaterialInput) -> vec4<f32> {
     let ascii = frame && cell_density > ascii_from;
     if (ascii) {
         if (in_cell.x < 5.0 && in_cell.y < 6.0) {
-            let level = clamp((cell_density - ascii_from) / (1.0 - ascii_from) * 1.6, 0.0, 1.0);
+            let level = clamp((cell_density - ascii_from) / (1.0 - ascii_from) * GLYPH_GAIN, 0.0, 1.0);
             let glyph = GLYPHS[u32(clamp(1.0 + level * 9.0, 1.0, 9.0))];
             let bit = u32(in_cell.y) * 5u + (4u - u32(in_cell.x));
             if (((glyph >> bit) & 1u) == 1u) {
-                colour = mix(colour, i.params[4].rgb, i.params[4].a * (0.55 + 0.45 * level));
+                colour = mix(colour, i.params[4].rgb, i.params[4].a * (GLYPH_TONE.x + GLYPH_TONE.y * level));
             }
         }
     } else {
         // An ordered dither where it is thin: a dot when the density beats the block's Bayer threshold.
         let density = cloud((block + 0.5) * to_logical, zoom, t, drift);
-        let coverage = clamp((density - dots_from) / max(ascii_from - dots_from, 0.001), 0.0, 1.0) * 0.5;
+        let coverage = clamp((density - dots_from) / max(ascii_from - dots_from, 0.001), 0.0, 1.0) * COVERAGE;
         if (coverage > bayer(vec2<u32>(block) & vec2<u32>(7u))) {
             colour = mix(colour, i.params[3].rgb, i.params[3].a);
         }
@@ -173,12 +162,15 @@ fn material(i: MaterialInput) -> vec4<f32> {
     if (frame) {
         let light = lit(i.local, sheet, i.params[5].z, i.params[7]);
         // Mostly the key light: the sky's occlusion alone darkens every narrow gap into a stripe.
-        let shade = 1.0 - i.params[5].w * (1.0 - (0.85 * light.x + 0.15 * light.y));
-        colour *= shade;
+        let shade = 1.0 - i.params[5].w * (1.0 - (SHARES.x * light.x + SHARES.y * light.y));
+        // Under a see-through sheet the field shows as it is: the sheet's shadow falls only beside it.
+        let half = sheet.zw * 0.5;
+        let under = SHEET_CLEAR * step(sd_rounded_rect(i.local - sheet.xy - half, half, i.params[5].z), 0.0);
+        colour *= mix(shade, 1.0, under);
     }
     // The colour is worked out in float and shown in 8 bits a channel: a smooth ramp there steps into bands. An
     // ordered dither of half a step per device pixel spreads each step over its neighbours, so no band shows.
     let pixel = vec2<u32>(floor(i.local * i.scale)) & vec2<u32>(7u);
     colour += (bayer(pixel) - 0.5) / 255.0;
-    return vec4<f32>(colour, 1.0);
+    return vec4<f32>(colour, OPACITY);
 }
