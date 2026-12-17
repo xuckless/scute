@@ -918,8 +918,8 @@ pub struct Wallpaper {
     pub fps: f32,
     /// The longest side a film is converted and played at, px.
     pub film_most: u32,
-    /// The quality films are converted at (H.264 CRF: lower is better, 18..28 is usual).
-    pub film_quality: u8,
+    /// How a film is converted, tried in turn until one works: (the copy's extension, ffmpeg's arguments for it).
+    pub encoders: Vec<(String, Vec<String>)>,
     /// What the settings row says when a moving picture can't play because there is no ffmpeg.
     pub no_player: String,
 }

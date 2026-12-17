@@ -268,11 +268,20 @@ pub fn pictures() -> Vec<PathBuf> {
     let Some(Ok(dir)) = library().map(std::fs::read_dir) else {
         return Vec::new();
     };
-    let mut found: Vec<(std::time::SystemTime, PathBuf)> = dir
+    let files: Vec<PathBuf> = dir
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.is_file())
-        .filter(|p| moving(p) || !moving_beside(p))
+        .collect();
+    // A still that stands for a moving picture beside it isn't listed on its own.
+    let stands_for: Vec<PathBuf> = files
+        .iter()
+        .filter(|p| moving(p))
+        .filter_map(|p| still(p))
+        .collect();
+    let mut found: Vec<(std::time::SystemTime, PathBuf)> = files
+        .into_iter()
+        .filter(|p| !stands_for.contains(p))
         .map(|p| (std::fs::metadata(&p).and_then(|m| m.modified()).ok(), p))
         .map(|(t, p)| (t.unwrap_or(std::time::UNIX_EPOCH), p))
         .collect();
@@ -298,22 +307,11 @@ pub fn delete(picture: &Path) {
     }
 }
 
-/// The extensions GPUI draws moving.
-const MOVING: &[&str] = &["gif", "webp", "png"];
-
 /// A moving picture in the library is `<hash>.moving.<ext>`; its still is `<hash>.jpg` or `<hash>.png`.
 fn moving(p: &Path) -> bool {
     p.file_stem()
         .and_then(|s| s.to_str())
         .is_some_and(|s| s.ends_with(".moving"))
-}
-
-/// Whether a still in the library stands for a moving picture beside it.
-fn moving_beside(p: &Path) -> bool {
-    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-    MOVING
-        .iter()
-        .any(|ext| p.with_file_name(format!("{stem}.moving.{ext}")).exists())
 }
 
 /// The still of a moving picture.
@@ -376,23 +374,28 @@ pub fn import(from: &Path, w: &Wallpaper) -> Result<PathBuf, String> {
         .to_lowercase();
     // A film: converted once to H.264 without sound, at most `film_most`; the original where that fails.
     let film = w.films.contains(&ext).then(|| {
-        let to = dir.join(format!("{stem}.moving.mp4"));
         let most = w.film_most;
-        let converted = std::process::Command::new("ffmpeg")
-            .args(["-v", "error", "-y", "-i"])
-            .arg(from)
-            .args(["-an", "-vf"])
-            .arg(format!(
-                "scale='min({most},iw)':'min({most},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"
-            ))
-            .args(["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-crf"])
-            .arg(w.film_quality.to_string())
-            .arg(&to)
-            .status()
-            .is_ok_and(|s| s.success());
+        let scale = format!(
+            "scale='min({most},iw)':'min({most},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"
+        );
+        let converted = w.encoders.iter().find_map(|(kind, args)| {
+            let to = dir.join(format!("{stem}.moving.{kind}"));
+            let done = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-y", "-i"])
+                .arg(from)
+                .args(["-an", "-vf", &scale])
+                .args(args)
+                .arg(&to)
+                .status()
+                .is_ok_and(|s| s.success());
+            if !done {
+                let _ = std::fs::remove_file(&to);
+            }
+            done.then_some(to)
+        });
         match converted {
-            true => Ok(to),
-            false => {
+            Some(to) => Ok(to),
+            None => {
                 let to = dir.join(format!("{stem}.moving.{ext}"));
                 std::fs::copy(from, &to).map(|_| to).map_err(failed)
             }
