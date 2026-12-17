@@ -1154,6 +1154,9 @@ pub struct InlayUi {
     pub button_radius: f32,
     /// How strong a grade's wash is at the end of its range (0..1).
     pub grade: f32,
+    /// What a shown thing says while it waits for its click, and while it comes over from a Rex host.
+    pub load: String,
+    pub fetching: String,
 }
 
 /// One row of a shown thing's menu.
