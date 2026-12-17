@@ -38,6 +38,7 @@ use libghostty_vt::{RenderState, Terminal};
 use scan::{Kind, Piece, Scanner};
 
 pub use libghostty_vt::Error;
+pub use libghostty_vt::mouse::Shape;
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Who answers the program's queries (device attributes, cursor reports). A Rex server answers for its own

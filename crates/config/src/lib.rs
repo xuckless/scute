@@ -304,6 +304,8 @@ pub struct Links {
 pub struct Find {
     /// The bar's width (px).
     pub width: f32,
+    /// How strongly matches are washed in the accent colour (0..1).
+    pub highlight: f32,
 }
 
 /// Pasting.

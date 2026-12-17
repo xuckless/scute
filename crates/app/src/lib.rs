@@ -2,6 +2,7 @@
 //! offscreen on the GPU to check pixels.
 
 pub mod field;
+pub mod find;
 pub mod grid;
 pub mod inlay;
 pub mod live;
