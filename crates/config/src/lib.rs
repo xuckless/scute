@@ -1205,6 +1205,8 @@ pub struct InlayUi {
     /// What a shown thing says while it waits for its click, and while it comes over from a Rex host.
     pub load: String,
     pub fetching: String,
+    /// What a page says until its first picture arrives.
+    pub loading: String,
 }
 
 /// One row of a shown thing's menu.
