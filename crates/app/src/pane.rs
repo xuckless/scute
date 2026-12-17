@@ -5,12 +5,13 @@ use crate::grid::paint;
 use crate::inlay::Shown;
 use crate::look::{Look, caps, to_vt, vt};
 use crate::menu::{Place, Row};
+use crate::metrics::{Face, Metrics};
 use base64::Engine as _;
 use parallax::gpui::{
-    Bounds, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, FontStyle, FontWeight,
-    HitboxBehavior, Hsla, IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollEvent, Size, Styled,
-    Task, Window, canvas, div, px,
+    Bounds, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, HitboxBehavior, Hsla,
+    IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollEvent, Size, Styled, Task, Window,
+    canvas, div, px,
 };
 use parallax::motion::{Curves, Timing};
 use parallax::prelude::*;
@@ -484,49 +485,35 @@ impl TermPane {
         cx.notify();
     }
 
-    /// Cell size for the current type and zoom.
-    fn cell(&self, window: &mut Window) -> (Pixels, Pixels, Pixels) {
+    /// The cell for the current type and zoom, from the font's own metrics, in whole device pixels.
+    fn cell(&self, window: &mut Window) -> Metrics {
         let t = &self.look.ui.kind;
-        let font_size = px(t.size * self.zoom);
-        let line = px(t.row * self.zoom);
-        let id = window
-            .text_system()
-            .resolve_font(&self.look.mono(FontWeight::NORMAL, FontStyle::Normal));
-        let width = window
-            .text_system()
-            .advance(id, font_size, 'M')
-            .map(|s| s.width)
-            .unwrap_or(font_size * 0.6);
-        // Whole device pixels per cell, so every glyph and cell edge lands on the pixel grid at any scale (1.25 too):
-        // a fractional cell smears text and leaves seams between rows.
-        let scale = window.scale_factor();
-        let snap = |v: Pixels| px((f32::from(v) * scale).round().max(1.0) / scale);
-        (font_size, snap(width), snap(line))
+        let size = px(t.size * self.zoom);
+        let text = window.text_system();
+        let id = text.resolve_font(&self.look.mono(false, false));
+        let face = Face {
+            advance: text
+                .advance(id, size, 'M')
+                .map_or(f32::from(size) * 0.6, |a| f32::from(a.width)),
+            ascent: f32::from(text.ascent(id, size)).abs(),
+            descent: f32::from(text.descent(id, size)).abs(),
+            x_height: f32::from(text.x_height(id, size)).abs(),
+        };
+        Metrics::new(face, t, self.zoom, window.scale_factor())
     }
 
     /// The pane was laid out at `bounds`: fit the grid to it and tell the session.
-    fn fit(&mut self, bounds: Bounds<Pixels>, cell_w: Pixels, line: Pixels) {
+    fn fit(&mut self, bounds: Bounds<Pixels>, m: &Metrics) {
         self.area = bounds.size;
         self.origin = bounds.origin;
-        let cols = (f32::from(bounds.size.width) / f32::from(cell_w))
-            .floor()
-            .max(2.0) as u16;
-        let rows = (f32::from(bounds.size.height) / f32::from(line))
-            .floor()
-            .max(1.0) as u16;
-        // The cells stretch by the leftover fraction so the grid covers the sheet edge to edge, no margin.
-        self.cell_size = (
-            bounds.size.width / f32::from(cols),
-            bounds.size.height / f32::from(rows),
-        );
+        let (cols, rows) = m.fit(f32::from(bounds.size.width), f32::from(bounds.size.height));
+        let (cell_w, line) = m.cell();
+        self.cell_size = (px(cell_w), px(line));
         if (cols, rows) == self.grid {
             return;
         }
         self.grid = (cols, rows);
-        let (w, h) = (
-            f32::from(cell_w).round() as u16,
-            f32::from(line).round() as u16,
-        );
+        let (w, h) = (cell_w.round() as u16, line.round() as u16);
         // A Rex screen resizes when Rex says it did, in its stream (seesaw-vt); a local one at once.
         if self.pane.answers != Answers::Server
             && let Err(e) = self.term.resize(cols, rows, u32::from(w), u32::from(h))
@@ -565,7 +552,8 @@ impl Render for TermPane {
             Ok(None) => {}
             Err(e) => log::warn!("frame: {e:?}"),
         }
-        let (font_size, cell_w, line) = self.cell(window);
+        let metrics = self.cell(window);
+        let line = px(metrics.cell().1);
         let focused = self.focus.is_focused(window);
         let frame = self.frame.clone();
         let look = self.look.clone();
@@ -685,10 +673,10 @@ impl Render for TermPane {
                     .child(
                         canvas(
                             move |bounds, window, cx| {
-                                let _ = this.update(cx, |p, _| p.fit(bounds, cell_w, line));
+                                let _ = this.update(cx, |p, _| p.fit(bounds, &metrics));
                                 window.insert_hitbox(bounds, HitboxBehavior::Normal)
                             },
-                            move |bounds, hitbox, window, cx| {
+                            move |bounds, hitbox, window, _cx| {
                                 // Text under the pointer reads as selectable, unless the program has the mouse.
                                 if !tracking {
                                     window.set_cursor_style(CursorStyle::IBeam, &hitbox);
@@ -736,8 +724,8 @@ impl Render for TermPane {
                                 );
                                 if let Some(frame) = frame {
                                     paint(
-                                        &frame, &look, bounds, font_size, focused, cursor_at, span,
-                                        window, cx,
+                                        &frame, &look, bounds, &metrics, focused, cursor_at, span,
+                                        window,
                                     );
                                 }
                             },

@@ -27,7 +27,17 @@ use libghostty_vt::selection::gesture::{
     Autoscroll, AutoscrollTickEvent, DragEvent, Geometry, Gesture, PressEvent, ReleaseEvent,
 };
 use libghostty_vt::snapshot::Decoder;
-use libghostty_vt::style::Underline;
+use libghostty_vt::style::{StyleColor, Underline};
+
+/// libghostty's underline styles as ours.
+const LINES: &[(Underline, Line)] = &[
+    (Underline::None, Line::None),
+    (Underline::Single, Line::Single),
+    (Underline::Double, Line::Double),
+    (Underline::Curly, Line::Curly),
+    (Underline::Dotted, Line::Dotted),
+    (Underline::Dashed, Line::Dashed),
+];
 use libghostty_vt::terminal::{CursorStyle, ScrollViewport};
 use libghostty_vt::{RenderState, Terminal};
 use scan::{Kind, Piece, Scanner};
@@ -68,10 +78,26 @@ pub struct Look {
     pub bold: bool,
     pub italic: bool,
     pub faint: bool,
-    pub underline: bool,
+    pub underline: Line,
+    /// The underline's own colour (SGR 58); `None` draws it in the text's.
+    pub underline_color: Option<Rgb>,
     pub strike: bool,
+    pub overline: bool,
+    pub blink: bool,
     pub inverse: bool,
     pub invisible: bool,
+}
+
+/// An underline's style (SGR 4:n).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Line {
+    #[default]
+    None,
+    Single,
+    Double,
+    Curly,
+    Dotted,
+    Dashed,
 }
 
 /// Cells in one row that share a look, starting at `col`. A wide character is its own run.
@@ -307,6 +333,8 @@ pub struct Term {
     render: RenderState<'static>,
     rows: RowIterator<'static>,
     cells: CellIterator<'static>,
+    /// The rows last drawn: a row libghostty didn't mark dirty is reused, not read again.
+    drawn: Vec<Vec<Run>>,
     scanner: Scanner,
     replies: Replies,
     scrollback: usize,
@@ -335,6 +363,7 @@ impl Term {
             render: RenderState::new()?,
             rows: RowIterator::new()?,
             cells: CellIterator::new()?,
+            drawn: Vec::new(),
             scanner: Scanner::new(None),
             replies,
             scrollback,
@@ -925,10 +954,25 @@ impl Term {
             _ => None,
         };
         let cols = snap.cols()?;
+        let full = snap.dirty()? == Dirty::Full;
+        let resolve = |c: StyleColor| match c {
+            StyleColor::None => None,
+            StyleColor::Palette(i) => Some(Rgb::from(colors.palette[usize::from(i.0)])),
+            StyleColor::Rgb(c) => Some(Rgb::from(c)),
+        };
         let mut rows = Vec::new();
         let mut selected = Vec::new();
         let mut row_iter = self.rows.update(&snap)?;
         while let Some(row) = row_iter.next() {
+            selected.push(row.selection()?.map(|s| (s.start_x, s.end_x)));
+            let y = rows.len();
+            if !full
+                && !row.dirty()?
+                && let Some(kept) = self.drawn.get(y)
+            {
+                rows.push(kept.clone());
+                continue;
+            }
             let mut runs: Vec<Run> = Vec::new();
             let mut cell_iter = self.cells.update(row)?;
             let mut col = 0u16;
@@ -946,8 +990,14 @@ impl Term {
                     bold: style.bold,
                     italic: style.italic,
                     faint: style.faint,
-                    underline: style.underline != Underline::None,
+                    underline: LINES
+                        .iter()
+                        .find(|(u, _)| *u == style.underline)
+                        .map_or(Line::Single, |(_, l)| *l),
+                    underline_color: resolve(style.underline_color),
                     strike: style.strikethrough,
+                    overline: style.overline,
+                    blink: style.blink,
                     inverse: style.inverse,
                     invisible: style.invisible,
                 };
@@ -961,6 +1011,7 @@ impl Term {
                     Some(last)
                         if last.look == look
                             && width == 1
+                            && text.chars().count() == 1
                             && last.cols == last.text.chars().count() as u16 =>
                     {
                         last.text.push_str(&text);
@@ -975,10 +1026,10 @@ impl Term {
                 }
                 col += 1; // a wide cell's second column is its spacer, counted when we skip it
             }
-            selected.push(row.selection()?.map(|s| (s.start_x, s.end_x)));
             row.set_dirty(false)?;
             rows.push(runs);
         }
+        self.drawn.clone_from(&rows);
         snap.set_dirty(Dirty::Clean)?;
         Ok(Some(Frame {
             cols,

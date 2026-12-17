@@ -1,11 +1,15 @@
-//! One frame of the grid, painted: cell grounds, the selection, the cursor, the history thumb, then the text.
+//! One frame of the grid, painted: cell grounds, the selection, the cursor, the history thumb, then the text and its
+//! lines. Every cell is a whole number of device pixels (`Metrics`), every glyph sits on its own cell's pixel grid
+//! and on a whole-pixel baseline, so text can't drift or smear at any scale (Ghostty's renderer does the same).
+//! A row is shaped as one line (GPUI caches it while the row doesn't change), then each glyph is placed by its cell.
 
 use crate::look::{Look, hsla, vt};
+use crate::metrics::Metrics;
 use parallax::gpui::{
-    App, Bounds, CornerShape, Corners, FontStyle, FontWeight, Hsla, PathBuilder, Pixels, Point,
-    Size, StrikethroughStyle, TextAlign, TextRun, UnderlineStyle, Window, fill, point, px, size,
+    Bounds, CornerShape, Corners, Hsla, PathBuilder, Pixels, Rgba, TextRun, Window, fill, point,
+    px, size,
 };
-use seesaw_vt::{CursorShape, Frame};
+use seesaw_vt::{CursorShape, Frame, Line, Run};
 
 /// `ui.json` `prompt.caret` → the shape a program's block cursor is drawn as.
 const CARETS: &[(&str, CursorShape)] = &[
@@ -14,133 +18,94 @@ const CARETS: &[(&str, CursorShape)] = &[
     ("underline", CursorShape::Underline),
 ];
 
-/// How a Powerline glyph fills its cell. Drawn by us, not the font, so it fills the cell edge to edge and meets the
-/// segment beside it (a font's glyph is shrunk to fit and leaves a stub).
-enum Sprite {
-    /// A filled polygon, in fractions of the cell.
-    Fill(&'static [(f32, f32)]),
-    /// A one-pixel line through these points.
-    Line(&'static [(f32, f32)]),
-    /// A half disc bulging right (or left), filled or as a line: radius the smaller of the width and half the height.
-    Round { right: bool, filled: bool },
+/// WCAG relative luminance.
+fn luminance(c: Hsla) -> f32 {
+    let c = Rgba::from(c);
+    let lin = |v: f32| {
+        if v <= 0.040_45 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
 }
 
-/// Ported from Ghostty's `src/font/sprite/draw/powerline.zig` (MIT, Mitchell Hashimoto and Ghostty contributors; see
-/// NOTICE): the geometric Powerline and Powerline Extra glyphs. Add a row to draw another.
-const SPRITES: &[(char, Sprite)] = &[
-    ('\u{E0B0}', Sprite::Fill(&[(0., 0.), (1., 0.5), (0., 1.)])),
-    ('\u{E0B1}', Sprite::Line(&[(0., 0.), (1., 0.5), (0., 1.)])),
-    ('\u{E0B2}', Sprite::Fill(&[(1., 0.), (0., 0.5), (1., 1.)])),
-    ('\u{E0B3}', Sprite::Line(&[(1., 0.), (0., 0.5), (1., 1.)])),
-    (
-        '\u{E0B4}',
-        Sprite::Round {
-            right: true,
-            filled: true,
-        },
-    ),
-    (
-        '\u{E0B5}',
-        Sprite::Round {
-            right: true,
-            filled: false,
-        },
-    ),
-    (
-        '\u{E0B6}',
-        Sprite::Round {
-            right: false,
-            filled: true,
-        },
-    ),
-    (
-        '\u{E0B7}',
-        Sprite::Round {
-            right: false,
-            filled: false,
-        },
-    ),
-    ('\u{E0B8}', Sprite::Fill(&[(0., 0.), (1., 1.), (0., 1.)])),
-    ('\u{E0B9}', Sprite::Line(&[(0., 0.), (1., 1.)])),
-    ('\u{E0BA}', Sprite::Fill(&[(1., 0.), (1., 1.), (0., 1.)])),
-    ('\u{E0BB}', Sprite::Line(&[(1., 0.), (0., 1.)])),
-    ('\u{E0BC}', Sprite::Fill(&[(0., 0.), (1., 0.), (0., 1.)])),
-    ('\u{E0BD}', Sprite::Line(&[(1., 0.), (0., 1.)])),
-    ('\u{E0BE}', Sprite::Fill(&[(0., 0.), (1., 0.), (1., 1.)])),
-    ('\u{E0BF}', Sprite::Line(&[(0., 0.), (1., 1.)])),
-];
-
-/// Draws `ch` in the cell at `o` when it is one of ours; false when the font should.
-fn sprite(
-    ch: char,
-    o: Point<Pixels>,
-    cell: Size<Pixels>,
-    colour: Hsla,
-    window: &mut Window,
-) -> bool {
-    let Some((_, shape)) = SPRITES.iter().find(|(c, _)| *c == ch) else {
-        return false;
-    };
-    let (w, h) = (f32::from(cell.width), f32::from(cell.height));
-    let at = |(x, y): (f32, f32)| point(o.x + px(x * w), o.y + px(y * h));
-    let line = px(1. / window.scale_factor()).max(px(1.));
-    let mut path = match shape {
-        Sprite::Fill(_) | Sprite::Round { filled: true, .. } => PathBuilder::fill(),
-        Sprite::Line(_) | Sprite::Round { filled: false, .. } => PathBuilder::stroke(line),
-    };
-    match shape {
-        Sprite::Fill(points) => {
-            path.add_polygon(&points.iter().map(|p| at(*p)).collect::<Vec<_>>(), true)
-        }
-        Sprite::Line(points) => {
-            path.add_polygon(&points.iter().map(|p| at(*p)).collect::<Vec<_>>(), false)
-        }
-        Sprite::Round { right, filled } => {
-            // Two quarter arcs joined by a straight side, as Ghostty draws it, mirrored for the left-facing ones.
-            let r = w.min(h / 2.);
-            let k = (std::f32::consts::SQRT_2 - 1.) * 4. / 3.;
-            let x = |v: f32| if *right { v } else { w - v };
-            let p = |a: f32, b: f32| point(o.x + px(x(a)), o.y + px(b));
-            path.move_to(p(0., 0.));
-            path.cubic_bezier_to(p(r, r), p(r * k, 0.), p(r, r - r * k));
-            path.line_to(p(r, h - r));
-            path.cubic_bezier_to(p(0., h), p(r, h - r + r * k), p(r * k, h));
-            if *filled {
-                path.close();
-            }
-        }
-    }
-    match path.build() {
-        Ok(path) => window.paint_path(path, colour),
-        Err(e) => log::warn!("sprite {ch:?}: {e:?}"),
-    }
-    true
+/// WCAG contrast ratio of two colours (1 to 21).
+fn contrast(a: Hsla, b: Hsla) -> f32 {
+    let (x, y) = (luminance(a), luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
-/// Draw one frame: backgrounds, the selection, the cursor, then text. Every character sits at its own cell, so text
-/// can't drift off the grid (Ghostty places glyphs the same way).
+/// `fg`, moved toward black or white (whichever the ground is not) until it stands `min` apart from `bg`, as
+/// Ghostty's `minimum-contrast`.
+fn readable(fg: Hsla, bg: Hsla, min: f32) -> Hsla {
+    if min <= 1. || contrast(fg, bg) >= min {
+        return fg;
+    }
+    let toward = if luminance(bg) > 0.5 { 0. } else { 1. };
+    let (mut lo, mut hi) = (0f32, 1f32);
+    for _ in 0..12 {
+        let mid = (lo + hi) / 2.;
+        let l = fg.l + (toward - fg.l) * mid;
+        if contrast(Hsla { l, ..fg }, bg) >= min {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    Hsla {
+        l: fg.l + (toward - fg.l) * hi,
+        ..fg
+    }
+}
+
+/// Draw one frame. `cursor_at` is where the cursor is (gliding between cells), `None` while it blinks off.
 #[allow(clippy::too_many_arguments)]
 pub fn paint(
     frame: &Frame,
     look: &Look,
     bounds: Bounds<Pixels>,
-    font_size: Pixels,
+    m: &Metrics,
     focused: bool,
     cursor_at: Option<(f32, f32)>,
     span: (u64, u64, u64),
     window: &mut Window,
-    cx: &mut App,
 ) {
+    let started = std::time::Instant::now();
+    let t = &look.ui.kind;
     let default_fg = vt(frame.fg);
-    let scale = window.scale_factor();
-    let origin = point(
-        px((f32::from(bounds.origin.x) * scale).round() / scale),
-        px((f32::from(bounds.origin.y) * scale).round() / scale),
+    let default_bg = vt(frame.bg);
+    let s = m.scale;
+    let (w, h) = (m.w as f32, m.h as f32);
+    // Device px → logical, from the grid's corner (itself on a device pixel).
+    let ox = (f32::from(bounds.origin.x) * s).round();
+    let oy = (f32::from(bounds.origin.y) * s).round();
+    let at = |x: f32, y: f32| point(px((ox + x) / s), px((oy + y) / s));
+    let (right, bottom) = (
+        f32::from(bounds.right()) * s - ox,
+        f32::from(bounds.bottom()) * s - oy,
     );
-    // The grid covers the sheet edge to edge: each cell takes its share of it (fit stretched the grid to match).
-    let rows = frame.rows.len().max(1);
-    let cell_w = (bounds.right() - origin.x) / f32::from(frame.cols.max(1));
-    let line = (bounds.bottom() - origin.y) / rows as f32;
+    let rows = frame.rows.len();
+    // A cell's box; the last column and row reach the sheet's edge (Ghostty's `window-padding-color = extend`), so
+    // the grid covers it edge to edge while every cell stays whole pixels.
+    let cells = |col: u16, cols: u16, row: usize| {
+        let x0 = f32::from(col) * w;
+        let y0 = row as f32 * h;
+        let x1 = if col + cols >= frame.cols {
+            right
+        } else {
+            f32::from(col + cols) * w
+        };
+        let y1 = if row + 1 >= rows { bottom } else { y0 + h };
+        Bounds::new(at(x0, y0), size(px((x1 - x0) / s), px((y1 - y0) / s)))
+    };
+    let rect = |window: &mut Window, x0: f32, y0: f32, x1: f32, y1: f32, colour: Hsla| {
+        window.paint_quad(fill(
+            Bounds::new(at(x0, y0), size(px((x1 - x0) / s), px((y1 - y0) / s))),
+            colour,
+        ));
+    };
     // The sheet's round corners are the terminal's too (ui.json `pane.radius`); under the pane header only the bottom two.
     let r = px(look.ui.pane.radius);
     let top = if look.ui.pane.header { px(0.) } else { r };
@@ -165,25 +130,32 @@ pub fn paint(
         q.corner_shape = CornerShape::Continuous;
         q
     };
-    // The whole sheet in the terminal's own ground first (a program may change it, OSC 11).
-    window.paint_quad(round(bounds, vt(frame.bg)));
-    let at = |col: u16, row: usize| {
-        point(
-            origin.x + cell_w * f32::from(col),
-            origin.y + line * row as f32,
+    // What a run looks like: its ink, and its ground if it has its own.
+    let colours = |run: &Run| {
+        let (fg, bg) = (
+            run.look.fg.map(vt).unwrap_or(default_fg),
+            run.look.bg.map(vt),
+        );
+        let (mut ink, ground) = if run.look.inverse {
+            (bg.unwrap_or(default_bg), Some(fg))
+        } else {
+            (fg, bg)
+        };
+        if run.look.faint {
+            ink.a *= t.faint;
+        }
+        (
+            readable(ink, ground.unwrap_or(default_bg), t.contrast),
+            ground,
         )
     };
+
+    // The whole sheet in the terminal's own ground first (a program may change it, OSC 11).
+    window.paint_quad(round(bounds, default_bg));
     for (y, runs) in frame.rows.iter().enumerate() {
         for run in runs {
-            // Inverse paints the text colour behind the cell.
-            let bg = if run.look.inverse {
-                Some(run.look.fg.map(vt).unwrap_or(default_fg))
-            } else {
-                run.look.bg.map(vt)
-            };
-            if let Some(bg) = bg {
-                let cell = Bounds::new(at(run.col, y), size(cell_w * f32::from(run.cols), line));
-                window.paint_quad(round(cell, bg));
+            if let (_, Some(bg)) = colours(run) {
+                window.paint_quad(round(cells(run.col, run.cols, y), bg));
             }
         }
     }
@@ -191,174 +163,283 @@ pub fn paint(
     for (y, cols) in frame.selected.iter().enumerate() {
         if let Some((from, to)) = cols {
             window.paint_quad(fill(
-                Bounds::new(
-                    at(*from, y),
-                    size(cell_w * f32::from(to.saturating_sub(*from) + 1), line),
-                ),
+                cells(*from, to.saturating_sub(*from) + 1, y),
                 hsla(look.roles.select),
             ));
         }
     }
-    let snap = |v: f32| px((v * scale).round() / scale);
-    if let (Some(c), Some((gx, gy))) = (frame.cursor, cursor_at) {
-        let colour: Hsla = frame
-            .cursor_color
-            .map(vt)
-            .unwrap_or(hsla(look.roles.accent));
-        let o = point(
-            snap(f32::from(origin.x) + gx * f32::from(cell_w)),
-            snap(f32::from(origin.y) + gy * f32::from(line)),
-        );
-        let hair = px(1. / scale);
-        let bar = px((2. * scale).round() / scale);
-        let soft = px(2.);
+
+    // The cursor: its shape, where it is, and the colour the glyph under a block turns.
+    let c = &look.ui.cursor;
+    let cursor_colour: Hsla = frame
+        .cursor_color
+        .map(vt)
+        .unwrap_or(hsla(look.roles.accent));
+    let shape = frame.cursor.map(|cursor| match (focused, cursor.shape) {
+        (false, _) => CursorShape::Hollow,
         // A program's block becomes our caret (`prompt.caret`): a thin insert, as a text editor's. A program that
         // asks for a bar or an underline gets it.
-        let shape = match (focused, c.shape) {
-            (false, _) => CursorShape::Hollow,
-            (true, CursorShape::Block) => CARETS
-                .iter()
-                .find(|(name, _)| *name == look.ui.prompt.caret)
-                .map_or(CursorShape::Bar, |(_, shape)| *shape),
-            (true, shape) => shape,
+        (true, CursorShape::Block) => CARETS
+            .iter()
+            .find(|(name, _)| *name == look.ui.prompt.caret)
+            .map_or(CursorShape::Bar, |(_, shape)| *shape),
+        (true, shape) => shape,
+    });
+    if let (Some(shape), Some((gx, gy))) = (shape, cursor_at) {
+        let (x, y) = ((gx * w).round(), (gy * h).round());
+        let tall = (h * c.height.clamp(0., 1.)).round().max(1.);
+        let y0 = y + ((h - tall) / 2.).floor();
+        let device = |v: f32| (v * s).round().max(1.);
+        let soft = px(c.radius);
+        let quad = |x0: f32, y0: f32, x1: f32, y1: f32| {
+            fill(
+                Bounds::new(at(x0, y0), size(px((x1 - x0) / s), px((y1 - y0) / s))),
+                cursor_colour,
+            )
+            .corner_radii(soft)
         };
-        let quad = |b: Bounds<Pixels>| fill(b, colour).corner_radii(soft);
         match shape {
             CursorShape::Block => {
                 // A soft glow first, then the block: the cursor reads as lit, not stamped.
                 window.paint_drop_shadows(
-                    Bounds::new(o, size(cell_w, line)),
+                    Bounds::new(at(x, y0), size(px(w / s), px(tall / s))),
                     soft.into(),
-                    parallax::gpui::CornerShape::Continuous,
+                    CornerShape::Continuous,
                     &[parallax::gpui::BoxShadow {
-                        color: Hsla { a: 0.35, ..colour },
+                        color: Hsla {
+                            a: c.glow,
+                            ..cursor_colour
+                        },
                         offset: point(px(0.), px(0.)),
-                        blur_radius: px(10.),
+                        blur_radius: px(c.blur),
                         spread_radius: px(0.),
                         inset: false,
                     }],
                 );
-                window.paint_quad(quad(Bounds::new(o, size(cell_w, line))));
+                window.paint_quad(quad(x, y0, x + w, y0 + tall));
             }
-            CursorShape::Bar => window.paint_quad(quad(Bounds::new(o, size(bar, line)))),
-            CursorShape::Underline => window.paint_quad(quad(Bounds::new(
-                point(o.x, o.y + line - bar),
-                size(cell_w, bar),
-            ))),
+            CursorShape::Bar => window.paint_quad(quad(x, y0, x + device(c.bar), y0 + tall)),
+            CursorShape::Underline => {
+                window.paint_quad(quad(x, y + h - device(c.underline), x + w, y + h))
+            }
             CursorShape::Hollow => window.paint_quad(
                 fill(
-                    Bounds::new(o, size(cell_w, line)),
+                    Bounds::new(at(x, y), size(px(w / s), px(h / s))),
                     parallax::gpui::transparent_black(),
                 )
                 .corner_radii(soft)
-                .border_widths(hair)
-                .border_color(colour),
+                .border_widths(px(c.hollow.round().max(1.) / s))
+                .border_color(cursor_colour),
             ),
         }
     }
+    // The cell whose glyph turns: a focused block, once the glide has landed on it.
+    let inked = frame
+        .cursor
+        .filter(|_| shape == Some(CursorShape::Block))
+        .filter(|cur| cursor_at == Some((f32::from(cur.col), f32::from(cur.row))));
+    let ink_under = if frame.cursor_color.is_some() {
+        default_bg
+    } else {
+        hsla(look.roles.on_accent)
+    };
+
     // The history thumb, only while you are looking back.
     let (offset, shown, total) = span;
     if total > shown && offset + shown < total {
-        let h = f32::from(bounds.size.height);
-        let len = (h * shown as f32 / total as f32).max(24.);
-        let top = (h - len) * offset as f32 / (total - shown) as f32;
-        let w = px(3.);
+        let tall = f32::from(bounds.size.height);
+        let len = (tall * shown as f32 / total as f32).max(24.);
+        let top = (tall - len) * offset as f32 / (total - shown) as f32;
+        let tw = px(3.);
         window.paint_quad(
             fill(
                 Bounds::new(
-                    point(bounds.right() - w - px(2.), bounds.top() + px(top)),
-                    size(w, px(len)),
+                    point(bounds.right() - tw - px(2.), bounds.top() + px(top)),
+                    size(tw, px(len)),
                 ),
                 Hsla {
                     a: 0.28,
                     ..hsla(look.roles.ink)
                 },
             )
-            .corner_radii(w / 2.),
+            .corner_radii(tw / 2.),
         );
     }
+
+    // The text, a row at a time, and the lines over, under and through it.
+    let sz = px(m.size);
+    let stroke = m.stroke as f32;
+    let mut text = String::new();
+    // Where each cell's text starts in the row's text: (byte, column, columns, run).
+    let mut marks: Vec<(usize, u16, u16, usize)> = Vec::new();
     for (y, runs) in frame.rows.iter().enumerate() {
-        for run in runs {
-            if run.look.invisible || run.text.trim().is_empty() {
+        let y0 = y as f32 * h;
+        text.clear();
+        marks.clear();
+        let mut shaped: Vec<TextRun> = Vec::with_capacity(runs.len());
+        let inks: Vec<Hsla> = runs.iter().map(|run| colours(run).0).collect();
+        for (i, run) in runs.iter().enumerate() {
+            let start = text.len();
+            if run.text.chars().count() == usize::from(run.cols) {
+                for (n, (b, _)) in run.text.char_indices().enumerate() {
+                    marks.push((start + b, run.col + n as u16, 1, i));
+                }
+            } else {
+                marks.push((start, run.col, run.cols, i));
+            }
+            text.push_str(&run.text);
+            shaped.push(TextRun {
+                len: run.text.len(),
+                font: look.mono(run.look.bold, run.look.italic),
+                color: inks[i],
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            });
+            if run.look.invisible {
                 continue;
             }
-            let mut fg = run.look.fg.map(vt).unwrap_or(default_fg);
-            if run.look.inverse {
-                fg = run.look.bg.map(vt).unwrap_or(vt(frame.bg));
+            let x0 = f32::from(run.col) * w;
+            let x1 = f32::from(run.col + run.cols) * w;
+            let under = run.look.underline_color.map(vt).unwrap_or(inks[i]);
+            let u = (m.underline as f32).min(h - stroke);
+            match run.look.underline {
+                Line::None => {}
+                Line::Single => rect(window, x0, y0 + u, x1, y0 + u + stroke, under),
+                Line::Double => {
+                    let u = u.min(h - 3. * stroke);
+                    rect(window, x0, y0 + u, x1, y0 + u + stroke, under);
+                    let u2 = u + 2. * stroke;
+                    rect(window, x0, y0 + u2, x1, y0 + u2 + stroke, under);
+                }
+                Line::Dotted | Line::Dashed => {
+                    // Per cell: two dots a quarter cell long, or one dash over the middle 60 %.
+                    let parts: &[(f32, f32)] = if run.look.underline == Line::Dotted {
+                        &[(0.125, 0.375), (0.625, 0.875)]
+                    } else {
+                        &[(0.2, 0.8)]
+                    };
+                    for col in 0..run.cols {
+                        let cx0 = x0 + f32::from(col) * w;
+                        for (a, b) in parts {
+                            let (a, b) = (cx0 + (a * w).round(), cx0 + (b * w).round());
+                            rect(window, a, y0 + u, b, y0 + u + stroke, under);
+                        }
+                    }
+                }
+                Line::Curly => {
+                    // One wave per cell, so it runs on unbroken across cells and runs.
+                    let amp = (stroke * 1.5).max(h / 16.);
+                    let mid = (y0 + u + amp / 2.).min(y0 + h - amp - stroke / 2.);
+                    let mut path = PathBuilder::stroke(px(stroke / s));
+                    path.move_to(at(x0, mid));
+                    let q = w / 4.;
+                    for col in 0..run.cols {
+                        let a = x0 + f32::from(col) * w;
+                        path.cubic_bezier_to(
+                            at(a + 2. * q, mid),
+                            at(a + q * 0.55, mid - amp),
+                            at(a + q * 1.45, mid - amp),
+                        );
+                        path.cubic_bezier_to(
+                            at(a + w, mid),
+                            at(a + q * 2.55, mid + amp),
+                            at(a + q * 3.45, mid + amp),
+                        );
+                    }
+                    match path.build() {
+                        Ok(p) => window.paint_path(p, under),
+                        Err(e) => log::warn!("curly: {e:?}"),
+                    }
+                }
             }
-            if run.look.faint {
-                fg.a *= 0.6;
+            if run.look.strike {
+                let k = y0 + m.strike as f32;
+                rect(window, x0, k, x1, k + stroke, inks[i]);
             }
-            let on_cursor = frame
-                .cursor
-                .filter(|c| focused && c.shape == CursorShape::Block && usize::from(c.row) == y)
-                // Ink flips to the cursor's colour only once the glide has landed on this cell.
-                .filter(|c| {
-                    cursor_at.is_some_and(|(x, cy)| x == f32::from(c.col) && cy == f32::from(c.row))
-                });
-            let font = look.mono(
-                if run.look.bold {
-                    FontWeight::BOLD
-                } else {
-                    FontWeight::NORMAL
-                },
-                if run.look.italic {
-                    FontStyle::Italic
-                } else {
-                    FontStyle::Normal
-                },
-            );
-            let style = |text: &str, colour: Hsla| TextRun {
-                len: text.len(),
-                font: font.clone(),
-                color: colour,
-                background_color: None,
-                underline: run.look.underline.then_some(UnderlineStyle {
-                    thickness: px(1.),
-                    color: Some(colour),
-                    wavy: false,
-                }),
-                strikethrough: run.look.strike.then_some(StrikethroughStyle {
-                    thickness: px(1.),
-                    color: Some(colour),
-                }),
-            };
-            // One piece per cell, at the cell's own column: a run of one-character cells splits by character; a cell
-            // holding a cluster (a combining mark, an emoji sequence) is a run of its own and stays whole.
-            let pieces: Vec<(u16, String)> = if run.text.chars().count() == usize::from(run.cols) {
-                run.text
-                    .chars()
-                    .enumerate()
-                    .filter(|(_, ch)| *ch != ' ' || run.look.underline || run.look.strike)
-                    .map(|(i, ch)| (run.col + i as u16, ch.to_string()))
-                    .collect()
-            } else {
-                vec![(run.col, run.text.clone())]
-            };
-            for (col, text) in pieces {
-                let under_cursor =
-                    on_cursor.filter(|c| c.col >= col && c.col < col + text.chars().count() as u16);
-                let colour = if under_cursor.is_some() && text.chars().count() == 1 {
-                    hsla(look.roles.on_accent)
-                } else {
-                    fg
+            if run.look.overline {
+                rect(window, x0, y0, x1, y0 + stroke, inks[i]);
+            }
+        }
+        // Our own glyphs (box drawing, blocks, Powerline...) by cell, whatever the fonts have.
+        for &(start, col, _, r) in &marks {
+            let ch = text[start..].chars().next().unwrap_or(' ');
+            let under_cursor = inked.is_some_and(|cur| usize::from(cur.row) == y && cur.col == col);
+            let ink = if under_cursor { ink_under } else { inks[r] };
+            if !runs[r].look.invisible {
+                crate::sprites::draw(ch, at(f32::from(col) * w, y0), m, ink, window);
+            }
+        }
+        if text.trim().is_empty() {
+            continue;
+        }
+        let layout = window
+            .text_system()
+            .layout_line(text.as_str(), sz, &shaped, None);
+        for shaped_run in &layout.runs {
+            for glyph in shaped_run.glyphs.iter() {
+                let i = marks.partition_point(|mark| mark.0 <= glyph.index);
+                let Some(&(start, col, cols, r)) = i.checked_sub(1).and_then(|i| marks.get(i))
+                else {
+                    continue;
                 };
-                let mut chars = text.chars();
-                if let (Some(ch), None) = (chars.next(), chars.next())
-                    && sprite(ch, at(col, y), size(cell_w, line), colour, window)
-                {
+                let ch = text[start..].chars().next().unwrap_or(' ');
+                if runs[r].look.invisible || ch == ' ' {
                     continue;
                 }
-                let shaped = window.text_system().shape_line(
-                    text.clone().into(),
-                    font_size,
-                    &[style(&text, colour)],
-                    None,
-                );
-                if let Err(e) = shaped.paint(at(col, y), line, TextAlign::Left, None, window, cx) {
-                    log::warn!("paint: {e:?}");
+                let under_cursor = inked.is_some_and(|cur| {
+                    usize::from(cur.row) == y && cur.col >= col && cur.col < col + cols
+                });
+                let ink = if under_cursor { ink_under } else { inks[r] };
+                if crate::sprites::ours(ch) {
+                    continue;
+                }
+                let x = f32::from(col) * w;
+                // A glyph narrower or wider than its cells (a wide character, an emoji) sits centred in them.
+                let pad = if cols == 1 {
+                    m.pad as f32
+                } else {
+                    let advance = window
+                        .text_system()
+                        .advance(shaped_run.font_id, sz, ch)
+                        .map_or(w * f32::from(cols), |a| f32::from(a.width) * s);
+                    ((w * f32::from(cols) - advance) / 2.).round()
+                };
+                let origin = at(x + pad, y0 + m.baseline as f32) + point(px(0.), glyph.position.y);
+                let painted = if glyph.is_emoji {
+                    window.paint_emoji(origin, shaped_run.font_id, glyph.id, sz)
+                } else {
+                    window.paint_glyph(origin, shaped_run.font_id, glyph.id, sz, ink)
+                };
+                if let Err(e) = painted {
+                    log::warn!("glyph: {e:?}");
                 }
             }
         }
+    }
+    log::debug!(
+        "grid: {}x{} painted in {:?}",
+        frame.cols,
+        rows,
+        started.elapsed()
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use parallax::gpui::rgb;
+
+    #[test]
+    fn minimum_contrast_lifts_only_what_is_too_faint() {
+        let (bg, grey) = (Hsla::from(rgb(0x101010)), Hsla::from(rgb(0x202020)));
+        assert_eq!(readable(grey, bg, 1.), grey);
+        for min in [3., 4.5, 7.] {
+            let lifted = readable(grey, bg, min);
+            assert!(contrast(lifted, bg) >= min - 0.01, "{min}");
+            assert!(contrast(lifted, bg) < min + 0.5, "{min}");
+        }
+        let white = Hsla::from(rgb(0xffffff));
+        assert_eq!(readable(white, bg, 4.5), white);
     }
 }

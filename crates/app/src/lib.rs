@@ -6,6 +6,8 @@ pub mod inlay;
 pub mod live;
 pub mod look;
 pub mod menu;
+pub mod metrics;
 pub mod pane;
 pub mod programs;
 pub mod shell;
+pub mod sprites;

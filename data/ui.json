@@ -1,10 +1,11 @@
 {
   "theme": "xuckless",
   "look": "laptop-liquid27",
-  "type": {"mono": "Geist Mono", "monoFallbacks": ["Symbols Nerd Font Mono", "JetBrainsMono Nerd Font Mono", "DejaVu Sans Mono", "Noto Color Emoji"], "text": "Geist Plus", "round": "Geist Plus Rounded", "size": 13, "row": 20},
+  "type": {"mono": "Geist Mono", "monoFallbacks": ["Symbols Nerd Font Mono", "JetBrainsMono Nerd Font Mono", "DejaVu Sans Mono", "Noto Color Emoji"], "text": "Geist Plus", "round": "Geist Plus Rounded", "size": 13, "row": 20, "weight": 400, "bold": 700, "letter": 0, "baseline": 0, "ligatures": false, "features": [], "faint": 0.6, "contrast": 1, "stroke": 0},
   "tabs": {"side": "top", "cols": 22, "lastLine": true, "answerHere": true},
   "pane": {"gap": 8, "radius": 16, "pad": 2, "header": true, "restDim": true},
   "prompt": {"place": "bottom", "caret": "bar", "glide": 60, "blink": 530, "suggest": 6},
+  "cursor": {"bar": 2, "underline": 2, "height": 1, "radius": 2, "hollow": 1, "glow": 0.35, "blur": 10},
   "entry": {"gap": 1.5, "stickyCommand": true, "times": true},
   "inlay": {"cols": 56, "radius": 6, "followFilm": true, "followCols": 36},
   "motion": {"open": 180, "close": 140, "move": 190, "arrive": 220, "hover": 90, "press": 0.97, "stagger": 30, "pulse": 900, "out": [0.22, 1, 0.36, 1], "inOut": [0.65, 0, 0.35, 1]},
