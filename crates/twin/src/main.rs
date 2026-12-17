@@ -1,5 +1,5 @@
 //! `seesaw-twin out.png [width height scale seconds]`: the real window, drawn offscreen by the wgpu renderer, after
-//! `seconds` of life, then a left click at each `x,y` that follows (logical px). `seesaw-twin roles`: every theme's colour roles as JSON, for design mockups (design/).
+//! `seconds` of life, then a left click at each `x,y` that follows (logical px), or a chord pressed for each `key:ctrl-shift-e`. `seesaw-twin roles`: every theme's colour roles as JSON, for design mockups (design/).
 
 use parallax::gpui::{
     AppContext as _, HeadlessAppContext, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -60,6 +60,29 @@ fn main() -> anyhow::Result<()> {
         Ok(())
     };
     for at in args.iter().skip(5) {
+        // `inspect` opens Parallax's layout inspector (it picks what the next click's pointer is over).
+        if at == "inspect" {
+            cx.update_window(window.into(), |_, window, cx| {
+                parallax::widgets::inspector::toggle(window, cx)
+            })?;
+            frames(&mut cx)?;
+            continue;
+        }
+        // `key:ctrl-shift-e` presses a chord (GPUI's keystroke syntax) instead of clicking.
+        if let Some(spec) = at.strip_prefix("key:") {
+            let keystroke = parallax::gpui::Keystroke::parse(spec.to_owned().leak())
+                .map_err(|e| anyhow::anyhow!("{spec}: {e:?}"))?;
+            let down = PlatformInput::KeyDown(parallax::gpui::KeyDownEvent {
+                keystroke,
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.update_window(window.into(), |_, window, cx| {
+                window.dispatch_event(down, cx)
+            })?;
+            frames(&mut cx)?;
+            continue;
+        }
         let Some((x, y)) = at.split_once(',') else {
             continue;
         };

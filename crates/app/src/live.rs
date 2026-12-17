@@ -1,6 +1,6 @@
 //! The design every window draws, as one global: a setting changed here (or in its file) redraws the whole app.
 
-use parallax::gpui::{App, AppContext as _, BorrowAppContext as _, Global, Task};
+use parallax::gpui::{App, BorrowAppContext as _, Global, Task};
 use seesaw_config::Design;
 use seesaw_config::store::{Store, config_dir};
 use serde_json::Value;

@@ -157,7 +157,8 @@ impl Settings {
         for (k, v) in kids {
             // An item of a list is named by its own `name` when it has one (a theme).
             let named = v.get("name").and_then(Value::as_str).map(str::to_owned);
-            let item = (kind == Kind::List).then(|| format!("Item {}", k));
+            let item = (kind == Kind::List)
+                .then(|| format!("Item {}", k.parse::<usize>().map_or(0, |i| i + 1)));
             self.walk_into(&join(path, &k), v, depth + 1, named.or(item), out);
         }
     }
