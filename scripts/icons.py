@@ -212,7 +212,7 @@ flatpak|flatpak|Flatpak
 tailscale|tailscale|Tailscale
 wg wg-quick|wireguard|WireGuard
 rclone|rclone|Rclone
-httpie http|httpie|HTTPie
+httpie|httpie|HTTPie
 postman|postman|Postman
 k6|k6|k6
 mpv|mpv|mpv

@@ -372,6 +372,7 @@ fn the_program_a_command_line_runs() {
         ("python3.14 -m pip install rich", "pip"),
         ("/usr/bin/python3.14 manage.py runserver", "python"),
         ("python script.py", "python"),
+        ("python3 -m http.server 8123", "python3"),
         ("python", "python"),
         ("ipython", "ipython"),
         ("uv run pytest -q", "pytest"),
