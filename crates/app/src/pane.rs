@@ -11,17 +11,10 @@ use crate::metrics::{Face, Metrics};
 use base64::Engine as _;
 use parallax::gpui::{
     AppContext as _, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler,
-<<<<<<< HEAD
-    EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle, FontStyle, FontWeight,
-    HitboxBehavior, Hsla, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
-    ScrollEvent, Size, Styled, Task, UTF16Selection, Window, canvas, div, px,
-=======
-    EntityInputHandler, EventEmitter, FocusHandle, HitboxBehavior, Hsla, IntoElement, KeyDownEvent,
-    KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, Render, ScrollEvent, Size, Styled, Task, UTF16Selection, Window,
-    canvas, div, px,
->>>>>>> v1
+    EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle, HitboxBehavior, Hsla,
+    IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollEvent, Size, Styled,
+    Task, UTF16Selection, Window, canvas, div, px,
 };
 use parallax::motion::{Curves, Timing};
 use parallax::prelude::*;
@@ -1137,7 +1130,7 @@ impl Render for TermPane {
                     runs,
                     top,
                     self.cell_size,
-                    font_size,
+                    px(metrics.size),
                     ground,
                     &look,
                 ));

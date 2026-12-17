@@ -1,9 +1,5 @@
 //! `seesaw-twin out.png [width height scale seconds]`: the real window, drawn offscreen by the wgpu renderer, after
-<<<<<<< HEAD
-//! `seconds` of life, then a left click at each `x,y` that follows (logical px), `type:words` typed (`;` is Enter), `wait:n` n×20 frames. `seesaw-twin roles`: every theme's colour roles as JSON, for design mockups (design/).
-=======
-//! `seconds` of life, then a left click at each `x,y` that follows (logical px), or a chord pressed for each `key:ctrl-shift-e`. `seesaw-twin roles`: every theme's colour roles as JSON, for design mockups (design/).
->>>>>>> v1
+//! `seconds` of life, then a left click at each `x,y` that follows (logical px), `type:words` typed (`;` is Enter), `wait:n` n×20 frames, or a chord pressed for each `key:ctrl-shift-e`. `seesaw-twin roles`: every theme's colour roles as JSON, for design mockups (design/).
 
 use parallax::gpui::{
     AppContext as _, HeadlessAppContext, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -69,7 +65,6 @@ fn main() -> anyhow::Result<()> {
         Ok(())
     };
     for at in args.iter().skip(5) {
-<<<<<<< HEAD
         // `type:words` types them into the focused pane, `;` as Enter.
         if let Some(words) = at.strip_prefix("type:") {
             for c in words.chars() {
@@ -94,7 +89,8 @@ fn main() -> anyhow::Result<()> {
             for _ in 0..wait.parse::<u32>().unwrap_or(1) {
                 frames(&mut cx)?;
             }
-=======
+            continue;
+        }
         // `inspect` opens Parallax's layout inspector (it picks what the next click's pointer is over).
         if at == "inspect" {
             cx.update_window(window.into(), |_, window, cx| {
@@ -116,7 +112,6 @@ fn main() -> anyhow::Result<()> {
                 window.dispatch_event(down, cx)
             })?;
             frames(&mut cx)?;
->>>>>>> v1
             continue;
         }
         let Some((x, y)) = at.split_once(',') else {

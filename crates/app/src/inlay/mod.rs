@@ -14,10 +14,10 @@ use crate::menu::{Place, Row};
 use crate::pane::TermPane;
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
-    AnyElement, App, ClickEvent, ClipboardItem, CornerShape, CursorStyle, FontStyle, FontWeight,
-    Image, ImageFormat, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, SharedString,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, anchored, deferred, div, point, px,
+    AnyElement, App, ClickEvent, ClipboardItem, CornerShape, CursorStyle, Image, ImageFormat,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled, WeakEntity,
+    Window, anchored, deferred, div, point, px,
 };
 use parallax::icons::icon;
 use seesaw_config::see::{Kind, Show, Table, quote};
@@ -540,7 +540,7 @@ pub fn retold(
             .flex()
             .items_center()
             .bg(ground)
-            .font(look.mono(FontWeight::NORMAL, FontStyle::Normal))
+            .font(look.mono(false, false))
             .text_size(font_size)
             .text_color(hsla(look.roles.ink))
             .whitespace_nowrap()

@@ -2,8 +2,8 @@
 
 use crate::look::{Look, hsla};
 use parallax::gpui::{
-    AnyElement, FontStyle, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, px,
+    AnyElement, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div, px,
 };
 use seesaw_config::Roles;
 use seesaw_config::see::Kind;
@@ -41,7 +41,7 @@ pub fn draw(lines: &[String], kind: Kind, look: &Look) -> AnyElement {
         .size_full()
         .overflow_y_scroll()
         .px(px(look.ui.inlay.pad))
-        .font(look.mono(FontWeight::NORMAL, FontStyle::Normal))
+        .font(look.mono(false, false))
         .text_size(px(look.ui.kind.size))
         .children(rows)
         .into_any_element()
