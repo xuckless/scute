@@ -344,6 +344,7 @@ pub struct Ui {
     pub find: Find,
     pub paste: Paste,
     pub pictures: Pictures,
+    pub keyboard: Keyboard,
     pub keys: BTreeMap<String, String>,
     /// The grid every gap, inset and size of the chrome sits on, logical px.
     pub grid: f32,
@@ -589,8 +590,6 @@ pub struct Splits {
     pub step: f32,
     /// The smallest share of its run a pane may be dragged or keyed down to.
     pub least: f32,
-    /// How wide the gap between panes is where it can be dragged, logical px.
-    pub grab: f32,
 }
 
 /// What the window tells you when you aren't looking.
@@ -681,6 +680,14 @@ pub struct Find {
 pub struct Pictures {
     /// Most memory their images may take, MiB; 0 turns them off.
     pub memory: f32,
+}
+
+/// The keyboard.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Keyboard {
+    /// Which Option keys type as Alt on a Mac: `none`, `both`, `left` or `right`.
+    pub option_as_alt: String,
 }
 
 /// Pasting.
