@@ -889,31 +889,41 @@ impl TermPane {
         if (cols, rows) == self.grid {
             return;
         }
+        // The first size is the program's from the start; later ones settle.
+        let first = self.grid == (0, 0);
         self.grid = (cols, rows);
         let (w, h) = (
             f32::from(cell_w).round() as u16,
             f32::from(line).round() as u16,
         );
-        // A drag sends one resize once it settles (`scroll.settle` ms). A Rex screen resizes when Rex says it did,
-        // in its stream (seesaw-vt); a local one first, then the program hears.
+        // A drag sends one resize once it settles (`scroll.settle` ms).
         let settle = Duration::from_millis(self.look.ui.scroll.settle as u64);
+        if first || settle.is_zero() {
+            self.resize_now(cols, rows, w, h);
+            return;
+        }
         self._settle = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(settle).await;
             let _ = this.update(cx, |p, cx| {
-                if p.pane.answers != Answers::Server
-                    && let Err(e) = p.term.resize(cols, rows, u32::from(w), u32::from(h))
-                {
-                    log::warn!("resize: {e:?}");
-                }
-                p.send(Input::Resize {
-                    cols,
-                    rows,
-                    cell_w: w,
-                    cell_h: h,
-                });
+                p.resize_now(cols, rows, w, h);
                 cx.notify()
             });
         }));
+    }
+
+    /// Sizes the screen (a local one at once, a Rex one when Rex says so) and tells the session.
+    fn resize_now(&mut self, cols: u16, rows: u16, w: u16, h: u16) {
+        if self.pane.answers != Answers::Server
+            && let Err(e) = self.term.resize(cols, rows, u32::from(w), u32::from(h))
+        {
+            log::warn!("resize: {e:?}");
+        }
+        self.send(Input::Resize {
+            cols,
+            rows,
+            cell_w: w,
+            cell_h: h,
+        });
     }
 }
 
