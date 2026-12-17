@@ -1,0 +1,248 @@
+//! Tables (csv, tsv, json), folders (`see .`) and plots (`--as plot`). A click on a column's name sorts by it,
+//! again the other way, and the command gets `--sort`. A plot draws each number column as a line over the rows
+//! `--from` to `--to`.
+
+use super::{Body, Do, tell};
+use crate::look::{Look, hsla};
+use crate::pane::TermPane;
+use parallax::gpui::prelude::FluentBuilder as _;
+use parallax::gpui::{
+    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
+    StatefulInteractiveElement, Styled, WeakEntity, div, px,
+};
+use parallax::icons::icon;
+use parallax_charts::LineChart;
+use seesaw_config::see::{Kind, Show, Table};
+use std::path::Path;
+use std::time::UNIX_EPOCH;
+
+/// Byte counts in the words people read them in: (at least, divide by, ending).
+const SIZES: &[(f64, f64, &str)] = &[
+    (1e12, 1e12, "TB"),
+    (1e9, 1e9, "GB"),
+    (1e6, 1e6, "MB"),
+    (1e3, 1e3, "kB"),
+    (0., 1., "B"),
+];
+
+/// A folder as a table: name, size (bytes, so it sorts as a number) and when it changed (as text that sorts).
+pub fn files(dir: &Path, show: &Show) -> Body {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Body::Broken(format!("Can't read {}", dir.display()));
+    };
+    let rows = entries
+        .flatten()
+        .map(|e| {
+            let meta = e.metadata().ok();
+            let name = e.file_name().to_string_lossy().into_owned();
+            let dir = meta.as_ref().is_some_and(|m| m.is_dir());
+            let size = meta
+                .as_ref()
+                .filter(|_| !dir)
+                .map_or(String::new(), |m| m.len().to_string());
+            let changed = meta
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(String::new(), |d| date(d.as_secs()));
+            vec![if dir { format!("{name}/") } else { name }, size, changed]
+        })
+        .collect();
+    let mut t = Table {
+        head: ["name", "size", "changed"].map(str::to_owned).to_vec(),
+        rows,
+    };
+    t.sort(show.flag("sort").unwrap_or("name"));
+    Body::Table(t)
+}
+
+/// Seconds since 1970 as `2026-12-17 03:20` (UTC), by the civil-from-days rule.
+fn date(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let (h, m) = (secs / 3600 % 24, secs / 60 % 60);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(mo <= 2);
+    format!("{y}-{mo:02}-{d:02} {h:02}:{m:02}")
+}
+
+pub fn draw(
+    t: &Table,
+    show: &Show,
+    id: u64,
+    (w, _): (Pixels, Pixels),
+    look: &Look,
+    pane: &WeakEntity<TermPane>,
+) -> AnyElement {
+    match show.kind {
+        Kind::Plot => plot(t, show, look),
+        _ => grid(t, show, id, w, look, pane),
+    }
+}
+
+fn grid(
+    t: &Table,
+    show: &Show,
+    id: u64,
+    w: Pixels,
+    look: &Look,
+    pane: &WeakEntity<TermPane>,
+) -> AnyElement {
+    let r = &look.roles;
+    let ui = &look.ui;
+    let row_h = px(ui.kind.size * ui.kind.row);
+    let col_w = w / t.head.len().max(1) as f32;
+    let sort = show.flag("sort").unwrap_or_default();
+    let files = show.kind == Kind::Files;
+    let cell = |text: String, colour| {
+        div()
+            .w(col_w)
+            .flex_none()
+            .px(px(6.))
+            .truncate()
+            .text_color(hsla(colour))
+            .child(SharedString::from(text))
+    };
+    let head = t.head.iter().enumerate().map(|(i, name)| {
+        let on = sort.trim_start_matches('-').eq_ignore_ascii_case(name);
+        div()
+            .id(("inlay-sort", id * 1000 + i as u64))
+            .w(col_w)
+            .flex_none()
+            .h_full()
+            .px(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .cursor_pointer()
+            .hover(|d| d.bg(hsla(r.ink).opacity(0.06)))
+            .on_click(tell(pane, id, Do::Sort(i)))
+            .child(
+                div()
+                    .truncate()
+                    .text_color(hsla(if on { r.ink } else { r.ink2 }))
+                    .child(SharedString::from(name.clone())),
+            )
+            .when(on, |d| {
+                d.child(
+                    icon(if sort.starts_with('-') {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    })
+                    .color(hsla(r.ink3)),
+                )
+            })
+            .into_any_element()
+    });
+    let rows = t.rows.iter().take(ui.inlay.max_rows).map(|row| {
+        div()
+            .h(row_h)
+            .flex_none()
+            .flex()
+            .items_center()
+            .children(row.iter().enumerate().map(|(i, c)| {
+                let text = match (files, i) {
+                    (true, 1) => c.parse::<f64>().map_or(String::new(), |b| {
+                        SIZES.iter().find(|(at, ..)| b >= *at).map_or(
+                            String::new(),
+                            |(_, by, end)| match *by == 1. {
+                                true => format!("{b} {end}"),
+                                false => format!("{:.1} {end}", b / by),
+                            },
+                        )
+                    }),
+                    _ => c.clone(),
+                };
+                cell(text, if i == 0 { r.ink } else { r.ink2 })
+            }))
+    });
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .text_size(px(ui.kind.size))
+        .font_family(SharedString::from(ui.kind.text.clone()))
+        .child(
+            div()
+                .h(row_h)
+                .flex_none()
+                .flex()
+                .items_center()
+                .font_weight(FontWeight::MEDIUM)
+                .border_b_1()
+                .border_color(hsla(r.line))
+                .children(head),
+        )
+        .child(
+            div()
+                .id(("inlay-rows", id))
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .children(rows),
+        )
+        .into_any_element()
+}
+
+fn plot(t: &Table, show: &Show, look: &Look) -> AnyElement {
+    let r = &look.roles;
+    let number = |flag: &str, or: usize| {
+        show.flag(flag)
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(or)
+    };
+    let to = number("to", t.rows.len()).min(t.rows.len());
+    let from = number("from", 0).min(to);
+    let numeric = t.numeric();
+    let label = (0..t.head.len())
+        .find(|i| !numeric.contains(i))
+        .unwrap_or(usize::MAX);
+    let colours = [r.accent, r.green, r.magenta, r.cyan, r.yellow, r.red];
+    // Every line on one scale, so they read against each other.
+    let values = t.numeric().into_iter().flat_map(|c| {
+        t.rows[from..to]
+            .iter()
+            .filter_map(move |row| row[c].trim().parse::<f64>().ok())
+    });
+    let (lo, hi) = values.fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+    let (lo, hi) = if lo <= hi { (lo.min(0.), hi) } else { (0., 1.) };
+    let lines = t.numeric().into_iter().enumerate().map(|(n, c)| {
+        let rows: Vec<(String, f64)> = t.rows[from..to]
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                (
+                    row.get(label)
+                        .cloned()
+                        .unwrap_or_else(|| (from + i + 1).to_string()),
+                    row[c].trim().parse().unwrap_or(0.),
+                )
+            })
+            .collect();
+        div().absolute().inset_0().child(
+            LineChart::new(rows)
+                .id(("inlay-plot", n))
+                .x(|p: &(String, f64)| SharedString::from(p.0.clone()))
+                .y(|p: &(String, f64)| p.1)
+                .stroke(hsla(colours[n % colours.len()]))
+                .linear()
+                .y_domain(lo, hi)
+                .grid(n == 0)
+                .x_axis(n == 0)
+                .name(SharedString::from(t.head[c].clone())),
+        )
+    });
+    div()
+        .relative()
+        .size_full()
+        .p(px(8.))
+        .text_size(px(look.ui.kind.size - 1.))
+        .child(div().relative().size_full().children(lines))
+        .into_any_element()
+}

@@ -154,8 +154,9 @@ pub fn quote(argv: &[String]) -> String {
 
 /// Seconds written as `90`, `1:30` or `1:02:03`.
 pub fn seconds(s: &str) -> Option<f64> {
-    s.split(':')
-        .try_fold(0.0, |acc, part| Some(acc * 60.0 + part.parse::<f64>().ok()?))
+    s.split(':').try_fold(0.0, |acc, part| {
+        Some(acc * 60.0 + part.parse::<f64>().ok()?)
+    })
 }
 
 /// Seconds as `m:ss`, or `h:mm:ss` from an hour on.
@@ -193,12 +194,16 @@ impl Table {
                 match (c, quoted) {
                     ('"', true) if chars.peek() == Some(&'"') => {
                         chars.next();
-                        out.last_mut().map(|f| f.push('"'));
+                        if let Some(f) = out.last_mut() {
+                            f.push('"')
+                        }
                     }
                     ('"', _) => quoted = !quoted,
                     (c, false) if c == sep => out.push(String::new()),
                     (c, _) => {
-                        out.last_mut().map(|f| f.push(c));
+                        if let Some(f) = out.last_mut() {
+                            f.push(c)
+                        }
                     }
                 }
             }
@@ -321,16 +326,76 @@ mod tests {
         let cases: &[(&str, &str, Option<&str>, Option<&str>, &str)] = &[
             // argv, flag, read, set to, gives
             ("see a.png", "cols", None, Some("40"), "see a.png --cols 40"),
-            ("see a.png --cols 30", "cols", Some("30"), Some("40"), "see a.png --cols 40"),
-            ("see a.png --cols=30", "cols", Some("30"), Some("40"), "see a.png --cols 40"),
-            ("see f.mp4 --at 10 --cols 50", "at", Some("10"), Some("1:20"), "see f.mp4 --cols 50 --at 1:20"),
-            ("see d.csv --sort size", "sort", Some("size"), Some("-size"), "see d.csv --sort -size"),
-            ("see d.csv --sort size", "sort", Some("size"), None, "see d.csv"),
-            ("see d.csv --as plot --from 2", "to", None, Some("9"), "see d.csv --as plot --from 2 --to 9"),
-            ("see p.pdf --page 2 --page 3", "page", Some("3"), Some("4"), "see p.pdf --page 4"),
-            ("see p.jpg --light 10", "warmth", None, Some("-5"), "see p.jpg --light 10 --warmth -5"),
-            ("see p.jpg --colour 5", "colour", Some("5"), Some("0"), "see p.jpg --colour 0"),
-            ("see s.mp3 --cols", "cols", None, Some("20"), "see s.mp3 --cols 20"),
+            (
+                "see a.png --cols 30",
+                "cols",
+                Some("30"),
+                Some("40"),
+                "see a.png --cols 40",
+            ),
+            (
+                "see a.png --cols=30",
+                "cols",
+                Some("30"),
+                Some("40"),
+                "see a.png --cols 40",
+            ),
+            (
+                "see f.mp4 --at 10 --cols 50",
+                "at",
+                Some("10"),
+                Some("1:20"),
+                "see f.mp4 --cols 50 --at 1:20",
+            ),
+            (
+                "see d.csv --sort size",
+                "sort",
+                Some("size"),
+                Some("-size"),
+                "see d.csv --sort -size",
+            ),
+            (
+                "see d.csv --sort size",
+                "sort",
+                Some("size"),
+                None,
+                "see d.csv",
+            ),
+            (
+                "see d.csv --as plot --from 2",
+                "to",
+                None,
+                Some("9"),
+                "see d.csv --as plot --from 2 --to 9",
+            ),
+            (
+                "see p.pdf --page 2 --page 3",
+                "page",
+                Some("3"),
+                Some("4"),
+                "see p.pdf --page 4",
+            ),
+            (
+                "see p.jpg --light 10",
+                "warmth",
+                None,
+                Some("-5"),
+                "see p.jpg --light 10 --warmth -5",
+            ),
+            (
+                "see p.jpg --colour 5",
+                "colour",
+                Some("5"),
+                Some("0"),
+                "see p.jpg --colour 0",
+            ),
+            (
+                "see s.mp3 --cols",
+                "cols",
+                None,
+                Some("20"),
+                "see s.mp3 --cols 20",
+            ),
         ];
         for (argv, flag, read, set, gives) in cases {
             let show = Show {
@@ -378,18 +443,28 @@ mod tests {
         let cases: &[(&str, &[&str], &[&[&str]])] = &[
             ("a,b\n1,2\n3,4\n", &["a", "b"], &[&["1", "2"], &["3", "4"]]),
             ("a\tb\n1\t2", &["a", "b"], &[&["1", "2"]]),
-            ("n,q\n\"x, y\",\"say \"\"hi\"\"\"\n", &["n", "q"], &[&["x, y", "say \"hi\""]]),
+            (
+                "n,q\n\"x, y\",\"say \"\"hi\"\"\"\n",
+                &["n", "q"],
+                &[&["x, y", "say \"hi\""]],
+            ),
             ("a,b,c\n1\n", &["a", "b", "c"], &[&["1", "", ""]]),
             ("a,b\n\n1,2\n\n", &["a", "b"], &[&["1", "2"]]),
-            (r#"[{"a":1,"b":"x"},{"b":"y","c":true}]"#, &["a", "b", "c"], &[&["1", "x", ""], &["", "y", "true"]]),
+            (
+                r#"[{"a":1,"b":"x"},{"b":"y","c":true}]"#,
+                &["a", "b", "c"],
+                &[&["1", "x", ""], &["", "y", "true"]],
+            ),
             ("[[1,2],[3]]", &["1", "2"], &[&["1", "2"], &["3", ""]]),
             ("", &[], &[]),
         ];
         for (text, head, rows) in cases {
             let t = Table::parse(text);
             assert_eq!(t.head, *head, "{text}");
-            let want: Vec<Vec<String>> =
-                rows.iter().map(|r| r.iter().map(|c| (*c).to_owned()).collect()).collect();
+            let want: Vec<Vec<String>> = rows
+                .iter()
+                .map(|r| r.iter().map(|c| (*c).to_owned()).collect())
+                .collect();
             assert_eq!(t.rows, want, "{text}");
         }
     }

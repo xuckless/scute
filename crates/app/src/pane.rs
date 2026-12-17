@@ -2,15 +2,15 @@
 //! columns with GPUI's text system, and put shown things (pictures) over the rows `see` reserved for them.
 
 use crate::grid::paint;
-use crate::inlay::Shown;
+use crate::inlay::{Effect, Shown};
 use crate::look::{Look, caps, to_vt, vt};
 use crate::menu::{Place, Row};
 use base64::Engine as _;
 use parallax::gpui::{
-    Bounds, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, FontStyle, FontWeight,
-    HitboxBehavior, Hsla, IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollEvent, Size, Styled,
-    Task, Window, canvas, div, px,
+    Bounds, ClipboardItem, Context, CursorStyle, EventEmitter, ExternalPaths, FocusHandle,
+    FontStyle, FontWeight, HitboxBehavior, Hsla, IntoElement, KeyDownEvent, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
+    ScrollEvent, Size, Styled, Task, Window, canvas, div, px,
 };
 use parallax::motion::{Curves, Timing};
 use parallax::prelude::*;
@@ -62,6 +62,8 @@ pub struct TermPane {
     pub life: Life,
     pub place: String,
     shown: Vec<Shown>,
+    /// The last shown thing's id; each new one takes the next.
+    shown_ids: u64,
     /// The caret's half of its blink: shown or not. Output brings it back at once.
     caret_on: bool,
     /// Where the right-click menu is open, if it is.
@@ -167,6 +169,7 @@ impl TermPane {
             status: Status::default(),
             life: Life::Running,
             shown: Vec::new(),
+            shown_ids: 0,
             _pump: pump,
         }
     }
@@ -285,11 +288,15 @@ impl TermPane {
                     match s.kind {
                         Kind::See => {
                             if let Some(show) = Show::decode(&fields(&s.body)) {
-                                self.shown.push(Shown {
-                                    row: s.row,
-                                    col: s.col,
+                                self.shown_ids += 1;
+                                let host = self.whereabouts().0;
+                                self.shown.push(Shown::new(
+                                    self.shown_ids,
+                                    s.row,
+                                    s.col,
                                     show,
-                                });
+                                    host,
+                                ));
                             }
                         }
                         Kind::Status => self.status = status(&fields(&s.body)),
@@ -351,6 +358,30 @@ impl TermPane {
             Ok(bytes) => self.send(Input::Bytes(bytes)),
             Err(e) => log::warn!("paste: {e:?}"),
         }
+    }
+
+    /// Types `line` at the prompt (and Enter after it when `enter`), unless a full-screen program has the screen.
+    fn type_line(&mut self, line: String, enter: bool) {
+        if !self.term.alternate_screen() {
+            self.paste_text(Some(line));
+            if enter {
+                self.send(Input::Bytes(b"\r".to_vec()));
+            }
+        }
+    }
+
+    /// Something the person did to a shown thing (or a film's news): it changes, and may type at the prompt.
+    pub fn inlay(&mut self, id: u64, what: crate::inlay::Do, cx: &mut Context<Self>) {
+        let look = self.look.clone();
+        let Some(s) = self.shown.iter_mut().find(|s| s.id == id) else {
+            return;
+        };
+        match s.act(what, &look, self.cell_size, cx) {
+            Effect::Type(line) => self.type_line(line, false),
+            Effect::Run(line) => self.type_line(line, true),
+            Effect::None => {}
+        }
+        cx.notify();
     }
 
     /// Puts the selection on the clipboard.
@@ -612,16 +643,35 @@ impl Render for TermPane {
             });
         let span = self.term.span();
 
-        // Pictures `see` asked for, wherever their rows are on screen now.
-        let shown = self
-            .shown
-            .iter()
-            .filter(|s| s.row + u32::from(s.show.rows) > top && s.row < top + rows_on_screen);
-        let pictures = shown
-            .map(|s| crate::inlay::draw(s, top, self.cell_size, &look))
-            .collect::<Vec<_>>();
-
+        // What `see` showed, wherever its rows are on screen now; none over a full-screen program. A playing film
+        // scrolled off follows in the corner (the latest one); the rest off screen stop.
         let me = cx.entity().downgrade();
+        let alt = self.term.alternate_screen();
+        let follow = (look.ui.inlay.follow_film && !alt)
+            .then(|| {
+                self.shown
+                    .iter()
+                    .rposition(|s| s.playing() && !s.visible(top, rows_on_screen))
+            })
+            .flatten();
+        let mut pictures = Vec::new();
+        for (i, s) in self.shown.iter_mut().enumerate() {
+            let corner = (Some(i) == follow).then_some((self.area.width, self.area.height));
+            match (s.visible(top, rows_on_screen) && !alt) || corner.is_some() {
+                true => pictures.push(crate::inlay::draw(
+                    s,
+                    top,
+                    self.cell_size,
+                    corner,
+                    &look,
+                    &me,
+                    window,
+                    cx,
+                )),
+                false => s.rest(cx),
+            }
+        }
+
         let menu = self.menu_at.map(|at| {
             let rows = MENU
                 .iter()
@@ -666,6 +716,27 @@ impl Render for TermPane {
             .flex()
             .flex_col()
             .on_key_down(cx.listener(|p, ev: &KeyDownEvent, _, cx| p.key(ev, cx)))
+            // A web page in the grid keeps the keys until Ctrl+Shift+Esc gives them back.
+            .capture_key_down(cx.listener(|p, ev: &KeyDownEvent, window, cx| {
+                let m = &ev.keystroke.modifiers;
+                if ev.keystroke.key == "escape" && m.control && m.shift {
+                    window.focus(&p.focus, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            // Files dropped on the grid: their paths, quoted, at the prompt; with Alt, shown with `see`.
+            .on_drop(cx.listener(|p, paths: &ExternalPaths, window, _| {
+                let words: Vec<String> = paths
+                    .paths()
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect();
+                let line = seesaw_config::see::quote(&words);
+                match window.modifiers().alt {
+                    true => p.type_line(format!("see {line}"), true),
+                    false => p.type_line(format!("{line} "), false),
+                }
+            }))
             .on_scroll(cx.listener(move |p, ev: &ScrollEvent, _, cx| p.wheel(ev, line, cx)))
             .on_mouse_down(
                 MouseButton::Left,

@@ -362,6 +362,8 @@ pub struct InlayUi {
     pub edge_width: f32,
     /// Bytes the cache of remote files keeps at most.
     pub cache_bytes: u64,
+    /// What to install when a kind's engine is missing, by kind (`web`, `pdf`, `film`).
+    pub missing: BTreeMap<String, String>,
 }
 /// Durations in milliseconds; `out` and `in_out` are cubic Béziers.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
