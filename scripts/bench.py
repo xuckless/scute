@@ -3,7 +3,7 @@
 
 Every test writes a payload and then asks "are you there?" (DSR, `ESC [ 5 n`); the clock stops at the answer, so all of
 the payload has been read and parsed, not just buffered. `scripts/bench.sh` starts each terminal with it."""
-import json, os, random, statistics, sys, termios, time, tty
+import json, os, random, statistics, subprocess, sys, termios, time, tty
 
 out, pid, t0 = sys.argv[1], int(sys.argv[2]), float(sys.argv[3])
 fd = os.open("/dev/tty", os.O_RDWR)
@@ -60,14 +60,29 @@ def cpu():
     return sum(t for _, t, _ in tree().values()) / os.sysconf("SC_CLK_TCK")
 
 
+def gpu(seconds):
+    """Mean GPU share (shader time, %) and memory of the terminal's processes, from nvidia-smi; None without it."""
+    try:
+        rows = subprocess.run(["nvidia-smi", "pmon", "-c", str(seconds), "-s", "um"], capture_output=True, text=True).stdout
+    except OSError:
+        time.sleep(seconds)
+        return None, None
+    ours, share, mem = tree(), 0.0, 0
+    for c in (l.split() for l in rows.splitlines() if not l.startswith("#")):
+        if c[1].isdigit() and int(c[1]) in ours:
+            share += float(c[3]) if c[3] != "-" else 0
+            mem = max(mem, int(c[9]) if c[9] != "-" else 0)
+    return round(share / seconds, 1), mem
+
+
 ask()
 res = {"start_ms": round((time.time() - t0) * 1000)}
 time.sleep(8)  # shot.sh maximizes the window meanwhile
 res["grid"] = list(os.get_terminal_size(fd))
 res["memory_mb"] = memory()
-a = cpu()
-time.sleep(5)
-res["idle_cpu_percent"] = round((cpu() - a) / 5 * 100, 1)
+a, t = cpu(), time.time()
+res["idle_gpu_percent"], res["gpu_memory_mb"] = gpu(10)
+res["idle_cpu_percent"] = round((cpu() - a) / (time.time() - t) * 100, 1)
 
 rng = random.Random(1)
 word = lambda: "".join(rng.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(rng.randint(2, 9)))

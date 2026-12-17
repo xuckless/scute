@@ -51,8 +51,15 @@ The first release.
 
 - Release builds use thin LTO and are stripped.
 
+- Wallpapers: your own pictures under or instead of the dither, and films or GIFs that move while the window is in
+  front (with ffmpeg; without it, their first frame).
+- Files clicked in the terminal can open in skink, in a tab of their own and at their line (off by default).
+- Move a tab to a new window; change any shortcut from the palette.
+
 ### Known gaps
 
+- Songs show a plain bar, not their waveform.
+- Films as wallpaper have only been measured at 1080p; a change to their frame rate counts from the next film.
 - Documents need PDFium, which is not bundled.
 - Kitty pictures set behind the text are drawn over it.
 - The layout inspector's side panel is empty (a Parallax fault); its marks on the page work.
