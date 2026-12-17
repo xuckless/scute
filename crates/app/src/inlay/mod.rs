@@ -174,7 +174,7 @@ impl Shown {
     /// The trust rule this kind of thing is held by: (its `trust.json` name, what it allows).
     fn rule(&self, rules: &TrustRules) -> (&'static str, Allow) {
         match (self.show.kind, self.remote()) {
-            (Kind::Web, _) => ("web_pages", rules.web_pages),
+            (Kind::Web, true) => ("web_pages", rules.web_pages),
             (Kind::Film | Kind::Audio, true) => ("video", rules.video),
             (_, true) => ("remote_images", rules.remote_images),
             (_, false) => ("local_files", rules.local_files),
