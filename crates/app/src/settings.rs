@@ -157,10 +157,17 @@ impl Settings {
         cx.notify()
     }
 
-    /// The shortcuts section narrowed to `action`, waiting for its first binding's new chord.
-    pub fn record(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// The shortcuts section narrowed to `action` (searched by its `label`), waiting for its first binding's new
+    /// chord.
+    pub fn record(
+        &mut self,
+        action: &str,
+        label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.section = SHORTCUTS.into();
-        self.search.update(cx, |f, cx| f.set_text(action, cx));
+        self.search.update(cx, |f, cx| f.set_text(label, cx));
         self.mode = Mode::Record {
             action: action.to_owned(),
             index: 0,

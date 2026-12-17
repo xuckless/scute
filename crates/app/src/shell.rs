@@ -1420,7 +1420,7 @@ impl Seesaw {
                     placeholder: a.filter.clone().into(),
                     caret: px(self.look.ui.palette.caret),
                 };
-                programs
+                let rows = programs
                     .states
                     .iter()
                     .map(|s| (s.state.as_str(), s.label.as_str()))
@@ -1465,8 +1465,10 @@ impl Seesaw {
                         let head = (!tabs.is_empty()).then(|| Row::Head(label.to_owned().into()));
                         head.into_iter().chain(tabs)
                     })
-                    .chain([Row::Line, filter])
-                    .collect()
+                    .collect::<Vec<_>>();
+                // The line parts the tabs from the filter; with no tab left it would stand alone.
+                let line = (!rows.is_empty()).then_some(Row::Line);
+                rows.into_iter().chain(line).chain([filter]).collect()
             }
             Menu::Commands if m.commands.is_empty() => ACTIONS
                 .iter()

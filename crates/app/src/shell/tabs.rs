@@ -272,15 +272,15 @@ impl Seesaw {
             return;
         };
         let rows = rank(&query, self.palette_rows(step, cx), usize::MAX);
-        let name = match rows.into_iter().nth(lit) {
-            Some((_, (.., Pick::Act(name)))) => name,
+        let (label, name) = match rows.into_iter().nth(lit) {
+            Some((label, (.., Pick::Act(name)))) => (label, name),
             _ => return self.settings(Some(crate::settings::SHORTCUTS), window, cx),
         };
         if self.settings.is_none() {
             self.settings(Some(crate::settings::SHORTCUTS), window, cx)
         }
         if let Some((s, _)) = &self.settings {
-            s.update(cx, |s, cx| s.record(name, window, cx))
+            s.update(cx, |s, cx| s.record(name, &label, window, cx))
         }
     }
 
