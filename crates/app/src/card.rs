@@ -327,8 +327,9 @@ pub fn row(
     )
 }
 
-/// The settings section Recommendations draws its rows in.
-pub const RECOMMEND: &str = "shell/recommend";
+/// The settings section Recommendations draws its rows in: one of its own with no data rows (the raw
+/// `shell/recommend` list stays in "Shell and sessions").
+pub const RECOMMEND: &str = "recommend";
 
 /// Recommendations' rows: each tool with its icon, name, state and its one button; then "Set up all", or what it
 /// will download and write while it waits for Go ahead. Help shows on hover.
@@ -342,22 +343,11 @@ pub fn recommendations(
     };
     let shell = live::design(cx).shell.clone();
     let words = &shell.card;
-    let (r, m) = (&look.roles, &look.ui.menu);
-    let g = |n: f32| look.g(n);
-    let wash = |a: f32| look.wash(a);
+    let r = &look.roles;
+    // The settings pane's own row (`Settings::row`) and value ground (`controls::well`): these sit among its rows.
+    let g = crate::controls::g;
     let button = |id: SharedString, label: String, main: bool, press: Box<dyn Fn(&mut App)>| {
-        div()
-            .id(id)
-            .flex_none()
-            .h(g(m.row))
-            .px(g(m.pad_x))
-            .flex()
-            .items_center()
-            .rounded(g(m.radius))
-            .corner_shape(CornerShape::Continuous)
-            .cursor_pointer()
-            .hover(|d| d.bg(wash(m.hover)))
-            .active(|d| d.bg(wash(m.press)))
+        crate::controls::well(id, look)
             .role(Role::Button)
             .aria_label(SharedString::from(label.clone()))
             .text_color(hsla(if main { r.accent } else { r.ink2 }))
@@ -371,15 +361,19 @@ pub fn recommendations(
     let line = |id: SharedString, glyph: AnyElement, text: SharedString| {
         div()
             .id(id)
-            .h(g(m.row))
-            .px(g(m.pad_x))
+            .min_h(g(9.))
+            .pl(g(3.))
+            .pr(g(2.))
             .flex()
             .items_center()
-            .gap(g(m.gap))
+            .gap(g(2.))
+            .rounded(g(2.))
+            .corner_shape(CornerShape::Continuous)
+            .hover(|d| d.bg(crate::controls::wash(look, 0.04)))
             .child(
                 div()
                     .flex_none()
-                    .size(g(m.icon))
+                    .size(g(4.))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -454,7 +448,9 @@ pub fn recommendations(
             .into_any_element(),
         )
     });
-    let card = cx.try_global::<Offers>().map_or(Card::Quiet, |o| o.card.clone());
+    let card = cx
+        .try_global::<Offers>()
+        .map_or(Card::Quiet, |o| o.card.clone());
     let foot: Vec<AnyElement> = match card {
         Card::Confirm {
             pane: None,
