@@ -63,7 +63,7 @@ impl Seesaw {
         let p = &self.look.ui.palette;
         let actions = ACTIONS
             .iter()
-            .filter(|(n, ..)| !TYPING.iter().any(|(t, _)| t == n))
+            .filter(|(n, ..)| *n != "palette" && !TYPING.iter().any(|(t, _)| t == n))
             .map(|(name, label, glyph, _)| {
                 let own = self.look.ui.actions.get(*name);
                 (

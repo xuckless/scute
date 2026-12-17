@@ -900,6 +900,8 @@ pub struct Tabs {
     pub side_height: f32,
     /// The widest a tab along the top gets.
     pub max_width: f32,
+    /// The narrowest; past it the row scrolls.
+    pub min_width: f32,
     /// A tab's inset, left and right, along the top and down the side.
     pub pad: [f32; 2],
     pub side_pad: [f32; 2],

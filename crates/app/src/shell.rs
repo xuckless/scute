@@ -1533,7 +1533,8 @@ impl Render for Seesaw {
                 .gap(g(tb.gap))
                 .when(top, |d| {
                     d.flex_1()
-                        .min_w_0()
+                        .flex_shrink_0()
+                        .min_w(g(tb.min_width))
                         .max_w(g(tb.max_width))
                         .h(g(tb.height))
                         .pl(g(tb.pad[0]))
@@ -1754,6 +1755,8 @@ impl Render for Seesaw {
             .id("tab-strip")
             .flex_1()
             .min_w_0()
+            // More tabs than fit scroll along the row (and down the rail).
+            .overflow_x_scroll()
             .h(g(tb.strip))
             .flex()
             .items_center()
@@ -1792,8 +1795,10 @@ impl Render for Seesaw {
                 .aria_label("Tabs")
                 .child(
                     div()
+                        .id("rail-tabs")
                         .w(rail_w)
                         .h_full()
+                        .overflow_y_scroll()
                         .flex()
                         .flex_col()
                         .gap(g(tb.rail_gap))
