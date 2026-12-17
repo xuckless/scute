@@ -175,7 +175,7 @@ impl Shown {
     fn rule(&self, rules: &TrustRules) -> (&'static str, Allow) {
         match (self.show.kind, self.remote()) {
             (Kind::Web, _) => ("web_pages", rules.web_pages),
-            (Kind::Film | Kind::Audio, _) => ("video", rules.video),
+            (Kind::Film | Kind::Audio, true) => ("video", rules.video),
             (_, true) => ("remote_images", rules.remote_images),
             (_, false) => ("local_files", rules.local_files),
         }
@@ -348,7 +348,7 @@ impl Shown {
             }
             Pick::SaveCopy => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-                let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+                let home = seesaw_config::store::home_dir().unwrap_or_default();
                 let asked = cx.prompt_for_new_path(&home, name.as_deref());
                 cx.background_executor()
                     .spawn(async move {
@@ -373,15 +373,13 @@ impl Shown {
     }
 }
 
-/// Keeps `bytes` in the cache folder (`$XDG_CACHE_HOME/seesaw/inlay`) under their content hash and `ending`, first
+/// Keeps `bytes` in the cache folder (`inlay` in `store::cache_dir`) under their content hash and `ending`, first
 /// dropping the oldest files there until the folder stays under `limit` bytes. Gives the path.
 fn keep(bytes: &[u8], ending: &str, limit: u64) -> std::io::Result<PathBuf> {
     use std::hash::{Hash as _, Hasher as _};
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
-        .ok_or_else(|| std::io::Error::other("no cache folder"))?;
-    let dir = base.join("seesaw/inlay");
+    let dir = seesaw_config::store::cache_dir()
+        .ok_or_else(|| std::io::Error::other("no cache folder"))?
+        .join("inlay");
     std::fs::create_dir_all(&dir)?;
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     bytes.hash(&mut hash);
