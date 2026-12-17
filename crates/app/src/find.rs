@@ -28,19 +28,16 @@ const BUTTONS: &[(&str, &str, &str)] = &[
     ("x", "Close", "findClose"),
 ];
 
-const fn g(n: f32) -> Pixels {
-    px(4. * n)
-}
-
 /// The bar. `act` runs a button's action.
 pub fn bar(
     find: &Find,
     look: &Look,
     act: impl Fn(&'static str, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let r = &look.roles;
+    // The menu's sizes, frost and washes (`ui.menu`): the bar is a one-row menu.
+    let (r, m) = (&look.roles, &look.ui.menu);
+    let g = |n: f32| look.g(n);
     let size = px(look.ui.kind.size);
-    let wash = |a: f32| hsla(r.ink).opacity(if look.light { a * 1.6 } else { a });
     let act = Rc::new(act);
     let count: SharedString = match (find.at, find.total) {
         (_, 0) if find.needle.is_empty() => "".into(),
@@ -53,15 +50,15 @@ pub fn bar(
         div()
             .id(*action)
             .flex_none()
-            .size(g(7.))
+            .size(g(m.row))
             .flex()
             .items_center()
             .justify_center()
-            .rounded(g(2.))
+            .rounded(g(m.radius))
             .corner_shape(CornerShape::Continuous)
             .cursor_pointer()
-            .hover(|d| d.bg(wash(0.08)))
-            .active(|d| d.bg(wash(0.14)))
+            .hover(|d| d.bg(look.wash(m.hover)))
+            .active(|d| d.bg(look.wash(m.press)))
             .role(Role::Button)
             .aria_label(*label)
             .on_click(move |_, window, cx| {
@@ -74,23 +71,23 @@ pub fn bar(
         .id("find")
         .occlude()
         .absolute()
-        .top(g(2.))
-        .right(g(2.))
+        .top(g(m.margin))
+        .right(g(m.margin))
         .w(px(look.ui.find.width))
-        .p(g(1.))
+        .p(g(m.pad))
         .flex()
         .items_center()
-        .gap(g(1.))
-        .rounded(g(3.))
+        .gap(g(m.pad))
+        .rounded(g(m.corner))
         .corner_shape(CornerShape::Continuous)
-        .backdrop(look.milk(0.72))
+        .backdrop(look.milk(m.milk))
         .text_size(size)
         .child(div().flex_1().min_w_0().child(find.field.clone()))
         .child(
             div()
                 .flex_none()
-                .px(g(1.))
-                .text_size(size - px(1.))
+                .px(g(m.pad))
+                .text_size(size - px(m.smaller))
                 .text_color(hsla(r.ink3))
                 .child(count),
         )
