@@ -1088,10 +1088,73 @@ pub struct Prompt {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InlayUi {
+    /// Width in cells when the command doesn't say.
     pub cols: u16,
+    /// Corner radius of a shown thing, logical px.
     pub radius: f32,
+    /// A playing film scrolled off the screen sits in the pane's corner.
     pub follow_film: bool,
+    /// That corner film's width in cells.
     pub follow_cols: u16,
+    /// Gap between the corner film and the pane's edge, logical px.
+    pub follow_gap: f32,
+    /// Height of the bar under a film or song (play, scrub, time, sound), logical px.
+    pub bar: f32,
+    /// Seconds between time updates from a playing film.
+    pub tick: f64,
+    /// Rows of a table or page drawn at most; the rest says how many more.
+    pub max_rows: usize,
+    /// Bytes read from a text, table or diff file at most.
+    pub max_bytes: u64,
+    /// Bars in a song's waveform.
+    pub wave_bars: usize,
+    /// Volume a film starts at (0..1).
+    pub volume: f64,
+    /// Films start without sound.
+    pub muted: bool,
+    /// Films start again at the end.
+    pub looping: bool,
+    /// Films and songs play as soon as they show.
+    pub autoplay: bool,
+    /// How strongly a click-to-load placeholder shows its frost (0..1).
+    pub frost: f32,
+    /// Opacity of the cells' edge an inlay can be dragged by (0..1) while hovered.
+    pub edge: f32,
+    /// Width of that edge, logical px.
+    pub edge_width: f32,
+    /// Bytes the cache of remote files keeps at most.
+    pub cache_bytes: u64,
+    /// What to install when a kind's engine is missing, by kind (`web`, `pdf`, `film`).
+    pub missing: BTreeMap<String, String>,
+    /// A shown thing's right-click menu, top to bottom.
+    pub menu: Vec<InlayMenuRow>,
+    /// Space between things in a bar or placeholder, and around a table's cells, logical px.
+    pub gap: f32,
+    /// Space inside a placeholder, a plot and a page, logical px.
+    pub pad: f32,
+    /// Thickness of a film's scrub line, logical px.
+    pub scrub: f32,
+    /// How strongly the unplayed part of the scrub shows (0..1).
+    pub unplayed: f32,
+    /// The ink wash under a hovered control (0..1).
+    pub hover: f32,
+    /// Corner radius of a bar button, logical px.
+    pub button_radius: f32,
+    /// How strong a grade's wash is at the end of its range (0..1).
+    pub grade: f32,
+}
+
+/// One row of a shown thing's menu.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InlayMenuRow {
+    pub label: String,
+    pub icon: String,
+    /// What it does: `copyCommand`, `runAgain`, `putAtPrompt`, `saveCopy`, `copyPicture`, `openWithSystem`,
+    /// `always` or `remove`.
+    pub does: String,
+    /// The kinds that have it (`image`, `film`, ...); empty is every kind.
+    #[serde(default)]
+    pub kinds: Vec<String>,
 }
 /// Durations in milliseconds; `out` and `in_out` are cubic Béziers.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1117,12 +1180,21 @@ pub struct Command {
     pub takes: String,
     pub inlay: String,
     pub flags: BTreeMap<String, Flag>,
+    /// Width over height of what it shows before the thing says its own (a film, a page): 0 for a list of rows.
+    #[serde(default)]
+    pub aspect: f32,
+    /// File endings this command shows; `see` picks the command whose list holds the file's.
+    #[serde(default)]
+    pub ends: Vec<String>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Flag {
     pub min: Option<f64>,
     pub max: Option<f64>,
     pub of: Option<Vec<String>>,
+    /// What it is when the command leaves it out.
+    #[serde(default)]
+    pub default: Option<serde_json::Value>,
 }
 
 /// What may load without a click.
