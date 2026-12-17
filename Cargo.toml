@@ -3,10 +3,17 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 license = "Apache-2.0"
 
 # Behaviour lives in tables of tuples on purpose (AGENTS.md rules).
 [workspace.lints.clippy]
 type_complexity = "allow"
+
+# The release build trades some compile time for a smaller, faster binary. Panics stay unwinding: the panic hook in
+# main.rs writes them to the log.
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = "symbols"

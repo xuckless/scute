@@ -8,12 +8,13 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 /// Every data file by its name in a setting's path (`ui/backdrop/seed`). Add a row (and a `Design` field) to add one.
-pub const FILES: [(&str, &str); 5] = [
+pub const FILES: [(&str, &str); 6] = [
     ("themes", crate::DEFAULT_THEMES),
     ("ui", crate::DEFAULT_UI),
     ("commands", crate::DEFAULT_COMMANDS),
     ("trust", crate::DEFAULT_TRUST),
     ("icons", crate::DEFAULT_ICONS),
+    ("shell", crate::DEFAULT_SHELL),
 ];
 
 /// `patch` laid over `base`.
@@ -77,13 +78,14 @@ pub fn config_dir() -> Option<PathBuf> {
 }
 
 fn build(values: &[Value; FILES.len()]) -> Result<Design, serde_json::Error> {
-    let [themes, ui, commands, trust, icons] = values.clone();
+    let [themes, ui, commands, trust, icons, shell] = values.clone();
     Ok(Design {
         themes: serde_json::from_value(themes)?,
         ui: serde_json::from_value(ui)?,
         commands: serde_json::from_value(commands)?,
         trust: serde_json::from_value(trust)?,
         icons: serde_json::from_value(icons)?,
+        shell: serde_json::from_value(shell)?,
     })
 }
 

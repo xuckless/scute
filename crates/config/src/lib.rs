@@ -15,6 +15,7 @@ pub const DEFAULT_UI: &str = include_str!("../../../data/ui.json");
 pub const DEFAULT_COMMANDS: &str = include_str!("../../../data/commands.json");
 pub const DEFAULT_TRUST: &str = include_str!("../../../data/trust.json");
 pub const DEFAULT_ICONS: &str = include_str!("../../../data/icons.json");
+pub const DEFAULT_SHELL: &str = include_str!("../../../data/shell.json");
 
 /// A colour written as `#RRGGBB`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -709,8 +710,12 @@ pub struct Scroll {
     pub scrollback_bytes: usize,
     /// Rows the view moves per wheel row.
     pub speed: f32,
+    /// Scroll our history by pixels, not whole rows.
+    pub smooth: bool,
     /// Show the scrollbar you can grab.
     pub bar: bool,
+    /// How wide the strip is that takes hold of the scrollbar (px).
+    pub grab: f32,
     /// How long a resize settles before the program hears of it (ms).
     pub settle: f32,
     /// How long output rests before the scrollback is squeezed to save memory (ms).
@@ -727,6 +732,12 @@ pub struct Mouse {
     pub middle_paste: bool,
     /// The modifier that takes the mouse back from a program that reports it (`shift`, `alt`, `ctrl`, `super`).
     pub take_back: String,
+    /// What ends a word when a double-click selects one.
+    pub word_breaks: String,
+    /// How close clicks come to make a double- or triple-click (ms).
+    pub click: f32,
+    /// How often a selection drag past the edge scrolls a row (ms).
+    pub autoscroll: f32,
 }
 
 /// Links in the terminal: the program's own (OSC 8) and URLs or paths written as text.
@@ -1266,6 +1277,76 @@ pub struct Icons {
     pub draw: BTreeMap<String, String>,
 }
 
+/// `shell.json`: the shell kit Seesaw offers (Starship, Sheldon, plugins), pinned, and the words the offer uses.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ShellKit {
+    /// Offer the kit on a host's first connect. Off in the twin and tests.
+    pub offer: bool,
+    pub card: KitCard,
+    /// What each found thing is called, by its id (`ohMyZsh`, `starship`…).
+    pub names: BTreeMap<String, String>,
+    /// The prompt Starship draws: `auto` (the Oh My Zsh theme found, if we have its twin, else `seesaw`), `seesaw`
+    /// (`prompt` and `palette` below, coloured by the theme) or a preset in `data/shell/starship` (`agnoster`).
+    pub preset: String,
+    /// Starship modules in the order the `seesaw` prompt shows them.
+    pub prompt: Vec<String>,
+    /// Starship's colours by part, each a role name (`accent`, `red`…) from the current theme.
+    pub palette: BTreeMap<String, String>,
+    /// The prompt's last mark, coloured `success` or `error` by the last command.
+    pub symbol: String,
+    pub plugins: Vec<Plugin>,
+    pub tools: Vec<Tool>,
+}
+
+/// The words on the first-connect row. `{found}` and `{shell}` are filled in.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KitCard {
+    pub found: String,
+    /// When nothing but the shell itself is found.
+    pub plain: String,
+    pub pitch: String,
+    pub switch: String,
+    pub later: String,
+    /// While the kit downloads and installs.
+    pub working: String,
+    /// When it couldn't; `{why}` is filled in.
+    pub failed: String,
+    /// Agreeing to the files listed before an agent setup, and backing out.
+    pub go: String,
+    pub cancel: String,
+    /// Between found things.
+    pub join: String,
+}
+
+/// A zsh plugin Sheldon loads from GitHub at a pinned tag.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Plugin {
+    pub name: String,
+    /// `owner/repo`.
+    pub github: String,
+    pub tag: String,
+    /// What it does, in one plain line.
+    pub about: String,
+    pub licence: String,
+    pub on: bool,
+}
+
+/// A program the kit installs from a release archive, checked against its sha256.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tool {
+    pub name: String,
+    pub version: String,
+    pub licence: String,
+    /// By platform, `os-arch` as Rust names them (`linux-x86_64`, `macos-aarch64`).
+    pub assets: BTreeMap<String, Asset>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Asset {
+    pub url: String,
+    pub sha256: String,
+}
+
 /// Everything the app reads at start.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Design {
@@ -1274,6 +1355,7 @@ pub struct Design {
     pub commands: BTreeMap<String, Command>,
     pub trust: Trust,
     pub icons: Icons,
+    pub shell: ShellKit,
 }
 
 impl Design {
@@ -1299,6 +1381,7 @@ impl Design {
             commands: serde_json::from_str(commands)?,
             trust: serde_json::from_str(trust)?,
             icons: serde_json::from_str(icons)?,
+            shell: serde_json::from_str(DEFAULT_SHELL)?,
         })
     }
     pub fn theme(&self, name: &str) -> Option<&Theme> {

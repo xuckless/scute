@@ -1,0 +1,599 @@
+//! The shell kit: what a host already has (shell, prompt, plugin manager), Starship and Sheldon installed into
+//! Seesaw's own data folder on one click, and one-click agent setup. Nothing here edits a dotfile of the person's:
+//! the shells Seesaw starts find the kit through `STARSHIP_CONFIG` and `SHELDON_CONFIG_DIR` (see `seesaw-session`
+//! `local`), and every change is undone by removing what was added.
+
+use seesaw_config::{Roles, ShellKit};
+use serde_json::{Map, Value, json};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Something a host has that the offer talks about. The id is the key in `shell.json` `names`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kit {
+    Zsh,
+    Bash,
+    Fish,
+    Nu,
+    Starship,
+    Sheldon,
+    OhMyZsh,
+    Prezto,
+    Zinit,
+    Powerlevel10k,
+}
+
+/// How each thing shows itself: (it, its id, env vars that name it, paths under home, programs on PATH).
+/// Shells are found by `$SHELL`'s file name being the id. Add a row to find something new.
+const SIGNS: &[(Kit, &str, &[&str], &[&str], &[&str])] = &[
+    (Kit::Zsh, "zsh", &[], &[], &[]),
+    (Kit::Bash, "bash", &[], &[], &[]),
+    (Kit::Fish, "fish", &[], &[], &[]),
+    (Kit::Nu, "nu", &[], &[], &[]),
+    (
+        Kit::Starship,
+        "starship",
+        &["STARSHIP_SHELL"],
+        &[".config/starship.toml"],
+        &["starship"],
+    ),
+    (
+        Kit::Sheldon,
+        "sheldon",
+        &[],
+        &[".config/sheldon/plugins.toml"],
+        &["sheldon"],
+    ),
+    (Kit::OhMyZsh, "ohMyZsh", &["ZSH"], &[".oh-my-zsh"], &[]),
+    (Kit::Prezto, "prezto", &[], &[".zprezto", ".zpreztorc"], &[]),
+    (
+        Kit::Zinit,
+        "zinit",
+        &["ZINIT_HOME"],
+        &[".local/share/zinit", ".zinit"],
+        &[],
+    ),
+    (
+        Kit::Powerlevel10k,
+        "powerlevel10k",
+        &["POWERLEVEL9K_MODE"],
+        &[".p10k.zsh"],
+        &[],
+    ),
+];
+const SHELLS: usize = 4;
+
+impl Kit {
+    pub fn id(self) -> &'static str {
+        SIGNS.iter().find(|s| s.0 == self).map_or("", |s| s.1)
+    }
+    pub fn is_shell(self) -> bool {
+        SIGNS[..SHELLS].iter().any(|s| s.0 == self)
+    }
+}
+
+/// What this host has, from its environment and files. Pure: `env` reads a variable, `exists` asks about a path.
+pub fn detect(env: &dyn Fn(&str) -> Option<String>, exists: &dyn Fn(&Path) -> bool) -> Vec<Kit> {
+    let home = env("HOME").map(PathBuf::from).unwrap_or_default();
+    let shell = env("SHELL").unwrap_or_default();
+    let shell = Path::new(&shell)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    let path = env("PATH").unwrap_or_default();
+    SIGNS
+        .iter()
+        .filter(|(kit, id, vars, files, programs)| {
+            (kit.is_shell() && shell == *id)
+                || vars.iter().any(|v| env(v).is_some_and(|s| !s.is_empty()))
+                || files.iter().any(|f| exists(&home.join(f)))
+                || programs
+                    .iter()
+                    .any(|p| std::env::split_paths(&path).any(|d| exists(&d.join(p))))
+        })
+        .map(|s| s.0)
+        .collect()
+}
+
+/// A POSIX sh script that prints the id of each thing a remote host has, one a line, for `parse_probe`. Run it over
+/// the session (Rex or ssh): it reads only, and only what `detect` reads here.
+pub fn probe_script() -> String {
+    SIGNS
+        .iter()
+        .map(|(kit, id, vars, files, programs)| {
+            let tests = kit
+                .is_shell()
+                .then(|| format!("[ \"${{SHELL##*/}}\" = {id} ]"))
+                .into_iter()
+                .chain(vars.iter().map(|v| format!("[ -n \"${v}\" ]")))
+                .chain(files.iter().map(|f| format!("[ -e \"$HOME/{f}\" ]")))
+                .chain(
+                    programs
+                        .iter()
+                        .map(|p| format!("command -v {p} >/dev/null 2>&1")),
+                )
+                .collect::<Vec<_>>()
+                .join(" || ");
+            format!("{{ {tests}; }} && echo {id}\n")
+        })
+        .collect()
+}
+
+/// The things a probe's output names.
+pub fn parse_probe(out: &str) -> Vec<Kit> {
+    SIGNS
+        .iter()
+        .filter(|s| out.lines().any(|l| l.trim() == s.1))
+        .map(|s| s.0)
+        .collect()
+}
+
+/// The offer row's text: what was found, by its names in `shell.json`.
+pub fn found_line(kit: &ShellKit, found: &[Kit]) -> String {
+    let name = |k: Kit| {
+        kit.names
+            .get(k.id())
+            .cloned()
+            .unwrap_or_else(|| k.id().into())
+    };
+    let extras: Vec<String> = found
+        .iter()
+        .filter(|k| !k.is_shell())
+        .map(|k| name(*k))
+        .collect();
+    let shell = found
+        .iter()
+        .find(|k| k.is_shell())
+        .map(|k| name(*k))
+        .unwrap_or_default();
+    match extras.is_empty() {
+        true => kit.card.plain.replace("{shell}", &shell),
+        false => kit
+            .card
+            .found
+            .replace("{found}", &extras.join(&kit.card.join)),
+    }
+}
+
+// Where things go, all under Seesaw's own data folder (`$XDG_DATA_HOME/seesaw`).
+const KIT: &str = "kit";
+const BIN: &str = "bin";
+const ON: &str = "on";
+const STARSHIP_TOML: &str = "starship.toml";
+const SHELDON_DIR: &str = "sheldon";
+const PLUGINS_TOML: &str = "plugins.toml";
+const DOWNLOADS: &str = "downloads";
+const NU_AUTOLOAD: &str = "nushell/vendor/autoload";
+
+/// `$XDG_DATA_HOME/seesaw`, else `~/.local/share/seesaw`.
+pub fn data_dir() -> Option<PathBuf> {
+    let var = |v: &str| {
+        std::env::var_os(v)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    };
+    var("XDG_DATA_HOME")
+        .or_else(|| var("HOME").map(|h| h.join(".local/share")))
+        .map(|d| d.join("seesaw"))
+}
+
+/// Where the kit stands in `data`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Missing,
+    Off,
+    On,
+}
+
+pub fn state(data: &Path) -> State {
+    let kit = data.join(KIT);
+    match (kit.join(STARSHIP_TOML).exists(), kit.join(ON).exists()) {
+        (false, _) => State::Missing,
+        (true, false) => State::Off,
+        (true, true) => State::On,
+    }
+}
+
+/// `os-arch`, the key of a tool's assets.
+pub fn platform() -> String {
+    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// Starship presets that rebuild an Oh My Zsh theme, by the theme's name. Add a row (and a file) to match another.
+const PRESETS: &[(&str, &str)] = &[(
+    "agnoster",
+    include_str!("../../../data/shell/starship/agnoster.toml"),
+)];
+
+/// The Oh My Zsh theme a `.zshrc` sets (`ZSH_THEME="agnoster"`).
+pub fn omz_theme(zshrc: &str) -> Option<&str> {
+    zshrc
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("ZSH_THEME="))
+        .map(|v| v.trim_matches(|c| c == '"' || c == '\''))
+        .next_back()
+}
+
+/// The preset `kit.preset` names; `auto` picks the twin of the Oh My Zsh theme in `zshrc` when there is one.
+pub fn preset(kit: &ShellKit, zshrc: &str) -> Option<&'static str> {
+    let name = match kit.preset.as_str() {
+        "auto" => omz_theme(zshrc).unwrap_or(""),
+        other => other,
+    };
+    PRESETS.iter().find(|p| p.0 == name).map(|p| p.1)
+}
+
+/// Starship's config: the prompt parts in order, and the current theme's roles as its palette.
+pub fn starship_toml(kit: &ShellKit, roles: &Roles) -> String {
+    let parts: String = kit.prompt.iter().map(|p| format!("${p}")).collect();
+    let colours = serde_json::to_value(roles).unwrap_or_default();
+    let palette: String = colours
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, v)| Some(format!("{k} = \"{}\"\n", v.as_str()?)))
+        .collect();
+    let role = |part: &str| kit.palette.get(part).cloned().unwrap_or_default();
+    let styles: String = kit
+        .palette
+        .iter()
+        .filter(|(part, _)| kit.prompt.contains(part))
+        .map(|(part, colour)| format!("\n[{part}]\nstyle = \"{colour}\"\n"))
+        .collect();
+    format!(
+        "# Written by Seesaw from the current theme; rewritten when the theme changes.\n\
+         format = \"{parts}\"\npalette = \"seesaw\"\n\n[palettes.seesaw]\n{palette}{styles}\n[character]\n\
+         success_symbol = \"[{s}]({ok})\"\nerror_symbol = \"[{s}]({bad})\"\n",
+        s = kit.symbol,
+        ok = role("success"),
+        bad = role("error"),
+    )
+}
+
+/// Sheldon's plugin list: the plugins that are on, at their pinned tags.
+pub fn sheldon_toml(kit: &ShellKit) -> String {
+    let plugins: String = kit
+        .plugins
+        .iter()
+        .filter(|p| p.on)
+        .map(|p| {
+            format!(
+                "\n# {} ({})\n[plugins.{}]\ngithub = \"{}\"\ntag = \"{}\"\n",
+                p.about, p.licence, p.name, p.github, p.tag
+            )
+        })
+        .collect();
+    format!("# Written by Seesaw.\nshell = \"zsh\"\n{plugins}")
+}
+
+fn io(e: impl std::fmt::Display) -> std::io::Error {
+    std::io::Error::other(e.to_string())
+}
+
+/// What a click on "Switch" will do, before it does it: (what, where).
+pub fn install_plan(kit: &ShellKit, data: &Path) -> Vec<(String, PathBuf)> {
+    let dir = data.join(KIT);
+    let plat = platform();
+    kit.tools
+        .iter()
+        .filter_map(|t| {
+            Some((
+                format!("{} {} ({})", t.name, t.version, t.licence),
+                t.assets.get(&plat)?,
+            ))
+        })
+        .map(|(what, a)| (format!("{what} from {}", a.url), dir.join(BIN)))
+        .chain([
+            ("Prompt settings".to_string(), dir.join(STARSHIP_TOML)),
+            (
+                "Plugin list".to_string(),
+                dir.join(SHELDON_DIR).join(PLUGINS_TOML),
+            ),
+        ])
+        .collect()
+}
+
+/// Downloads each tool for this platform, checks its sha256, unpacks its program into the kit's `bin`, writes the
+/// configs and turns the kit on. Run only on the person's click. A tool with no build for this platform is skipped.
+pub fn install(kit: &ShellKit, roles: &Roles, data: &Path) -> std::io::Result<()> {
+    use sha2::Digest;
+    let dir = data.join(KIT);
+    let (bin, downloads) = (dir.join(BIN), dir.join(DOWNLOADS));
+    std::fs::create_dir_all(&bin)?;
+    let plat = platform();
+    for tool in &kit.tools {
+        let Some(asset) = tool.assets.get(&plat) else {
+            log::warn!("{} has no build for {plat}", tool.name);
+            continue;
+        };
+        let unpack = downloads.join(&tool.name);
+        std::fs::create_dir_all(&unpack)?;
+        let archive = unpack.join(asset.url.rsplit('/').next().unwrap_or("archive"));
+        let fetched = Command::new("curl")
+            .arg("-fsSL")
+            .arg("-o")
+            .arg(&archive)
+            .arg(&asset.url)
+            .status()?;
+        if !fetched.success() {
+            return Err(io(format!("could not download {}", asset.url)));
+        }
+        let sum: String = sha2::Sha256::digest(std::fs::read(&archive)?)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if sum != asset.sha256 {
+            std::fs::remove_file(&archive)?;
+            return Err(io(format!(
+                "{} is not the file we pinned (sha256 {sum})",
+                asset.url
+            )));
+        }
+        if !Command::new("tar")
+            .arg("-xf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&unpack)
+            .status()?
+            .success()
+        {
+            return Err(io(format!("could not unpack {}", archive.display())));
+        }
+        let exe = format!("{}{}", tool.name, std::env::consts::EXE_SUFFIX);
+        std::fs::rename(unpack.join(&exe), bin.join(&exe))?;
+    }
+    std::fs::remove_dir_all(&downloads)?;
+    // Nushell can't run `starship init` at its start, so it reads the script from the kit's vendor autoload folder
+    // (the kit is on nu's XDG_DATA_DIRS when it's on).
+    let starship = bin.join(format!("starship{}", std::env::consts::EXE_SUFFIX));
+    if starship.exists() {
+        let nu = Command::new(&starship).args(["init", "nu"]).output()?;
+        let autoload = dir.join(NU_AUTOLOAD);
+        std::fs::create_dir_all(&autoload)?;
+        std::fs::write(autoload.join("starship.nu"), nu.stdout)?;
+    }
+    repaint(kit, roles, data)?;
+    std::fs::create_dir_all(dir.join(SHELDON_DIR))?;
+    std::fs::write(dir.join(SHELDON_DIR).join(PLUGINS_TOML), sheldon_toml(kit))?;
+    switch(data, true)
+}
+
+/// Writes Starship's config again from `roles`: on install and whenever the theme changes. Does nothing without a kit.
+pub fn repaint(kit: &ShellKit, roles: &Roles, data: &Path) -> std::io::Result<()> {
+    let dir = data.join(KIT);
+    let home = std::env::var_os("ZDOTDIR")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from);
+    let zshrc = home
+        .and_then(|h| std::fs::read_to_string(h.join(".zshrc")).ok())
+        .unwrap_or_default();
+    let text = preset(kit, &zshrc).map_or_else(|| starship_toml(kit, roles), str::to_owned);
+    match dir.exists() {
+        true => std::fs::write(dir.join(STARSHIP_TOML), text),
+        false => Ok(()),
+    }
+}
+
+/// Turns the kit on or off for shells started from now on, keeping what is installed.
+pub fn switch(data: &Path, on: bool) -> std::io::Result<()> {
+    let flag = data.join(KIT).join(ON);
+    match on {
+        true => std::fs::write(flag, ""),
+        false if flag.exists() => std::fs::remove_file(flag),
+        false => Ok(()),
+    }
+}
+
+/// Removes everything the kit installed.
+pub fn uninstall(data: &Path) -> std::io::Result<()> {
+    match data.join(KIT).exists() {
+        true => std::fs::remove_dir_all(data.join(KIT)),
+        false => Ok(()),
+    }
+}
+
+/// A host's answer to the offer, remembered in `answers.json` in Seesaw's state folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Switched,
+    Later,
+}
+const ANSWERS: [(Answer, &str); 2] = [(Answer::Switched, "switched"), (Answer::Later, "later")];
+const ANSWERS_FILE: &str = "kit-answers.json";
+
+/// `$XDG_STATE_HOME/seesaw`, else `~/.local/state/seesaw`.
+pub fn state_dir() -> Option<PathBuf> {
+    let var = |v: &str| {
+        std::env::var_os(v)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    };
+    var("XDG_STATE_HOME")
+        .or_else(|| var("HOME").map(|h| h.join(".local/state")))
+        .map(|d| d.join("seesaw"))
+}
+
+fn answers(state: &Path) -> Map<String, Value> {
+    std::fs::read_to_string(state.join(ANSWERS_FILE))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+pub fn answer(state: &Path, host: &str) -> Option<Answer> {
+    let word = answers(state).get(host)?.as_str()?.to_owned();
+    ANSWERS.iter().find(|a| a.1 == word).map(|a| a.0)
+}
+
+pub fn remember(state: &Path, host: &str, answer: Answer) -> std::io::Result<()> {
+    let mut all = answers(state);
+    let word = ANSWERS.iter().find(|a| a.0 == answer).map_or("", |a| a.1);
+    all.insert(host.into(), word.into());
+    std::fs::create_dir_all(state)?;
+    std::fs::write(
+        state.join(ANSWERS_FILE),
+        serde_json::to_string_pretty(&all).map_err(io)?,
+    )
+}
+
+// Agents. Claude Code reads hooks from `~/.claude/settings.json` and skills from `~/.claude/skills/<name>/SKILL.md`.
+const HOOK_SCRIPT: &str = include_str!("../../../data/agents/claude-status.sh");
+const SKILL: &str = include_str!("../../../data/agents/SKILL.md");
+const HOOK_FILE: &str = "agents/claude-status.sh";
+const CLAUDE_SETTINGS: &str = ".claude/settings.json";
+const CLAUDE_SKILL: &str = ".claude/skills/seesaw";
+/// Claude Code's hook events we report, each with the state the script turns it into (the script holds the map).
+const EVENTS: &[&str] = &[
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "Notification",
+    "Stop",
+    "SessionEnd",
+];
+
+/// The files "Set up agents" changes, shown before it runs: (what, where).
+pub fn agents_plan(home: &Path, data: &Path) -> Vec<(String, PathBuf)> {
+    let rex = which("rex").map(|r| {
+        (
+            format!("Rex's own skill and hook ({} skill setup)", r.display()),
+            home.join(".claude"),
+        )
+    });
+    [
+        (
+            "Hook that tells Seesaw what Claude is doing".to_string(),
+            data.join(HOOK_FILE),
+        ),
+        (
+            format!("Hooks added for {}", EVENTS.join(", ")),
+            home.join(CLAUDE_SETTINGS),
+        ),
+        (
+            "Skill that teaches agents to show things with see".to_string(),
+            home.join(CLAUDE_SKILL).join("SKILL.md"),
+        ),
+    ]
+    .into_iter()
+    .chain(rex)
+    .collect()
+}
+
+/// A program on PATH.
+fn which(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
+}
+
+/// `settings` with our hook added to every event, leaving what is there alone; adding twice changes nothing.
+pub fn with_hooks(mut settings: Value, command: &str) -> Value {
+    let ours = json!({"hooks": [{"type": "command", "command": command}]});
+    if !settings.is_object() {
+        settings = json!({});
+    }
+    let hooks = settings.as_object_mut().and_then(|s| {
+        let h = s.entry("hooks").or_insert_with(|| json!({}));
+        h.is_object().then_some(h)
+    });
+    if let Some(Value::Object(h)) = hooks {
+        for event in EVENTS {
+            let list = h.entry(*event).or_insert_with(|| json!([]));
+            if let Value::Array(items) = list
+                && !items.iter().any(|i| mentions(i, command))
+            {
+                items.push(ours.clone());
+            }
+        }
+    }
+    settings
+}
+
+/// `settings` without our hook; events (and `hooks`) left empty by that go too.
+pub fn without_hooks(mut settings: Value, command: &str) -> Value {
+    let Some(s) = settings.as_object_mut() else {
+        return settings;
+    };
+    if let Some(Value::Object(h)) = s.get_mut("hooks") {
+        for event in EVENTS {
+            if let Some(Value::Array(items)) = h.get_mut(*event) {
+                items.retain(|i| !mentions(i, command));
+                if items.is_empty() {
+                    h.remove(*event);
+                }
+            }
+        }
+        if h.is_empty() {
+            s.remove("hooks");
+        }
+    }
+    settings
+}
+
+fn mentions(entry: &Value, command: &str) -> bool {
+    entry
+        .to_string()
+        .contains(&serde_json::to_string(command).unwrap_or_default())
+}
+
+/// Sets agents up: Rex's skill (if Rex is here), our status hook and our `see` skill. Run only on the person's
+/// click, after `agents_plan` was shown. Safe to run again.
+pub fn setup_agents(home: &Path, data: &Path) -> std::io::Result<()> {
+    if let Some(rex) = which("rex") {
+        let done = Command::new(rex).args(["skill", "setup"]).status()?;
+        if !done.success() {
+            log::warn!("rex skill setup did not finish");
+        }
+    }
+    let hook = data.join(HOOK_FILE);
+    std::fs::create_dir_all(hook.parent().unwrap_or(data))?;
+    std::fs::write(&hook, HOOK_SCRIPT)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))?;
+    }
+    edit_settings(home, |s| with_hooks(s, &hook.display().to_string()))?;
+    let skill = home.join(CLAUDE_SKILL);
+    std::fs::create_dir_all(&skill)?;
+    std::fs::write(skill.join("SKILL.md"), SKILL)
+}
+
+/// Undoes `setup_agents`, Rex's part included.
+pub fn remove_agents(home: &Path, data: &Path) -> std::io::Result<()> {
+    if let Some(rex) = which("rex") {
+        Command::new(rex).args(["skill", "remove"]).status()?;
+    }
+    let hook = data.join(HOOK_FILE);
+    edit_settings(home, |s| without_hooks(s, &hook.display().to_string()))?;
+    for gone in [hook, home.join(CLAUDE_SKILL)] {
+        match (gone.is_dir(), gone.exists()) {
+            (true, _) => std::fs::remove_dir_all(gone)?,
+            (false, true) => std::fs::remove_file(gone)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Reads Claude's settings (empty when missing), changes them, and writes them back only if they changed. A file that
+/// isn't JSON is left alone.
+fn edit_settings(home: &Path, change: impl Fn(Value) -> Value) -> std::io::Result<()> {
+    let path = home.join(CLAUDE_SETTINGS);
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let before: Value = match text.trim().is_empty() {
+        true => json!({}),
+        false => serde_json::from_str(&text)
+            .map_err(|e| io(format!("{} is not JSON: {e}", path.display())))?,
+    };
+    let after = change(before.clone());
+    if after == before {
+        return Ok(());
+    }
+    std::fs::create_dir_all(path.parent().unwrap_or(home))?;
+    std::fs::write(
+        &path,
+        serde_json::to_string_pretty(&after).map_err(io)? + "\n",
+    )
+}

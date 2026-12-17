@@ -10,3 +10,29 @@ Bundled third-party work:
 | Geist Plus Rounded (cut from the owner's Geist Plus) | assets/fonts/GeistPlusRounded-*.ttf | SIL OFL 1.1, assets/fonts/GeistPlus-OFL.txt |
 | Symbols Nerd Font Mono | assets/fonts/SymbolsNerdFontMono-Regular.ttf | MIT, assets/fonts/NerdFonts-Symbols-LICENSE.txt |
 | Sprite glyphs (box drawing, blocks, sextants, braille, Powerline, corner triangles) and cell metrics rules, ported from Ghostty `src/font/sprite/draw/*.zig` and `src/font/Metrics.zig` | crates/app/src/sprites.rs, crates/app/src/metrics.rs | MIT, licenses/Ghostty-LICENSE.txt |
+| Seesaw's colour roles (`derive.ts` of the seesaw web design, ported to `crates/config/src/lib.rs`, `design/roles.json`) | crates/config | Apache-2.0 (ours) |
+| The skink icon (the owner's own work) | data/apps/skink.svg | Apache-2.0 (ours) |
+| The placeholder app icon: our `terminal` icon on the xuckless ground | packaging/linux/icons | Apache-2.0 (ours) |
+
+Linked in, from source:
+
+| What | Where | Licence |
+|---|---|---|
+| libghostty-vt (Ghostty's terminal core, built by Zig; the build fetches Ghostty's source) | crates/vt, through libghostty-rs | MIT, licenses/Ghostty-LICENSE.txt |
+| libghostty-rs (Rust bindings, git rev pinned in crates/vt/Cargo.toml) | crates/vt | MIT, licenses/libghostty-rs-LICENSE.txt |
+| Parallax 0.10 and its plugins, including its fork of GPUI (Zed Industries) | crates/app | Apache-2.0, https://parallaxrs.dev, https://github.com/zed-industries/zed |
+| Every other Rust crate, with its licence | Cargo.lock | licenses/THIRD-PARTY.md (made by scripts/third-party.sh) |
+
+Crates under MPL-2.0 (`option-ext`, `dwrote`) are used as they come from crates.io, unmodified. A crate offering a
+choice of licences is used under its permissive one (`self_cell` under Apache-2.0, `r-efi` under MIT or Apache-2.0).
+
+Used at run time from the system, not bundled: GStreamer (LGPL-2.1+), WPE WebKit (LGPL-2.1+ and BSD-2-Clause), PDFium
+(BSD-3-Clause and Apache-2.0), bubblewrap (LGPL-2.0+). They are opened with `dlopen`, never linked into Seesaw.
+
+Installed on the person's click (downloaded at a pinned version and checked against its sha256, not bundled):
+
+| What | Where | Licence |
+|---|---|---|
+| Starship 1.28.0 | `$XDG_DATA_HOME/seesaw/kit/bin/starship` (data/shell.json) | ISC, licenses/Starship-LICENSE.txt |
+| Sheldon 0.8.6 | `$XDG_DATA_HOME/seesaw/kit/bin/sheldon` (data/shell.json) | Apache-2.0 or MIT, licenses/Sheldon-LICENSE-APACHE.txt, licenses/Sheldon-LICENSE-MIT.txt |
+| zsh-autosuggestions, zsh-syntax-highlighting, fzf-tab (loaded by Sheldon from GitHub) | Sheldon's data folder | MIT, BSD-3-Clause, MIT |

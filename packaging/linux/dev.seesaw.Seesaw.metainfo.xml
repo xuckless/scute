@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.seesaw.Seesaw</id>
+  <name>Seesaw</name>
+  <summary>A terminal for more than text</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <developer id="dev.seesaw">
+    <name>The Seesaw authors</name>
+  </developer>
+  <description>
+    <p>Seesaw is a terminal. The shell runs in Rex or a local PTY, libghostty reads it, and Parallax draws it.</p>
+    <p>Programs can put pictures, video, web pages and charts in the scrollback. Changing one with the mouse rewrites the command that made it, so the command line stays the record of what happened.</p>
+    <p>The whole interface is data, edited live.</p>
+  </description>
+  <launchable type="desktop-id">dev.seesaw.Seesaw.desktop</launchable>
+  <provides>
+    <binary>seesaw</binary>
+    <binary>see</binary>
+  </provides>
+  <categories>
+    <category>System</category>
+    <category>TerminalEmulator</category>
+  </categories>
+  <keywords>
+    <keyword>terminal</keyword>
+    <keyword>shell</keyword>
+  </keywords>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.0.0" date="2026-12-17"/>
+  </releases>
+</component>

@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Seesaw
+GenericName=Terminal
+Comment=A terminal for more than text
+Exec=seesaw %F
+Icon=dev.seesaw.Seesaw
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=terminal;shell;console;command;
+StartupWMClass=dev.seesaw.Seesaw
+StartupNotify=true
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New window
+Exec=seesaw
