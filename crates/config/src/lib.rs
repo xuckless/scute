@@ -337,6 +337,7 @@ pub struct Ui {
     pub inlay: InlayUi,
     pub motion: Motion,
     pub backdrop: Backdrop,
+    pub wallpaper: Wallpaper,
     pub palette: PaletteUi,
     pub activity: Activity,
     pub splits: Splits,
@@ -858,6 +859,61 @@ pub struct Backdrop {
     pub shader: Shader,
 }
 
+/// What the frame shows under the field: the field alone (as always), or a picture of the person's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    Field,
+    Picture,
+}
+
+/// How a picture fills the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Fit {
+    /// Fills the window, cropped at `position`.
+    Cover,
+    /// Whole, on the frame colour.
+    Contain,
+    /// At its own size, repeated from the top left.
+    Tile,
+    /// At its own size, at `position`.
+    Centre,
+}
+
+/// A picture under the frame's field (`wallpaper.rs`); the field still casts the shadows over it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Wallpaper {
+    /// `field` is the window as it always was; `picture` shows `file`.
+    pub source: Source,
+    /// The picture: one in the library (made by "Choose a wallpaper"), or any path.
+    pub file: String,
+    pub fit: Fit,
+    /// Where a cropped or smaller picture sits, 0 to 1 across and down.
+    pub position: [f32; 2],
+    /// How soft it is, logical px.
+    pub blur: f32,
+    /// How far it goes toward the frame colour (0..1), so the tabs stay readable.
+    pub dim: f32,
+    /// Its colour: 1 as it is, 0 grey.
+    pub saturation: f32,
+    /// How strongly the field's dots and glyphs show over it (0 off, 1 as on the plain frame).
+    pub field: f32,
+    /// A moving picture moves; it always stops while the window is behind others or under reduce motion.
+    pub motion: bool,
+    /// The longest side of an imported still, px.
+    pub most: u32,
+    /// The longest side of a thumbnail, px.
+    pub thumb: u32,
+    /// A thumbnail's side in settings, grid units.
+    pub shelf: f32,
+    /// The quality imported stills are saved at (JPEG, 1..100).
+    pub quality: u8,
+    /// The file kinds the picker offers and a drop takes, by extension.
+    pub kinds: Vec<String>,
+}
+
 /// The shader's fixed constants.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1318,6 +1374,7 @@ pub struct Icons {
 
 /// `shell.json`: the shell kit Seesaw offers (Starship, Sheldon, plugins), pinned, and the words the offer uses.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ShellKit {
     /// Offer the kit on a host's first connect. Off in the twin and tests.
     pub offer: bool,
@@ -1335,10 +1392,25 @@ pub struct ShellKit {
     pub symbol: String,
     pub plugins: Vec<Plugin>,
     pub tools: Vec<Tool>,
+    /// The Recommendations section, top to bottom; "Set up all" installs every one.
+    pub recommend: Vec<Recommend>,
+    /// Path links open in skink instead of the system's app.
+    pub open_files_in_skink: bool,
+}
+
+/// One row of Recommendations: a tool from `tools`, what it's called, its icon (ours, or `app:<name>` for a
+/// program's own from `data/apps`), and its one-line help, shown on hover.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Recommend {
+    pub tool: String,
+    pub name: String,
+    pub icon: String,
+    pub help: String,
 }
 
 /// The words on the first-connect row. `{found}` and `{shell}` are filled in.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct KitCard {
     pub found: String,
     /// When nothing but the shell itself is found.
@@ -1353,6 +1425,18 @@ pub struct KitCard {
     /// Agreeing to the files listed before an agent setup, and backing out.
     pub go: String,
     pub cancel: String,
+    /// The card's one button for everything, and its link to the settings section.
+    pub set_up: String,
+    pub more: String,
+    /// Recommendations' words: the button for all, each row's buttons and its state (`{version}` filled in).
+    pub set_up_all: String,
+    pub install: String,
+    pub remove: String,
+    pub installed: String,
+    /// On PATH from elsewhere.
+    pub theirs: String,
+    pub missing: String,
+    pub update: String,
     /// Between found things.
     pub join: String,
 }

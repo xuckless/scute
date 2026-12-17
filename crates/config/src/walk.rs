@@ -38,6 +38,8 @@ pub struct Meta {
     pub max: Option<f64>,
     pub step: Option<f64>,
     pub choices: Vec<String>,
+    /// What each choice is called, when its value isn't plain words (`click` is "After a click").
+    pub labels: std::collections::BTreeMap<String, String>,
     pub unit: Option<String>,
     /// A number with a shuffle glyph that picks a random value.
     pub shuffle: bool,
@@ -286,6 +288,22 @@ mod tests {
                             || r.meta.map
                             || !r.meta.offer.is_empty()),
                     "{path} has no control"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_row_is_in_a_section_of_the_rail() {
+        let s = Settings::parse(DEFAULT_SETTINGS).unwrap();
+        for (file, text) in FILES {
+            let value: Value = serde_json::from_str(text).unwrap();
+            for row in s.walk(file, &value) {
+                let (section, _) = s.section(&row.path);
+                assert!(
+                    s.sections.iter().any(|x| x.path == section),
+                    "{} is in no section",
+                    row.path
                 );
             }
         }

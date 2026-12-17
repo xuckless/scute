@@ -13,12 +13,13 @@ use crate::palette::{Step, Typing};
 use crate::pane::{PaneEvent, TermPane};
 use crate::programs::{app_icon, first_word};
 use crate::restore::{SavedTab, State};
+use crate::wallpaper;
 use parallax::gpui::{
     Anchor, AnyElement, App, AppContext, Bounds, Context, CornerShape, CustomMaterial, Entity,
-    EntityId, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, Pixels, Render, Role, ShaderId, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Task, Window, WindowBackgroundAppearance, WindowBounds, WindowOptions,
-    canvas, div, px, size,
+    EntityId, ExternalPaths, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement, Pixels, Render, Role, ShaderId, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowOptions, canvas, div, px, size,
 };
 use parallax::gpui::{Image, ObjectFit, img, transparent_black};
 use parallax::icons::icon;
@@ -249,6 +250,8 @@ pub struct Seesaw {
     /// `None` draws the frame colour.
     frame_shader: Option<ShaderId>,
     frame_source: String,
+    /// The wallpaper under the frame, as last read from the settings.
+    wallpaper: wallpaper::Shown,
     /// Steps the frame's field (ui.json `backdrop.fps`) while the window is in front.
     _tick: Option<Task<()>>,
     /// Where the body, the sheets and the pill landed last frame (`measure`).
@@ -515,12 +518,27 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
             log::warn!("background: {e}");
         }
     }),
+    ("wallpaper", "Choose a wallpaper", "picture", |_, w, cx| {
+        wallpaper::choose(w, cx)
+    }),
+    ("nextWallpaper", "Next wallpaper", "shuffle", |_, _, cx| {
+        wallpaper::next(cx)
+    }),
+    ("removeWallpaper", "Remove wallpaper", "x", |_, _, cx| {
+        wallpaper::show(None, cx)
+    }),
     ("interface", "Settings", "sliders", |s, w, cx| {
         s.settings(None, w, cx)
     }),
     ("shortcuts", "Keyboard shortcuts", "keyboard", |s, w, cx| {
         s.settings(Some(crate::settings::SHORTCUTS), w, cx)
     }),
+    (
+        "recommendations",
+        "Recommendations",
+        "package",
+        |s, w, cx| s.settings(Some(crate::card::RECOMMEND), w, cx),
+    ),
     ("inspect", "Inspect layout", "search", |_, w, cx| {
         parallax::widgets::inspector::toggle(w, cx)
     }),
@@ -541,20 +559,25 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
     ("zoomReset", "Actual text size", "", |s, w, cx| {
         s.with_pane(w, cx, |p, cx| p.zoom(0.0, cx))
     }),
-    ("shellSetup", "Set up the shell", "terminal", |_, _, cx| {
-        crate::card::set_up(cx)
+    ("shellSetup", "Set up the shell", "terminal", |s, _, cx| {
+        let pane = s.tabs.get(s.active).map(|t| t.focused.entity_id());
+        crate::card::ask(pane, crate::card::Job::Kit, cx)
     }),
     ("shellRemove", "Remove the shell setup", "x", |_, _, cx| {
         crate::card::remove(cx)
     }),
     ("agentsSetup", "Set up agents", "sparkle", |s, _, cx| {
         if let Some(t) = s.tabs.get(s.active) {
-            crate::card::ask(t.focused.entity_id(), crate::card::Job::Agents, cx)
+            crate::card::ask(Some(t.focused.entity_id()), crate::card::Job::Agents, cx)
         }
     }),
     ("agentsRemove", "Remove the agent setup", "x", |s, _, cx| {
         if let Some(t) = s.tabs.get(s.active) {
-            crate::card::ask(t.focused.entity_id(), crate::card::Job::RemoveAgents, cx)
+            crate::card::ask(
+                Some(t.focused.entity_id()),
+                crate::card::Job::RemoveAgents,
+                cx,
+            )
         }
     }),
 ];
@@ -718,6 +741,7 @@ pub fn fonts(cx: &mut App) {
 
 pub fn open(cx: &mut App) {
     fonts(cx);
+    parallax_system::init(cx);
     // The prompt marks a shell Seesaw doesn't start (Rex's) sources from the owner's .zshrc.
     install_zsh();
     if let Err(e) = parallax_notifications::listen(cx) {
@@ -792,6 +816,13 @@ fn chords(look: &Look) -> Rc<Vec<(String, Chord)>> {
     Rc::new(chords)
 }
 
+/// The chords a terminal leaves to the window. The typing table's keys (Enter, Escape, Backspace, the arrows) work
+/// only while a menu or a field is open, so they are always the program's.
+fn grid_chords(chords: &[(String, Chord)]) -> Rc<Vec<(String, Chord)>> {
+    let typing = |name: &str| TYPING.iter().any(|(t, _)| *t == name);
+    Rc::new(chords.iter().filter(|(n, _)| !typing(n)).cloned().collect())
+}
+
 /// The theme after this one, in every window, and kept.
 fn next_theme(cx: &mut App) {
     let d = live::design(cx);
@@ -814,7 +845,9 @@ impl Seesaw {
         let look = Look::new(live::design(cx), window.scale_factor());
         look.apply(cx);
         let side = look.ui.tabs.side;
-        let (frame_source, rail_w) = (look.frame_shader(), look.g(look.ui.tabs.rail));
+        let shown = wallpaper::shown(&look.ui.wallpaper);
+        let picture = matches!(shown, wallpaper::Shown::Picture(..));
+        let (frame_source, rail_w) = (look.frame_shader(picture), look.g(look.ui.tabs.rail));
         let mut this = Self {
             chords: chords(&look),
             look,
@@ -848,6 +881,7 @@ impl Seesaw {
                 .inspect_err(|e| log::warn!("frame shader: {e}"))
                 .ok(),
             frame_source,
+            wallpaper: shown,
             _tick: None,
             seen: Rc::new(Cell::new([[0.; 4]; 3])),
             _activation: None,
@@ -954,7 +988,7 @@ impl Seesaw {
             None => open_best(socket, folder, &label, block.as_deref(), &tuning, 80, 24),
         };
         let pane = pane.inspect_err(|e| log::error!("no session: {e}")).ok()?;
-        let (look, chords) = (self.look.clone(), self.chords.clone());
+        let (look, chords) = (self.look.clone(), grid_chords(&self.chords));
         let pane = cx.new(|cx| TermPane::new(pane, look, chords, cx));
         cx.observe_in(&pane, window, |s, pane, window, cx| {
             s.heard(&pane, window, cx);
@@ -1134,7 +1168,9 @@ impl Seesaw {
         self.look.apply(cx);
         self.chords = chords(&self.look);
         window.set_background_appearance(see_through(&self.look.ui.window));
-        let source = self.look.frame_shader();
+        self.wallpaper = wallpaper::shown(&self.look.ui.wallpaper);
+        let picture = matches!(self.wallpaper, wallpaper::Shown::Picture(..));
+        let source = self.look.frame_shader(picture);
         if source != self.frame_source {
             self.frame_shader = cx
                 .register_material_shader(&source)
@@ -1146,7 +1182,7 @@ impl Seesaw {
             self.side = self.look.ui.tabs.side;
         }
         for p in self.tabs.iter().flat_map(|t| t.root.panes()) {
-            let (look, chords) = (self.look.clone(), self.chords.clone());
+            let (look, chords) = (self.look.clone(), grid_chords(&self.chords));
             p.update(cx, |p, cx| p.set_look(look, chords, cx));
         }
         cx.notify();
@@ -1334,7 +1370,7 @@ impl Seesaw {
                     .chain(["newSession", "addHost"].into_iter().filter_map(&item))
                     .chain(missing)
                     .chain([Row::Line])
-                    .chain(m.sessions.iter().filter_map(&item))
+                    .chain(m.sessions.iter().map(String::as_str).filter_map(&item))
                     .chain([Row::Line])
                     .chain(m.places.iter().map(|place| Row::Item {
                         icon: SharedString::default(),
@@ -1412,7 +1448,12 @@ impl Seesaw {
                 .filter(|(n, ..)| !TYPING.iter().any(|(t, _)| t == n))
                 .filter_map(|(name, ..)| item(name))
                 .collect(),
-            Menu::Commands => m.commands.iter().filter_map(&item).collect(),
+            Menu::Commands => m
+                .commands
+                .iter()
+                .map(String::as_str)
+                .filter_map(&item)
+                .collect(),
             Menu::Tab(i) => {
                 // The tab's own rows wear their actions' words and icons, and act on this tab.
                 let on_tab = |name: &'static str, pick: Pick| {
@@ -2990,12 +3031,63 @@ impl Render for Seesaw {
                 .param(7, local(SEEN_PILL))
         });
         // The Scaffold's own ground would cover the field (a backdrop draws under its element's background).
-        Scaffold::new("seesaw-frame")
+        let scaffold = Scaffold::new("seesaw-frame")
             .window_chrome(WindowChrome::Client)
             .fixed()
             .bg(parallax::gpui::transparent_black())
-            .when_some(frame, |s, m| s.backdrop(m))
+            .when_some(frame.map(|m| m.reach(ui.wallpaper.blur)), |s, m| {
+                s.backdrop(m)
+            })
             .title_bar_child(bar)
-            .child(body)
+            .child(body);
+        // The wallpaper lies under it all, on the frame colour (where a contained picture leaves room); the frame's
+        // shader reads it as its ground. Pictures dropped on the frame (not on a pane) become the wallpaper.
+        let picture = match &self.wallpaper {
+            wallpaper::Shown::Picture(file, px_size) => {
+                let area = window.viewport_size();
+                let places = wallpaper::place(&ui.wallpaper, *px_size, area, window.scale_factor());
+                let file: std::sync::Arc<std::path::Path> = file.as_path().into();
+                Some(div().absolute().size_full().bg(hsla(r.frame)).children(
+                    places.into_iter().map(move |b| {
+                        img(file.clone())
+                            .absolute()
+                            .left(b.origin.x)
+                            .top(b.origin.y)
+                            .w(b.size.width)
+                            .h(b.size.height)
+                    }),
+                ))
+            }
+            _ => None,
+        };
+        div()
+            .id("seesaw-wallpaper")
+            .size_full()
+            .children(picture)
+            .child(scaffold)
+            .on_drop(cx.listener(|_, paths: &ExternalPaths, _, cx| {
+                wallpaper::take(paths.paths().to_vec(), cx)
+            }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_keys_reach_the_program() {
+        let (store, _) =
+            seesaw_config::store::Store::load(None).expect("the bundled design parses");
+        for platform in [Platform::Mac, Platform::Other] {
+            let (chords, bad) = store.design.ui.chords(platform);
+            assert!(bad.is_empty(), "{bad:?}");
+            let taken: Vec<_> = grid_chords(&chords)
+                .iter()
+                .filter(|(_, c)| !(c.ctrl || c.shift || c.alt || c.super_))
+                .map(|(n, c)| (n.clone(), c.key.clone()))
+                .collect();
+            assert_eq!(taken, [("fullscreen".to_owned(), "f11".to_owned())]);
+        }
     }
 }
