@@ -180,6 +180,9 @@ const ACTIONS: &[(&str, &str, &str, Action)] = &[
     ("theme", "Next theme", "contrast", |s, _, cx| {
         s.set_theme(s.theme + 1, cx)
     }),
+    ("copy", "Copy", "copy", |s, w, cx| {
+        s.with_pane(w, cx, |p, cx| p.copy(cx))
+    }),
     ("paste", "Paste", "paste", |s, w, cx| {
         s.with_pane(w, cx, |p, cx| p.paste(cx))
     }),

@@ -5,10 +5,11 @@ use crate::look::{Look, caps, hsla, to_vt, vt};
 use crate::menu::{Place, Row};
 use base64::Engine as _;
 use parallax::gpui::{
-    App, Bounds, Context, EventEmitter, FocusHandle, FontStyle, FontWeight, Hsla, IntoElement,
-    KeyDownEvent, MouseButton, ObjectFit, ParentElement, PathBuilder, Pixels, Point, Render,
-    ScrollEvent, SharedString, Size, StrikethroughStyle, Styled, StyledImage, Task, TextAlign,
-    TextRun, UnderlineStyle, Window, canvas, div, fill, img, point, px, size,
+    App, Bounds, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, FontStyle,
+    FontWeight, HitboxBehavior, Hsla, IntoElement, KeyDownEvent, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, PathBuilder, Pixels,
+    Point, Render, ScrollEvent, SharedString, Size, StrikethroughStyle, Styled, StyledImage, Task,
+    TextAlign, TextRun, UnderlineStyle, Window, canvas, div, fill, img, point, px, size,
 };
 use parallax::motion::{Curves, Timing};
 use parallax::prelude::*;
@@ -17,7 +18,7 @@ use seesaw_config::Chord;
 use seesaw_config::see::{Kind as ShowKind, Show};
 use seesaw_session::{Answers, Input, Output, Pane};
 use seesaw_vt::scan::{Kind, fields};
-use seesaw_vt::{CursorShape, Frame, Replies, Term};
+use seesaw_vt::{CursorShape, Frame, Pointer, Press, Replies, Surface, Term};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -73,6 +74,10 @@ pub struct TermPane {
     caret_on: bool,
     /// Where the right-click menu is open, if it is.
     menu_at: Option<Point<Pixels>>,
+    /// A button went down over this grid and isn't up yet: its moves and its release are ours, wherever they land.
+    pressing: bool,
+    /// Whether the pane had the keys at its last draw, so a change is told to a program that asked (mode 1004).
+    had_focus: bool,
     _pump: Task<()>,
     _blink: Task<()>,
 }
@@ -88,8 +93,8 @@ const CARETS: &[(&str, CursorShape)] = &[
 
 /// The pane's right-click menu: (label, action, icon); an empty label is a separator. Add a row to add an item; its
 /// shortcut comes from the action's binding in `ui.json`.
-/// (Copy joins it when the grid has a selection to copy.)
 const MENU: &[(&str, &str, &str)] = &[
+    ("Copy", "copy", "copy"),
     ("Paste", "paste", "paste"),
     ("", "", ""),
     ("New tab", "newTab", "plus"),
@@ -156,6 +161,8 @@ impl TermPane {
             term,
             caret_on: true,
             menu_at: None,
+            pressing: false,
+            had_focus: false,
             _blink: blink,
             place: pane.place.clone(),
             pane,
@@ -315,13 +322,79 @@ impl TermPane {
     }
 
     pub fn paste(&mut self, cx: &mut Context<Self>) {
-        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
+        let text = cx.read_from_clipboard().and_then(|c| c.text());
+        self.paste_text(text);
+    }
+
+    fn paste_text(&mut self, text: Option<String>) {
+        let Some(text) = text else {
             return;
         };
         match self.term.paste(&text) {
             Ok(bytes) => self.send(Input::Bytes(bytes)),
             Err(e) => log::warn!("paste: {e:?}"),
         }
+    }
+
+    /// Puts the selection on the clipboard.
+    pub fn copy(&mut self, cx: &mut Context<Self>) {
+        match self.term.selected_text() {
+            Ok(Some(text)) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            Ok(None) => {}
+            Err(e) => log::warn!("copy: {e:?}"),
+        }
+    }
+
+    /// The grid's size, for the pointer.
+    fn surface(&self) -> Surface {
+        let (cell_w, line) = self.cell_size;
+        Surface {
+            cell_w: f32::from(cell_w),
+            cell_h: f32::from(line),
+            width: f32::from(cell_w) * f32::from(self.grid.0),
+            height: f32::from(line) * f32::from(self.grid.1),
+        }
+    }
+
+    /// The pointer over (or, while a button is held, anywhere after a press on) the grid. A right press opens our
+    /// menu and a middle press pastes the primary selection, unless the program reports the mouse and Shift isn't
+    /// held; everything else goes to the terminal, which selects or reports it.
+    fn pointer(&mut self, what: Pointer, at: Point<Pixels>, m: &Modifiers, cx: &mut Context<Self>) {
+        let mods = mods(m);
+        let ours = !self.term.mouse_tracking() || m.shift;
+        match what {
+            Pointer::Down(Press::Right) if ours => {
+                self.menu_at = Some(at);
+                cx.notify();
+                return;
+            }
+            Pointer::Down(Press::Middle) if ours => {
+                self.paste_text(cx.read_from_primary().and_then(|c| c.text()));
+                return;
+            }
+            Pointer::Down(_) => self.pressing = true,
+            Pointer::Up(_) if !self.pressing => return,
+            Pointer::Up(_) => self.pressing = false,
+            Pointer::Move => {}
+        }
+        let local = at - self.origin;
+        match self.term.pointer(
+            what,
+            (f32::from(local.x), f32::from(local.y)),
+            mods,
+            self.surface(),
+        ) {
+            Ok(bytes) if !bytes.is_empty() => self.send(Input::Bytes(bytes)),
+            Ok(_) => {}
+            Err(e) => log::warn!("pointer: {e:?}"),
+        }
+        // A finished selection is the primary selection, as on every Linux terminal.
+        if what == Pointer::Up(Press::Left)
+            && let Ok(Some(text)) = self.term.selected_text()
+        {
+            cx.write_to_primary(ClipboardItem::new_string(text));
+        }
+        cx.notify();
     }
 
     fn key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
@@ -337,15 +410,10 @@ impl TermPane {
         if app_key {
             return; // bubbles up to the window's shortcuts
         }
-        let mods = seesaw_vt::keys::Mods {
-            shift: m.shift,
-            ctrl: m.control,
-            alt: m.alt,
-            super_: m.platform,
-        };
-        match self.term.encode_key(&k.key, mods, k.key_char.as_deref()) {
+        match self.term.encode_key(&k.key, mods(m), k.key_char.as_deref()) {
             Ok(bytes) if !bytes.is_empty() => {
                 let _ = self.term.scroll_to_bottom();
+                let _ = self.term.clear_selection();
                 self.send(Input::Bytes(bytes));
                 cx.stop_propagation();
             }
@@ -361,17 +429,10 @@ impl TermPane {
             return;
         }
         self.scroll_rows -= rows;
-        // The cell under the pointer, for a program that reports the mouse.
         let at = ev.position - self.origin;
-        let (cell_w, line) = self.cell_size;
-        let cell = (
-            (f32::from(at.x) / f32::from(cell_w).max(1.))
-                .clamp(0., f32::from(self.grid.0.max(1) - 1)) as u16,
-            (f32::from(at.y) / f32::from(line).max(1.)).clamp(0., f32::from(self.grid.1.max(1) - 1))
-                as u16,
-        );
+        let at = (f32::from(at.x), f32::from(at.y));
         for _ in 0..rows.abs() as usize {
-            match self.term.encode_wheel(rows > 0.0, cell, self.grid) {
+            match self.term.encode_wheel(rows > 0.0, at, self.surface()) {
                 Ok(Some(b)) => self.send(Input::Bytes(b)),
                 Ok(None) => {
                     if let Err(e) = self.term.scroll(-(rows.signum() as isize)) {
@@ -466,6 +527,17 @@ impl Render for TermPane {
         let frame = self.frame.clone();
         let look = self.look.clone();
         let this = cx.entity().downgrade();
+        let mouse = this.clone();
+        let tracking = self.term.mouse_tracking();
+        // A program that asked (mode 1004) hears when this pane gains or loses the keys.
+        if focused != self.had_focus {
+            self.had_focus = focused;
+            match self.term.encode_focus(focused) {
+                Ok(bytes) if !bytes.is_empty() => self.send(Input::Bytes(bytes)),
+                Ok(_) => {}
+                Err(e) => log::warn!("focus: {e:?}"),
+            }
+        }
         let top = self.term.viewport_top();
         let rows_on_screen = u32::from(self.grid.1);
         let pad = Space::Group.px(window, cx);
@@ -595,11 +667,7 @@ impl Render for TermPane {
             )
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(|p, ev: &parallax::gpui::MouseDownEvent, window, cx| {
-                    window.focus(&p.focus, cx);
-                    p.menu_at = Some(ev.position);
-                    cx.notify()
-                }),
+                cx.listener(|p, _, window, cx| window.focus(&p.focus, cx)),
             )
             .children(menu)
             .child(
@@ -610,10 +678,56 @@ impl Render for TermPane {
                     .overflow_hidden()
                     .child(
                         canvas(
-                            move |bounds, _, cx| {
+                            move |bounds, window, cx| {
                                 let _ = this.update(cx, |p, _| p.fit(bounds, cell_w, line));
+                                window.insert_hitbox(bounds, HitboxBehavior::Normal)
                             },
-                            move |bounds, _, window, cx| {
+                            move |bounds, hitbox, window, cx| {
+                                // Text under the pointer reads as selectable, unless the program has the mouse.
+                                if !tracking {
+                                    window.set_cursor_style(CursorStyle::IBeam, &hitbox);
+                                }
+                                // A press starts over the grid; its drag and release follow wherever they go.
+                                let (down, up, moved) =
+                                    (mouse.clone(), mouse.clone(), mouse.clone());
+                                let over = hitbox.clone();
+                                window.on_mouse_event(
+                                    move |ev: &MouseDownEvent, phase, window, cx| {
+                                        if phase.bubble() && over.is_hovered(window) {
+                                            let what = Pointer::Down(press(ev.button));
+                                            let _ = down.update(cx, |p, cx| {
+                                                p.pointer(what, ev.position, &ev.modifiers, cx)
+                                            });
+                                        }
+                                    },
+                                );
+                                window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+                                    if phase.bubble() {
+                                        let what = Pointer::Up(press(ev.button));
+                                        let _ = up.update(cx, |p, cx| {
+                                            p.pointer(what, ev.position, &ev.modifiers, cx)
+                                        });
+                                    }
+                                });
+                                window.on_mouse_event(
+                                    move |ev: &MouseMoveEvent, phase, window, cx| {
+                                        if phase.bubble() {
+                                            let _ = moved.update(cx, |p, cx| {
+                                                if p.pressing
+                                                    || (p.term.mouse_tracking()
+                                                        && hitbox.is_hovered(window))
+                                                {
+                                                    p.pointer(
+                                                        Pointer::Move,
+                                                        ev.position,
+                                                        &ev.modifiers,
+                                                        cx,
+                                                    );
+                                                }
+                                            });
+                                        }
+                                    },
+                                );
                                 if let Some(frame) = frame {
                                     paint(
                                         &frame, &look, bounds, font_size, cell_w, line, focused,
@@ -630,8 +744,25 @@ impl Render for TermPane {
     }
 }
 
-/// Draw one frame: backgrounds, the cursor, then text. Runs are placed at their own columns, so a glyph from a
-/// fallback font of another width can't push the rest of the row out of the grid.
+/// GPUI's modifiers as the terminal's.
+fn mods(m: &Modifiers) -> seesaw_vt::keys::Mods {
+    seesaw_vt::keys::Mods {
+        shift: m.shift,
+        ctrl: m.control,
+        alt: m.alt,
+        super_: m.platform,
+    }
+}
+
+/// GPUI's buttons as the terminal's (the back and forward buttons count as middle).
+fn press(b: MouseButton) -> Press {
+    match b {
+        MouseButton::Left => Press::Left,
+        MouseButton::Right => Press::Right,
+        _ => Press::Middle,
+    }
+}
+
 /// How a Powerline glyph fills its cell. Drawn by us, not the font, so it fills the cell edge to edge and meets the
 /// segment beside it (a font's glyph is shrunk to fit and leaves a stub).
 enum Sprite {
@@ -735,6 +866,8 @@ fn sprite(
     true
 }
 
+/// Draw one frame: backgrounds, the selection, the cursor, then text. Every character sits at its own cell, so text
+/// can't drift off the grid (Ghostty places glyphs the same way).
 #[allow(clippy::too_many_arguments)]
 fn paint(
     frame: &Frame,
@@ -775,6 +908,18 @@ fn paint(
                     bg,
                 ));
             }
+        }
+    }
+    // The selection, over the cell colours and under the text.
+    for (y, cols) in frame.selected.iter().enumerate() {
+        if let Some((from, to)) = cols {
+            window.paint_quad(fill(
+                Bounds::new(
+                    at(*from, y),
+                    size(cell_w * f32::from(to.saturating_sub(*from) + 1), line),
+                ),
+                hsla(look.roles.select),
+            ));
         }
     }
     let snap = |v: f32| px((v * scale).round() / scale);
@@ -901,15 +1046,17 @@ fn paint(
                     color: Some(colour),
                 }),
             };
-            // ASCII is one cell per byte in a mono font: shape it whole. Anything else goes glyph by glyph.
-            let pieces: Vec<(u16, String)> = if run.text.is_ascii() {
-                vec![(run.col, run.text.clone())]
-            } else {
+            // One piece per cell, at the cell's own column: a run of one-character cells splits by character; a cell
+            // holding a cluster (a combining mark, an emoji sequence) is a run of its own and stays whole.
+            let pieces: Vec<(u16, String)> = if run.text.chars().count() == usize::from(run.cols) {
                 run.text
                     .chars()
                     .enumerate()
+                    .filter(|(_, ch)| *ch != ' ' || run.look.underline || run.look.strike)
                     .map(|(i, ch)| (run.col + i as u16, ch.to_string()))
                     .collect()
+            } else {
+                vec![(run.col, run.text.clone())]
             };
             for (col, text) in pieces {
                 let under_cursor =

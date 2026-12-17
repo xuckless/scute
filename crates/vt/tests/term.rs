@@ -434,3 +434,94 @@ fn marked_prompts_survive_a_resize() {
         assert_eq!(own_row, *name == "marked", "{name}: {text:?}");
     }
 }
+
+/// The pointer selects as Ghostty does, and copies what it selected: one click and a drag takes cells, two clicks a
+/// word, three a line. A program that reports the mouse gets the press instead, unless Shift is held.
+#[test]
+fn pointer_selects_and_copies() {
+    use seesaw_vt::keys::Mods;
+    use seesaw_vt::{Pointer, Press, Surface};
+    let surface = Surface {
+        cell_w: 10.,
+        cell_h: 20.,
+        width: 200.,
+        height: 100.,
+    };
+    let at = |col: f32, row: f32| (col * 10. + 5., row * 20. + 10.);
+    let shift = Mods {
+        shift: true,
+        ..Mods::default()
+    };
+    type Step = (Pointer, (f32, f32), Mods);
+    let down = |p| (Pointer::Down(Press::Left), p, Mods::default());
+    let up = |p| (Pointer::Up(Press::Left), p, Mods::default());
+    let rows: Vec<(&str, &[u8], Vec<Step>, Option<&str>, bool)> = vec![
+        (
+            "drag over cells",
+            b"",
+            vec![
+                down(at(0., 0.)),
+                // Past the middle of the "o": Ghostty takes a cell once the pointer is over its far half.
+                (Pointer::Move, (49., 10.), Mods::default()),
+                up((49., 10.)),
+            ],
+            Some("hello"),
+            false,
+        ),
+        (
+            "double click a word",
+            b"",
+            vec![
+                down(at(7., 0.)),
+                up(at(7., 0.)),
+                down(at(7., 0.)),
+                up(at(7., 0.)),
+            ],
+            Some("world"),
+            false,
+        ),
+        (
+            "triple click a line",
+            b"",
+            vec![
+                down(at(1., 1.)),
+                up(at(1., 1.)),
+                down(at(1., 1.)),
+                up(at(1., 1.)),
+                down(at(1., 1.)),
+                up(at(1., 1.)),
+            ],
+            Some("second line"),
+            false,
+        ),
+        (
+            "a program has the mouse",
+            b"\x1b[?1000h\x1b[?1006h",
+            vec![down(at(2., 0.)), up(at(2., 0.))],
+            None,
+            true,
+        ),
+        (
+            "shift takes it back",
+            b"\x1b[?1000h\x1b[?1006h",
+            vec![
+                (Pointer::Down(Press::Left), at(6., 0.), shift),
+                (Pointer::Move, (109., 10.), shift),
+                (Pointer::Up(Press::Left), (109., 10.), shift),
+            ],
+            Some("world"),
+            false,
+        ),
+    ];
+    for (name, modes, steps, want, sends) in rows {
+        let mut t = Term::new(20, 5, 100, Replies::Drop).unwrap();
+        t.feed(b"hello world\r\nsecond line\r\n");
+        t.feed(modes);
+        let mut sent = Vec::new();
+        for (what, p, m) in steps {
+            sent.extend(t.pointer(what, p, m, surface).unwrap());
+        }
+        assert_eq!(t.selected_text().unwrap().as_deref(), want, "{name}");
+        assert_eq!(!sent.is_empty(), sends, "{name}: sent {sent:?}");
+    }
+}

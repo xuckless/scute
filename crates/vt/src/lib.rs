@@ -6,6 +6,8 @@ pub mod scan;
 
 use libghostty_vt::color::{Palette, Rgb as GhosttyRgb};
 use libghostty_vt::effect::OnPtyWrite;
+use libghostty_vt::fmt::{Format, Formatter};
+use libghostty_vt::focus::Event as FocusEvent;
 use libghostty_vt::key::{Action, Encoder, Event, Mods as GhosttyMods};
 use libghostty_vt::mode::Mode;
 use libghostty_vt::mouse::{
@@ -15,6 +17,7 @@ use libghostty_vt::mouse::{
 use libghostty_vt::point::{Coordinate, Point};
 use libghostty_vt::render::{CellIterator, Dirty, RowIterator};
 use libghostty_vt::screen::{CellWide, Screen};
+use libghostty_vt::selection::gesture::{DragEvent, Geometry, Gesture, PressEvent, ReleaseEvent};
 use libghostty_vt::snapshot::Decoder;
 use libghostty_vt::style::Underline;
 use libghostty_vt::terminal::{CursorStyle, ScrollViewport};
@@ -88,6 +91,31 @@ pub struct Cursor {
     pub blinking: bool,
 }
 
+/// A pointer button, as the terminal knows them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Press {
+    Left,
+    Middle,
+    Right,
+}
+
+/// What the pointer did over the grid, at a point in surface pixels from the grid's top-left corner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pointer {
+    Down(Press),
+    Up(Press),
+    Move,
+}
+
+/// The grid's size in surface pixels: a cell, and the whole grid.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Surface {
+    pub cell_w: f32,
+    pub cell_h: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
 /// What to draw: the visible rows, the default colours and the cursor.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Frame {
@@ -97,6 +125,8 @@ pub struct Frame {
     pub bg: Rgb,
     pub cursor: Option<Cursor>,
     pub cursor_color: Option<Rgb>,
+    /// Each row's selected columns, both ends included.
+    pub selected: Vec<Option<(u16, u16)>>,
 }
 
 /// What libghostty hands back while it parses. Registered as its effect handler.
@@ -132,8 +162,16 @@ pub struct Term {
     stage: Stage,
     keys: Encoder<'static>,
     mouse: MouseEncoder<'static>,
-    wheel: MouseEvent<'static>,
+    pointer: MouseEvent<'static>,
     key: Event<'static>,
+    /// Selection by pointer (Ghostty's gesture rules: one click a cell, two a word, three a line).
+    gesture: Gesture<'static>,
+    press: PressEvent<'static>,
+    drag: DragEvent<'static>,
+    release: ReleaseEvent<'static>,
+    /// The button held down, and whether its press began a selection (else the program got it).
+    held: Option<(Press, bool)>,
+    born: std::time::Instant,
 }
 
 impl Term {
@@ -149,8 +187,18 @@ impl Term {
             stage: Stage::Opening(Vec::new()),
             keys: Encoder::new()?,
             mouse: MouseEncoder::new()?,
-            wheel: MouseEvent::new()?,
+            pointer: MouseEvent::new()?,
             key: Event::new()?,
+            gesture: Gesture::new()?,
+            press: {
+                let mut p = PressEvent::new()?;
+                p.set_repeat_interval(std::time::Duration::from_millis(500))?;
+                p
+            },
+            drag: DragEvent::new()?,
+            release: ReleaseEvent::new()?,
+            held: None,
+            born: std::time::Instant::now(),
         })
     }
 
@@ -316,35 +364,136 @@ impl Term {
     pub fn alternate_screen(&self) -> bool {
         matches!(self.term.active_screen(), Ok(Screen::Alternate))
     }
-    /// What one wheel step at cell (`col`, `row`) of a `cols` x `rows` grid sends the program, if it wants it: a
-    /// wheel event when it reports the mouse, an arrow key when it asked for alternate scroll (mode 1007) on the
-    /// alternate screen. `None`: the program doesn't want it, so the wheel scrolls our own history.
+    /// Points the mouse encoder at the terminal's modes and the grid's real size, as ghostling_rs does.
+    fn sync_mouse(&mut self, at: (f32, f32), mods: keys::Mods, surface: Surface) -> Result<()> {
+        self.mouse
+            .set_options_from_terminal(&self.term)
+            .set_size(EncoderSize {
+                screen_width: surface.width.max(1.) as u32,
+                screen_height: surface.height.max(1.) as u32,
+                cell_width: surface.cell_w.max(1.) as u32,
+                cell_height: surface.cell_h.max(1.) as u32,
+                ..EncoderSize::default()
+            })?
+            .set_any_button_pressed(self.held.is_some())
+            .set_track_last_cell(true);
+        self.pointer
+            .set_mods(ghostty_mods(mods))
+            .set_position(Position { x: at.0, y: at.1 });
+        Ok(())
+    }
+
+    /// The cell under a surface point, kept inside the grid so a drag past its edge reaches the nearest cell.
+    fn cell_at(&self, (x, y): (f32, f32), surface: Surface) -> Point {
+        let (cols, rows) = self.size();
+        let clamp = |v: f32, cell: f32, n: u16| {
+            (v / cell.max(1.)).max(0.).min(f32::from(n.max(1) - 1)) as u16
+        };
+        Point::Viewport(Coordinate {
+            x: clamp(x, surface.cell_w, cols),
+            y: u32::from(clamp(y, surface.cell_h, rows)),
+        })
+    }
+
+    /// The pointer over the grid. A left press selects (Ghostty's gestures) unless the program reports the mouse
+    /// and Shift isn't held; everything else the program asked for is encoded for it. Returns the bytes to send.
+    pub fn pointer(
+        &mut self,
+        what: Pointer,
+        at: (f32, f32),
+        mods: keys::Mods,
+        surface: Surface,
+    ) -> Result<Vec<u8>> {
+        self.sync_mouse(at, mods, surface)?;
+        let selecting = !self.mouse_tracking() || mods.shift;
+        let cell = self.cell_at(at, surface);
+        let (x, y) = (f64::from(at.0), f64::from(at.1));
+        let mut out = Vec::new();
+        let button = |p: Press| match p {
+            Press::Left => Button::Left,
+            Press::Middle => Button::Middle,
+            Press::Right => Button::Right,
+        };
+        match (what, self.held) {
+            (Pointer::Down(Press::Left), _) if selecting => {
+                self.held = Some((Press::Left, true));
+                let r = self.term.grid_ref(cell)?;
+                let sel = self
+                    .press
+                    .set_repeat_distance(f64::from(surface.cell_w))?
+                    .set_time(self.born.elapsed())?
+                    .set_position(x, y)?
+                    .apply(&mut self.gesture, &self.term, r)?;
+                self.term.set_selection(sel)?;
+            }
+            (Pointer::Down(p), _) => {
+                self.held = Some((p, false));
+                self.pointer
+                    .set_action(MouseAction::Press)
+                    .set_button(Some(button(p)));
+                self.mouse.set_any_button_pressed(true);
+                self.mouse.encode_to_vec(&self.pointer, &mut out)?;
+            }
+            (Pointer::Up(Press::Left), Some((Press::Left, true))) => {
+                self.held = None;
+                let r = self.term.grid_ref(cell).ok();
+                self.release.apply(&mut self.gesture, &self.term, r)?;
+            }
+            (Pointer::Up(p), _) => {
+                self.held = None;
+                self.pointer
+                    .set_action(MouseAction::Release)
+                    .set_button(Some(button(p)));
+                self.mouse.encode_to_vec(&self.pointer, &mut out)?;
+            }
+            (Pointer::Move, Some((Press::Left, true))) => {
+                let r = self.term.grid_ref(cell)?;
+                let geometry = Geometry {
+                    columns: u32::from(self.size().0),
+                    cell_width: surface.cell_w.max(1.) as u32,
+                    padding_left: 0,
+                    screen_height: surface.height.max(1.) as u32,
+                };
+                // Alt with Ctrl (or Super) drags a block, as Ghostty does off a Mac.
+                let block = mods.alt && (mods.ctrl || mods.super_);
+                let sel = self.drag.set_rectangle(block)?.set_position(x, y)?.apply(
+                    &mut self.gesture,
+                    &self.term,
+                    r,
+                    geometry,
+                )?;
+                self.term.set_selection(sel)?;
+            }
+            (Pointer::Move, held) => {
+                self.pointer
+                    .set_action(MouseAction::Motion)
+                    .set_button(held.map(|(p, _)| button(p)));
+                self.mouse.encode_to_vec(&self.pointer, &mut out)?;
+            }
+        }
+        Ok(out)
+    }
+
+    /// What one wheel step at a surface point sends the program, if it wants it: a wheel press and release when it
+    /// reports the mouse, an arrow key when it asked for alternate scroll (mode 1007) on the alternate screen.
+    /// `None`: the program doesn't want it, so the wheel scrolls our own history.
     pub fn encode_wheel(
         &mut self,
         up: bool,
-        (col, row): (u16, u16),
-        (cols, rows): (u16, u16),
+        at: (f32, f32),
+        surface: Surface,
     ) -> Result<Option<Vec<u8>>> {
         if self.mouse_tracking() {
-            // One pixel per cell: the encoder only needs to know which cell the pointer is on.
-            self.mouse
-                .set_options_from_terminal(&self.term)
-                .set_size(EncoderSize {
-                    screen_width: u32::from(cols.max(1)),
-                    screen_height: u32::from(rows.max(1)),
-                    cell_width: 1,
-                    cell_height: 1,
-                    ..EncoderSize::default()
-                })?;
-            self.wheel
-                .set_action(MouseAction::Press)
-                .set_button(Some(if up { Button::Four } else { Button::Five }))
-                .set_position(Position {
-                    x: f32::from(col) + 0.5,
-                    y: f32::from(row) + 0.5,
-                });
+            self.sync_mouse(at, keys::Mods::default(), surface)?;
             let mut out = Vec::new();
-            self.mouse.encode_to_vec(&self.wheel, &mut out)?;
+            for action in [MouseAction::Press, MouseAction::Release] {
+                self.pointer.set_action(action).set_button(Some(if up {
+                    Button::Four
+                } else {
+                    Button::Five
+                }));
+                self.mouse.encode_to_vec(&self.pointer, &mut out)?;
+            }
             return Ok(Some(out));
         }
         if self.alternate_screen() && self.term.mode(Mode::ALT_SCROLL)? {
@@ -353,6 +502,42 @@ impl Term {
         }
         Ok(None)
     }
+
+    /// The selected text, as plain text with soft wraps joined and trailing blanks trimmed (Ghostty's copy).
+    pub fn selected_text(&self) -> Result<Option<String>> {
+        let Some(sel) = self.term.selection()? else {
+            return Ok(None);
+        };
+        let mut f = Formatter::new(&self.term)?;
+        f.set_format(Format::Plain)?
+            .set_unwrap(true)?
+            .set_trim(true)?
+            .set_selection(Some(sel))?;
+        let bytes = f.format_alloc(None)?;
+        Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+    }
+
+    /// Drops the selection (typing does, as in Ghostty).
+    pub fn clear_selection(&mut self) -> Result<()> {
+        self.term.set_selection(None)?;
+        Ok(())
+    }
+
+    /// What the program hears when this pane gains or loses the keys: a focus report when it asked (mode 1004).
+    pub fn encode_focus(&self, gained: bool) -> Result<Vec<u8>> {
+        if !self.term.mode(Mode::FOCUS_EVENT)? {
+            return Ok(Vec::new());
+        }
+        let mut buf = [0u8; 8];
+        let ev = if gained {
+            FocusEvent::Gained
+        } else {
+            FocusEvent::Lost
+        };
+        let n = ev.encode(&mut buf)?;
+        Ok(buf[..n].to_vec())
+    }
+
     pub fn mouse_tracking(&self) -> bool {
         self.term.is_mouse_tracking().unwrap_or(false)
     }
@@ -364,15 +549,7 @@ impl Term {
         mods: keys::Mods,
         text: Option<&str>,
     ) -> Result<Vec<u8>> {
-        let mut m = GhosttyMods::empty();
-        for (held, bit) in [
-            (mods.shift, GhosttyMods::SHIFT),
-            (mods.ctrl, GhosttyMods::CTRL),
-            (mods.alt, GhosttyMods::ALT),
-            (mods.super_, GhosttyMods::SUPER),
-        ] {
-            m.set(bit, held);
-        }
+        let m = ghostty_mods(mods);
         let text = text.filter(|t| !t.is_empty() && !t.chars().any(char::is_control));
         // Shift that already shaped the text (A, !) is spent; the encoder must not add it again.
         let consumed = if text.is_some() && mods.shift {
@@ -387,9 +564,10 @@ impl Term {
             .set_mods(m)
             .set_consumed_mods(consumed)
             .set_utf8(text);
-        if let Some(c) = name.chars().next().filter(|_| name.chars().count() == 1) {
-            self.key.set_unshifted_codepoint(c);
-        }
+        // The event is reused: every key sets its own unshifted codepoint, none ('\0') for keys like arrows, or
+        // Enter after "a" would carry an 'a'.
+        let single = name.chars().next().filter(|_| name.chars().count() == 1);
+        self.key.set_unshifted_codepoint(single.unwrap_or('\0'));
         self.keys.set_options_from_terminal(&self.term);
         let mut out = Vec::new();
         self.keys.encode_to_vec(&self.key, &mut out)?;
@@ -488,6 +666,7 @@ impl Term {
         };
         let cols = snap.cols()?;
         let mut rows = Vec::new();
+        let mut selected = Vec::new();
         let mut row_iter = self.rows.update(&snap)?;
         while let Some(row) = row_iter.next() {
             let mut runs: Vec<Run> = Vec::new();
@@ -536,6 +715,7 @@ impl Term {
                 }
                 col += 1; // a wide cell's second column is its spacer, counted when we skip it
             }
+            selected.push(row.selection()?.map(|s| (s.start_x, s.end_x)));
             row.set_dirty(false)?;
             rows.push(runs);
         }
@@ -547,6 +727,20 @@ impl Term {
             bg: colors.background.into(),
             cursor,
             cursor_color: colors.cursor.map(Rgb::from),
+            selected,
         }))
     }
+}
+
+fn ghostty_mods(mods: keys::Mods) -> GhosttyMods {
+    let mut m = GhosttyMods::empty();
+    for (held, bit) in [
+        (mods.shift, GhosttyMods::SHIFT),
+        (mods.ctrl, GhosttyMods::CTRL),
+        (mods.alt, GhosttyMods::ALT),
+        (mods.super_, GhosttyMods::SUPER),
+    ] {
+        m.set(bit, held);
+    }
+    m
 }
