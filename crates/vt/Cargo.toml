@@ -5,11 +5,13 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-libghostty-vt = { git = "https://github.com/uzaaft/libghostty-rs", rev = "675952476a348431c333f1c9013e18cfe5e0c640", features = ["vendored"] }
+libghostty-vt = { git = "https://github.com/uzaaft/libghostty-rs", rev = "675952476a348431c333f1c9013e18cfe5e0c640", features = ["vendored", "png"] }
 serde_json = "1"
+base64 = "0.23.1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 
 [dev-dependencies]
-libghostty-vt = { git = "https://github.com/uzaaft/libghostty-rs", rev = "675952476a348431c333f1c9013e18cfe5e0c640", features = ["vendored"] }
+libghostty-vt = { git = "https://github.com/uzaaft/libghostty-rs", rev = "675952476a348431c333f1c9013e18cfe5e0c640", features = ["vendored", "png"] }
 
 [lints]
 workspace = true

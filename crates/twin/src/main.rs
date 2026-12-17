@@ -1,9 +1,11 @@
 //! `seesaw-twin out.png [width height scale seconds]`: the real window, drawn offscreen by the wgpu renderer, after
-//! `seconds` of life, then a left click at each `x,y` that follows (logical px). `seesaw-twin roles`: every theme's colour roles as JSON, for design mockups (design/).
+//! `seconds` of life, then each step that follows: a left click at `x,y` (logical px), a chord `key:ctrl-shift-e`,
+//! `type:words` typed (`;` is Enter), `wait:n` (n x 20 frames), `inspect` (Parallax's layout inspector).
+//! `seesaw-twin roles`: every theme's colour roles as JSON, for design mockups (design/).
 
 use parallax::gpui::{
-    AppContext as _, HeadlessAppContext, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PlatformInput, point, px, size,
+    AppContext as _, HeadlessAppContext, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PlatformInput, point, px, size,
 };
 use parallax::widgets::Root;
 use seesaw::shell::{Seesaw, fonts};
@@ -25,7 +27,12 @@ fn main() -> anyhow::Result<()> {
         let all: serde_json::Map<String, serde_json::Value> = design
             .themes
             .iter()
-            .map(|t| Ok((t.name.clone(), serde_json::to_value(t.roles())?)))
+            .map(|t| {
+                Ok((
+                    t.name.clone(),
+                    serde_json::to_value(t.roles(&design.ui.derive))?,
+                ))
+            })
             .collect::<Result<_, serde_json::Error>>()?;
         println!("{}", serde_json::Value::Object(all));
         return Ok(());
@@ -60,6 +67,55 @@ fn main() -> anyhow::Result<()> {
         Ok(())
     };
     for at in args.iter().skip(5) {
+        // `inspect` opens Parallax's layout inspector (it picks what the next click's pointer is over).
+        if at == "inspect" {
+            cx.update_window(window.into(), |_, window, cx| {
+                parallax::widgets::inspector::toggle(window, cx)
+            })?;
+            frames(&mut cx)?;
+            continue;
+        }
+        // `key:ctrl-shift-e` presses a chord (GPUI's keystroke syntax) instead of clicking.
+        if let Some(spec) = at.strip_prefix("key:") {
+            let keystroke = parallax::gpui::Keystroke::parse(spec.to_owned().leak())
+                .map_err(|e| anyhow::anyhow!("{spec}: {e:?}"))?;
+            let down = PlatformInput::KeyDown(parallax::gpui::KeyDownEvent {
+                keystroke,
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.update_window(window.into(), |_, window, cx| {
+                window.dispatch_event(down, cx)
+            })?;
+            frames(&mut cx)?;
+            continue;
+        }
+        // `type:words` types them into the focused pane, `;` as Enter.
+        if let Some(words) = at.strip_prefix("type:") {
+            for c in words.chars() {
+                let key = match c {
+                    ';' => "enter".to_owned(),
+                    ' ' => "space".to_owned(),
+                    c => c.to_string(),
+                };
+                let keystroke = Keystroke {
+                    key,
+                    key_char: (c != ';').then(|| c.to_string()),
+                    ..Default::default()
+                };
+                cx.update_window(window.into(), |_, window, cx| {
+                    window.dispatch_keystroke(keystroke, cx)
+                })?;
+            }
+            frames(&mut cx)?;
+            continue;
+        }
+        if let Some(wait) = at.strip_prefix("wait:") {
+            for _ in 0..wait.parse::<u32>().unwrap_or(1) {
+                frames(&mut cx)?;
+            }
+            continue;
+        }
         let Some((x, y)) = at.split_once(',') else {
             continue;
         };

@@ -1,5 +1,6 @@
+use seesaw_vt::links::{detect, path_and_place};
 use seesaw_vt::scan::{Kind, Piece, Scanner, fields};
-use seesaw_vt::{Replies, Term};
+use seesaw_vt::{Pasted, Replies, Scroll, Term};
 
 /// All the pass-through bytes and all the signals, whatever the chunking.
 fn scan_all(nonce: Option<u64>, chunks: &[&[u8]]) -> (Vec<u8>, Vec<(Kind, Vec<u8>)>) {
@@ -57,11 +58,24 @@ fn scanner_splits_streams() {
             &[(Kind::Status, b"state=working")],
         ),
         (
-            "iterm 1337 passes",
+            "iterm file is ours",
             b"\x1b]1337;File=x\x07",
-            b"\x1b]1337;File=x\x07",
+            b"",
+            &[(Kind::Iterm, b"x")],
+        ),
+        (
+            "other iterm 1337 passes",
+            b"\x1b]1337;SetMark\x07",
+            b"\x1b]1337;SetMark\x07",
             &[],
         ),
+        (
+            "sixel, parameters dropped",
+            b"\x1bP0;1q#0~\x1b\\",
+            b"",
+            &[(Kind::Sixel, b"#0~")],
+        ),
+        ("decrqss passes", b"\x1bP$qm\x1b\\", b"\x1bP$qm\x1b\\", &[]),
         (
             "title osc passes",
             b"\x1b]0;title\x07",
@@ -314,31 +328,41 @@ fn keys_encode() {
 
 #[test]
 fn paste_follows_mode() {
-    let rows: &[(&str, &[u8], &str, &[u8])] = &[
-        ("plain", b"", "ls\nx", b"ls\rx"),
+    // (what, modes set first, text, allow unsafe, what the program gets)
+    type Row = (&'static str, &'static [u8], &'static str, bool, Pasted);
+    let bytes = |b: &[u8]| Pasted::Bytes(b.to_vec());
+    let rows: Vec<Row> = vec![
+        ("plain one line", b"", "ls -la", false, bytes(b"ls -la")),
         (
-            "bracketed",
+            "a newline outside brackets asks first",
+            b"",
+            "ls\nx",
+            false,
+            Pasted::Unsafe,
+        ),
+        ("asked, then allowed", b"", "ls\nx", true, bytes(b"ls\rx")),
+        (
+            "bracketed is safe",
             b"\x1b[?2004h",
             "ls\nx",
-            b"\x1b[200~ls\nx\x1b[201~",
+            false,
+            bytes(b"\x1b[200~ls\nx\x1b[201~"),
         ),
         (
-            "bracket end cannot escape: ESC becomes a space",
+            "bracket end cannot escape",
             b"\x1b[?2004h",
             "a\x1b[201~b",
-            b"\x1b[200~a [201~b\x1b[201~",
+            true,
+            bytes(b"\x1b[200~a [201~b\x1b[201~"),
         ),
     ];
-    for (name, setup, text, want) in rows {
-        let mut t = Term::new(20, 3, 10, Replies::Drop).unwrap();
-        t.feed(setup);
-        let got = t.paste(text).unwrap();
-        assert_eq!(
-            got,
-            want.to_vec(),
-            "{name}: {:?}",
-            String::from_utf8_lossy(&got)
-        );
+    for (name, setup, text, unsafe_ok, want) in rows {
+        // Rex answers queries itself, but a paste is ours to send either way.
+        for replies in [Replies::Drop, Replies::Send] {
+            let mut t = Term::new(20, 3, 10, replies).unwrap();
+            t.feed(setup);
+            assert_eq!(t.paste(text, false, unsafe_ok).unwrap(), want, "{name}");
+        }
     }
 }
 
@@ -569,48 +593,36 @@ fn selection_drag_autoscrolls() {
 /// Every libghostty effect we use, one row each: what a program sends, what it hears back, and what the app is told.
 #[test]
 fn effects_answer_and_report() {
-    use seesaw_vt::{ClipboardWrites, News, Progress};
-    type Row = (
-        &'static str,
-        &'static [u8],
-        ClipboardWrites,
-        &'static str,
-        Vec<News>,
-    );
+    use seesaw_vt::{Leave, News, Progress};
+    type Row = (&'static str, &'static [u8], Leave, &'static str, Vec<News>);
     let rows: Vec<Row> = vec![
         (
             "size in cells",
             b"\x1b[18t",
-            ClipboardWrites::Deny,
+            Leave::Deny,
             "\x1b[8;5;20t",
             vec![],
         ),
-        (
-            "version",
-            b"\x1b[>q",
-            ClipboardWrites::Deny,
-            "Seesaw",
-            vec![],
-        ),
+        ("version", b"\x1b[>q", Leave::Deny, "Seesaw", vec![]),
         (
             "colour scheme",
             b"\x1b[?996n",
-            ClipboardWrites::Deny,
+            Leave::Deny,
             "\x1b[?997;1n",
             vec![],
         ),
         (
             "title",
             b"\x1b]2;hi\x07",
-            ClipboardWrites::Deny,
+            Leave::Deny,
             "",
             vec![News::Named],
         ),
-        ("bell", b"\x07", ClipboardWrites::Deny, "", vec![News::Bell]),
+        ("bell", b"\x07", Leave::Deny, "", vec![News::Bell]),
         (
             "notification",
             b"\x1b]777;notify;Build;done\x07",
-            ClipboardWrites::Deny,
+            Leave::Deny,
             "",
             vec![News::Notify {
                 title: "Build".into(),
@@ -620,28 +632,28 @@ fn effects_answer_and_report() {
         (
             "progress",
             b"\x1b]9;4;1;40\x07",
-            ClipboardWrites::Deny,
+            Leave::Deny,
             "",
             vec![News::Progress(Progress::Busy(Some(40)))],
         ),
         (
             "progress gone",
             b"\x1b]9;4;0\x07",
-            ClipboardWrites::Deny,
+            Leave::Deny,
             "",
             vec![News::Progress(Progress::Done)],
         ),
         (
             "clipboard denied",
             b"\x1b]52;c;aGk=\x07",
-            ClipboardWrites::Deny,
+            Leave::Deny,
             "",
             vec![],
         ),
         (
             "clipboard allowed",
             b"\x1b]52;c;aGk=\x07",
-            ClipboardWrites::Allow,
+            Leave::Allow,
             "",
             vec![News::Copy {
                 text: "hi".into(),
@@ -652,7 +664,7 @@ fn effects_answer_and_report() {
     for (name, input, clipboard, reply, news) in rows {
         let mut t = Term::new(20, 5, 100, Replies::Send).unwrap();
         t.resize(20, 5, 8, 16).unwrap();
-        t.set_clipboard(clipboard);
+        t.set_clipboard(clipboard, Leave::Deny);
         t.take_news();
         t.feed(input);
         let got = String::from_utf8_lossy(&t.take_replies()).into_owned();
@@ -676,4 +688,390 @@ fn render_hold_keeps_the_last_frame() {
     let f = t.frame().unwrap().expect("released");
     let text: String = f.rows[0].iter().map(|r| r.text.as_str()).collect();
     assert!(text.starts_with("before half done"), "{text:?}");
+}
+
+#[test]
+fn anchors_follow_their_text() {
+    // (what, bytes before, anchor at screen row, bytes after, resize to cols, where it is then)
+    type Row = (
+        &'static str,
+        &'static [u8],
+        u32,
+        &'static [u8],
+        Option<u16>,
+        Option<i64>,
+    );
+    const LINES: &[u8] = b"1\r\n2\r\n3\r\n4\r\n5\r\n";
+    let rows: &[Row] = &[
+        ("stays", b"a\r\nb\r\n", 1, b"", None, Some(1)),
+        (
+            "scrolls into history",
+            b"a\r\nb\r\n",
+            1,
+            LINES,
+            None,
+            Some(1),
+        ),
+        ("reflows", b"0123456789\r\nb", 1, b"", Some(5), Some(2)),
+        (
+            "history cleared",
+            b"a\r\nb",
+            0,
+            b"1\r\n2\r\n3\r\n4\r\n5\r\n\x1b[3J",
+            None,
+            None,
+        ),
+        ("reset drops it", b"a\r\nb", 1, b"\x1bc", None, None),
+    ];
+    for (what, before, row, after, cols, want) in rows {
+        let mut t = Term::new(10, 4, 100, Replies::Drop).unwrap();
+        t.feed(before);
+        let a = t.anchor(*row, 0).unwrap();
+        t.feed(after);
+        if let Some(c) = cols {
+            t.resize(*c, 4, 8, 16).unwrap();
+        }
+        assert_eq!(t.row_of(&a).map(|(r, _)| r), *want, "{what}");
+    }
+}
+
+#[test]
+fn restored_terminal_keeps_its_colours() {
+    let mut source = libghostty_vt::Terminal::new(10, 2).unwrap();
+    source.vt_write(b"x");
+    let mut stream = Vec::new();
+    source.encode_snapshot(&mut stream).unwrap();
+    let mut t = Term::new(10, 2, 10, Replies::Drop).unwrap();
+    let ink = seesaw_vt::Rgb(1, 2, 3);
+    t.set_colors(ink, seesaw_vt::Rgb(4, 5, 6), ink, [ink; 16])
+        .unwrap();
+    t.feed(&stream);
+    assert_eq!(t.frame().unwrap().unwrap().fg, ink);
+}
+
+#[test]
+fn find_counts_and_steps() {
+    let mut t = Term::new(20, 3, 100, Replies::Drop).unwrap();
+    t.feed(b"error one\r\nok\r\nERROR two\r\nok\r\nok\r\nfine");
+    // (needle, matches, first step older lands on, highlighted rows on screen)
+    let rows: &[(&str, usize, Option<(usize, usize)>)] = &[
+        ("error", 2, Some((1, 2))),
+        ("ok", 3, Some((1, 3))),
+        ("nothing", 0, None),
+    ];
+    for (needle, total, step) in rows {
+        assert_eq!(t.find(needle).unwrap(), *total, "{needle}");
+        assert_eq!(t.find_step(true).unwrap(), *step, "{needle}");
+    }
+    t.find("fine").unwrap();
+    t.scroll_to(Scroll::Bottom).unwrap();
+    assert_eq!(t.found(), vec![(2, 0, 3)], "highlight where it shows");
+    t.find_clear();
+    assert!(t.found().is_empty());
+}
+
+#[test]
+fn prompts_jump_and_output_selects() {
+    let mut t = Term::new(20, 4, 100, Replies::Drop).unwrap();
+    for n in 0..4 {
+        t.feed(
+            format!("\x1b]133;A\x07$ \x1b]133;B\x07cmd{n}\r\n\x1b]133;C\x07out{n}\r\n").as_bytes(),
+        );
+    }
+    t.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+    assert!(t.select_last_output().unwrap());
+    assert_eq!(t.selected_text().unwrap().as_deref(), Some("out3"));
+    t.scroll_to(Scroll::Top).unwrap();
+    assert_eq!(t.viewport_top(), 0);
+    t.scroll_to(Scroll::Prompts(1)).unwrap();
+    assert!(t.viewport_top() > 0, "the next prompt is lower down");
+    t.scroll_to(Scroll::Bottom).unwrap();
+    t.select_all().unwrap();
+    assert!(t.selected_text().unwrap().unwrap().starts_with("$ cmd0"));
+}
+
+#[test]
+fn links_in_text() {
+    let schemes = [
+        "https://".to_owned(),
+        "http://".to_owned(),
+        "file://".to_owned(),
+    ];
+    let rows: &[(&str, u16, Option<&str>)] = &[
+        (
+            "see https://ghostty.org/docs. now",
+            8,
+            Some("https://ghostty.org/docs"),
+        ),
+        ("(https://a.b/c)", 3, Some("https://a.b/c")),
+        ("src/main.rs no", 2, None),
+        (
+            "at ./src/main.rs:12:5: error",
+            6,
+            Some("./src/main.rs:12:5"),
+        ),
+        ("open ~/notes.md", 6, Some("~/notes.md")),
+        ("plain words", 2, None),
+        ("https://x.y z", 12, None),
+    ];
+    for (text, col, want) in rows {
+        assert_eq!(detect(text, *col, &schemes).as_deref(), *want, "{text}");
+    }
+    let places: &[(&str, (&str, Option<u32>, Option<u32>))] = &[
+        ("./a.rs:12:5", ("./a.rs", Some(12), Some(5))),
+        ("./a.rs:12", ("./a.rs", Some(12), None)),
+        ("/tmp/x", ("/tmp/x", None, None)),
+        ("https://h:8080/p", ("https://h:8080/p", None, None)),
+    ];
+    for (link, want) in places {
+        assert_eq!(path_and_place(link), *want, "{link}");
+    }
+}
+
+#[test]
+fn osc8_link_under_cell() {
+    let mut t = Term::new(20, 2, 10, Replies::Drop).unwrap();
+    t.feed(b"go \x1b]8;;https://example.com\x1b\\here\x1b]8;;\x1b\\ ok");
+    assert_eq!(t.link_at(4, 0, &[]).as_deref(), Some("https://example.com"));
+    assert_eq!(t.link_at(0, 0, &[]), None);
+}
+
+#[test]
+fn kitty_pictures_place_and_read() {
+    // (what, bytes, pictures placed as (col, row, size), first pixel)
+    type Row = (
+        &'static str,
+        &'static [u8],
+        Vec<(i32, i32, (u32, u32))>,
+        Option<[u8; 4]>,
+    );
+    let rows: Vec<Row> = vec![
+        (
+            "rgba 1x1 at the cursor",
+            b"ab\x1b_Ga=T,f=32,i=7,s=1,v=1,q=2;/wAA/w==\x1b\\",
+            vec![(2, 0, (1, 1))],
+            Some([255, 0, 0, 255]),
+        ),
+        (
+            "rgb 2x1, scaled to 2 cells",
+            b"\r\n\x1b_Ga=T,f=24,i=7,s=2,v=1,c=2,r=1,q=2;AP8A/wAA\x1b\\",
+            vec![(0, 1, (16, 16))],
+            Some([0, 255, 0, 255]),
+        ),
+        ("nothing sent", b"", vec![], None),
+    ];
+    for (what, bytes, want, pixel) in rows {
+        let mut t = Term::new(20, 4, 10, Replies::Drop).unwrap();
+        t.resize(20, 4, 8, 16).unwrap();
+        t.feed(bytes);
+        let got: Vec<_> = t
+            .pictures()
+            .unwrap()
+            .iter()
+            .map(|p| (p.col, p.row, p.size))
+            .collect();
+        assert_eq!(got, want, "{what}");
+        let first = t
+            .picture_rgba(7, (0, 0, 1, 1))
+            .map(|(_, _, px)| [px[0], px[1], px[2], px[3]]);
+        assert_eq!(first, pixel, "{what}");
+    }
+}
+
+#[test]
+fn key_strokes_encode() {
+    use seesaw_vt::keys::{Mods, Stroke};
+    // (what, modes set first, stroke, key, the bytes)
+    let rows: &[(&str, &[u8], Stroke, &str, &[u8])] = &[
+        (
+            "legacy release says nothing",
+            b"",
+            Stroke::Release,
+            "a",
+            b"",
+        ),
+        ("legacy repeat types again", b"", Stroke::Repeat, "a", b"a"),
+        (
+            "kitty events: release",
+            b"\x1b[>3u",
+            Stroke::Release,
+            "a",
+            b"\x1b[97;1:3u",
+        ),
+        (
+            "kitty events: a text key repeats as text",
+            b"\x1b[>3u",
+            Stroke::Repeat,
+            "a",
+            b"a",
+        ),
+        ("f13", b"", Stroke::Press, "f13", b"\x1b[25~"),
+        (
+            "keypad plus, kitty",
+            b"\x1b[>1u",
+            Stroke::Press,
+            "add",
+            b"\x1b[57413u",
+        ),
+    ];
+    for (what, setup, stroke, key, want) in rows {
+        let mut t = Term::new(20, 3, 10, Replies::Drop).unwrap();
+        t.feed(setup);
+        let text = (key.len() == 1).then_some(*key);
+        let got = t
+            .encode_stroke(*stroke, key, Mods::default(), text)
+            .unwrap();
+        assert_eq!(
+            got,
+            want.to_vec(),
+            "{what}: {:?}",
+            String::from_utf8_lossy(&got)
+        );
+    }
+}
+
+#[test]
+fn looking_back_shows_the_row_under_the_screen() {
+    // (scroll by, rows drawn, rows after the screen's own, the last row's text)
+    let rows: &[(isize, usize, u16, &str)] = &[(0, 3, 0, "9"), (-2, 4, 1, "8")];
+    for (by, drawn, below, last) in rows {
+        let mut t = Term::new(10, 3, 100, Replies::Drop).unwrap();
+        t.feed(b"0\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9");
+        t.scroll(*by).unwrap();
+        let f = t.frame().unwrap().unwrap();
+        assert_eq!((f.rows.len(), f.below), (*drawn, *below), "scrolled {by}");
+        assert_eq!(
+            f.rows.last().unwrap()[0].text.trim(),
+            *last,
+            "scrolled {by}"
+        );
+    }
+}
+
+#[test]
+fn double_click_words_end_where_told() {
+    use seesaw_vt::keys::Mods;
+    use seesaw_vt::{Pointer, Press, Surface};
+    let surface = Surface {
+        cell_w: 10.,
+        cell_h: 20.,
+        width: 200.,
+        height: 40.,
+    };
+    let rows: &[(&str, &str)] = &[
+        (" ", "src/main.rs:12"),
+        (" /:", "main.rs"),
+        (" .", "src/main"),
+    ];
+    for (breaks, want) in rows {
+        let mut t = Term::new(20, 2, 10, Replies::Drop).unwrap();
+        t.set_selecting(breaks, std::time::Duration::from_millis(500))
+            .unwrap();
+        t.feed(b"src/main.rs:12");
+        let at = (55., 10.);
+        for what in [Pointer::Down(Press::Left), Pointer::Up(Press::Left)].repeat(2) {
+            t.pointer(what, at, Mods::default(), surface).unwrap();
+        }
+        assert_eq!(
+            t.selected_text().unwrap().as_deref(),
+            Some(*want),
+            "{breaks:?}"
+        );
+    }
+}
+
+#[test]
+fn sixel_decodes() {
+    use seesaw_vt::pictures::sixel;
+    // (what, data after `q`, size, pixels to check as (x, y, rgba))
+    type Row = (
+        &'static str,
+        &'static [u8],
+        (u32, u32),
+        Vec<(usize, usize, [u8; 4])>,
+    );
+    let red = [255, 0, 0, 255];
+    let rows: Vec<Row> = vec![
+        (
+            "one column, all six",
+            b"#1;2;100;0;0#1~",
+            (1, 6),
+            vec![(0, 0, red), (0, 5, red)],
+        ),
+        (
+            "top pixel only: as tall as drawn",
+            b"#1;2;100;0;0#1@",
+            (1, 1),
+            vec![(0, 0, red)],
+        ),
+        ("repeat", b"#1;2;100;0;0#1!3@", (3, 1), vec![(2, 0, red)]),
+        (
+            "next band, raster size",
+            b"\"1;1;2;12#1;2;100;0;0#1@-$?@",
+            (2, 12),
+            vec![(0, 0, red), (1, 6, red), (0, 6, [0; 4])],
+        ),
+        (
+            "default palette",
+            b"#2~",
+            (1, 6),
+            vec![(0, 0, [204, 33, 33, 255])],
+        ),
+    ];
+    for (what, data, size, checks) in rows {
+        let (w, h, rgba) = sixel(data).unwrap();
+        assert_eq!((w, h), size, "{what}");
+        for (x, y, want) in checks {
+            let at = (y * w as usize + x) * 4;
+            assert_eq!(rgba[at..at + 4], want, "{what} at {x},{y}");
+        }
+    }
+    assert_eq!(sixel(b""), None, "nothing drawn");
+}
+
+#[test]
+fn other_protocols_become_kitty_pictures() {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEUlEQVR4nGNgYPj///9/hv8AEvYE/C576RMAAAAASUVORK5CYII=";
+    // (what, bytes, the pictures placed as (col, row, cells wide), first pixel)
+    let iterm = |args: &str| format!("ab\x1b]1337;File={args}:{PNG}\x07").into_bytes();
+    let rows: Vec<(&str, Vec<u8>, Vec<(i32, i32, u32)>, Option<[u8; 4]>)> = vec![
+        (
+            "iterm inline",
+            iterm("inline=1"),
+            vec![(2, 0, 2)],
+            Some([0, 0, 255, 255]),
+        ),
+        (
+            "iterm 4 cells wide",
+            iterm("inline=1;width=4"),
+            vec![(2, 0, 32)],
+            Some([0, 0, 255, 255]),
+        ),
+        (
+            "iterm not inline is a download",
+            iterm("name=eA=="),
+            vec![],
+            None,
+        ),
+        (
+            "sixel with parameters",
+            b"ab\x1bP0;1;0q#1;2;100;0;0#1~~\x1b\\".to_vec(),
+            vec![(2, 0, 2)],
+            Some([255, 0, 0, 255]),
+        ),
+        ("other DCS passes", b"\x1bP$qm\x1b\\".to_vec(), vec![], None),
+    ];
+    for (what, bytes, want, first) in rows {
+        let mut t = Term::new(20, 4, 10, Replies::Drop).unwrap();
+        t.resize(20, 4, 8, 16).unwrap();
+        t.feed(&bytes);
+        let pics = t.pictures().unwrap();
+        let got: Vec<_> = pics.iter().map(|p| (p.col, p.row, p.size.0)).collect();
+        assert_eq!(got, want, "{what}");
+        let px = pics
+            .first()
+            .and_then(|p| t.picture_rgba(p.id, (0, 0, 1, 1)))
+            .map(|(_, _, px)| [px[0], px[1], px[2], px[3]]);
+        assert_eq!(px, first, "{what}");
+    }
 }

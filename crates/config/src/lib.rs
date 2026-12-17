@@ -4,6 +4,7 @@
 
 pub mod see;
 pub mod store;
+pub mod walk;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -14,6 +15,7 @@ pub const DEFAULT_UI: &str = include_str!("../../../data/ui.json");
 pub const DEFAULT_COMMANDS: &str = include_str!("../../../data/commands.json");
 pub const DEFAULT_TRUST: &str = include_str!("../../../data/trust.json");
 pub const DEFAULT_ICONS: &str = include_str!("../../../data/icons.json");
+pub const DEFAULT_SHELL: &str = include_str!("../../../data/shell.json");
 
 /// A colour written as `#RRGGBB`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,12 +110,12 @@ pub fn mix(a: Rgb, b: Rgb, t: f64) -> Rgb {
     from_lab([0, 1, 2].map(|i| x[i] + (y[i] - x[i]) * t))
 }
 /// Walk `c` toward `ink` until it reads at `want`:1 on `on`. This is why a careless theme still works.
-fn legible(c: Rgb, on: Rgb, ink: Rgb, want: f64) -> Rgb {
+fn legible(c: Rgb, on: Rgb, ink: Rgb, want: f64, walk: f64) -> Rgb {
     let mut out = c;
     let mut t = 0.0;
     while t <= 1.0 && contrast(out, on) < want {
         out = mix(c, ink, t);
-        t += 0.05;
+        t += walk.max(0.001);
     }
     out
 }
@@ -167,45 +169,51 @@ const WHITE: Rgb = Rgb([255; 3]);
 const BLACK: Rgb = Rgb([0; 3]);
 
 impl Theme {
-    pub fn is_light(&self) -> bool {
-        lum(self.ground) > 0.3
+    pub fn is_light(&self, d: &Derive) -> bool {
+        lum(self.ground) > d.light_at
     }
 
-    pub fn roles(&self) -> Roles {
-        let light = self.is_light();
-        let pick = |l: f64, d: f64| if light { l } else { d };
+    pub fn roles(&self, d: &Derive) -> Roles {
+        let light = self.is_light(d);
+        let pick = |[l, dk]: [f64; 2]| if light { l } else { dk };
         let strong = if light { BLACK } else { WHITE };
-        let base = legible(self.ink, self.ground, strong, 9.0); // the surfaces step toward an ink that can be read
+        let legible = |c, on, ink, want| legible(c, on, ink, want, d.walk);
+        let base = legible(self.ink, self.ground, strong, d.read); // the surfaces step toward an ink that can be read
         let step = |n: f64| mix(self.ground, base, n);
-        let frame = step(pick(0.1, 0.125));
+        let frame = step(pick(d.frame));
         let raised = if light {
-            mix(self.ground, WHITE, 0.7)
+            mix(self.ground, WHITE, d.raised_light)
         } else {
-            step(0.2)
+            step(d.raised)
         };
-        let worst = if light { step(0.16) } else { raised }; // the surface quiet text has the hardest time on
-        let ink = legible(base, worst, strong, 7.0);
-        let accent = legible(self.accent, self.ground, ink, 4.5);
-        let program = |c: Rgb| legible(c, worst, ink, 4.5);
+        let worst = if light { step(d.worst_light) } else { raised }; // the surface quiet text has the hardest time on
+        let ink = legible(base, worst, strong, d.ink);
+        let accent = legible(self.accent, self.ground, ink, d.accent);
+        let program = |c: Rgb| legible(c, worst, ink, d.program);
         Roles {
             ground: self.ground,
             frame,
             raised,
             ink,
             accent,
-            rest: step(0.035),
-            hover: step(pick(0.16, 0.2)),
-            raised_hover: step(pick(0.07, 0.28)),
-            well: step(pick(0.07, 0.09)),
-            ink2: legible(mix(ink, self.ground, 0.32), worst, ink, 4.6),
-            ink3: legible(mix(ink, self.ground, 0.5), step(0.09), ink, 4.5),
-            line: step(pick(0.16, 0.2)),
+            rest: step(d.rest),
+            hover: step(pick(d.hover)),
+            raised_hover: step(pick(d.raised_hover)),
+            well: step(pick(d.well)),
+            ink2: legible(mix(ink, self.ground, d.ink2_mix), worst, ink, d.ink2),
+            ink3: legible(
+                mix(ink, self.ground, d.ink3_mix),
+                step(d.ink3_on),
+                ink,
+                d.ink3,
+            ),
+            line: step(pick(d.line)),
             on_accent: if contrast(self.ground, accent) > contrast(ink, accent) {
                 self.ground
             } else {
                 ink
             },
-            select: mix(self.ground, accent, 0.26),
+            select: mix(self.ground, accent, d.select),
             red: program(self.red),
             green: program(self.green),
             yellow: program(self.yellow),
@@ -215,14 +223,14 @@ impl Theme {
         }
     }
 
-    /// The 16 ANSI colours programs ask for. Normal colours are the legible roles; bright ones step a fifth
-    /// of the way toward the ink, so they stay in the theme's family. Black and white are the frame and the ink.
-    pub fn ansi(&self) -> [Rgb; 16] {
-        let r = self.roles();
+    /// The 16 ANSI colours programs ask for. Normal colours are the legible roles; bright ones step `d.bright` of
+    /// the way toward the ink, so they stay in the theme's family. Black and white are the frame and the ink.
+    pub fn ansi(&self, d: &Derive) -> [Rgb; 16] {
+        let r = self.roles(d);
         let normal = [
             r.frame, r.red, r.green, r.yellow, r.blue, r.magenta, r.cyan, r.ink2,
         ];
-        let bright = normal.map(|c| mix(c, r.ink, 0.2));
+        let bright = normal.map(|c| mix(c, r.ink, d.bright));
         let mut out = [BLACK; 16];
         out[..8].copy_from_slice(&normal);
         out[8..].copy_from_slice(&bright);
@@ -232,7 +240,88 @@ impl Theme {
     }
 }
 
-/// `ui.json`: type, layout, motion and keys.
+/// The colour roles by their names in the data (`raisedHover`, `accent`, ...).
+const ROLE_NAMES: &[(&str, fn(&Roles) -> Rgb)] = &[
+    ("ground", |r| r.ground),
+    ("frame", |r| r.frame),
+    ("raised", |r| r.raised),
+    ("ink", |r| r.ink),
+    ("accent", |r| r.accent),
+    ("rest", |r| r.rest),
+    ("hover", |r| r.hover),
+    ("raisedHover", |r| r.raised_hover),
+    ("well", |r| r.well),
+    ("ink2", |r| r.ink2),
+    ("ink3", |r| r.ink3),
+    ("line", |r| r.line),
+    ("onAccent", |r| r.on_accent),
+    ("select", |r| r.select),
+    ("red", |r| r.red),
+    ("green", |r| r.green),
+    ("yellow", |r| r.yellow),
+    ("blue", |r| r.blue),
+    ("magenta", |r| r.magenta),
+    ("cyan", |r| r.cyan),
+];
+
+impl Roles {
+    /// The role a data file names; the ink for a name we don't know.
+    pub fn named(&self, name: &str) -> Rgb {
+        ROLE_NAMES
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map_or(self.ink, |(_, f)| f(self))
+    }
+}
+
+/// How nine colours become every role (`Theme::roles`): WCAG contrast targets, and how far each surface steps from
+/// the ground toward the ink. A pair is (light theme, dark theme).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Derive {
+    /// A ground brighter than this (relative luminance) makes a light theme.
+    pub light_at: f64,
+    /// How far each step of a walk toward the ink goes, when a colour reads too faintly.
+    pub walk: f64,
+    /// Contrast the surfaces' base ink must reach on the ground.
+    pub read: f64,
+    /// Contrast the ink must reach on the hardest surface.
+    pub ink: f64,
+    /// Contrast the accent must reach on the ground.
+    pub accent: f64,
+    /// Contrast program colours (red, green...) must reach.
+    pub program: f64,
+    /// Contrast quiet text must reach.
+    pub ink2: f64,
+    /// Contrast ghost text must reach.
+    pub ink3: f64,
+    /// The frame's step from the ground.
+    pub frame: [f64; 2],
+    /// A light theme's raised surface: this much of the way to white.
+    pub raised_light: f64,
+    /// A dark theme's raised surface: this step from the ground.
+    pub raised: f64,
+    /// The surface a light theme's quiet text has the hardest time on.
+    pub worst_light: f64,
+    /// A pane without focus.
+    pub rest: f64,
+    pub hover: [f64; 2],
+    pub raised_hover: [f64; 2],
+    pub well: [f64; 2],
+    /// Quiet text: this much of the way from the ink to the ground.
+    pub ink2_mix: f64,
+    /// Ghost text: this much of the way from the ink to the ground.
+    pub ink3_mix: f64,
+    /// The step ghost text must read on.
+    pub ink3_on: f64,
+    pub line: [f64; 2],
+    /// The selection: this much of the way from the ground to the accent.
+    pub select: f64,
+    /// Bright ANSI colours: this much of the way toward the ink.
+    pub bright: f64,
+}
+
+/// `ui.json`: type, layout, motion and keys. Sizes marked "grid" count `grid` px.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ui {
     /// The colours worn, by name in `themes.json`.
@@ -244,17 +333,446 @@ pub struct Ui {
     pub tabs: Tabs,
     pub pane: Pane,
     pub prompt: Prompt,
-    pub entry: Entry,
+    pub cursor: Cursor,
     pub inlay: InlayUi,
     pub motion: Motion,
     pub backdrop: Backdrop,
-    pub keys: BTreeMap<String, String>,
+    pub palette: PaletteUi,
+    pub splits: Splits,
+    pub notify: Notify,
+    pub restore: Restore,
+    pub scroll: Scroll,
+    pub mouse: Mouse,
+    pub links: Links,
+    pub find: Find,
+    pub paste: Paste,
+    pub pictures: Pictures,
+    pub keyboard: Keyboard,
+    /// Action → its bindings, one spec or several (`"mod+k"` or `["mod+k", "f1"]`); `""` leaves it unbound.
+    pub keys: BTreeMap<String, Keys>,
+    /// The grid every gap, inset and size of the chrome sits on, logical px.
+    pub grid: f32,
+    pub window: WindowUi,
+    pub bar: Bar,
+    pub menu: MenuUi,
+    pub frost: Frost,
+    pub wash: Wash,
+    pub controls: Controls,
+    pub programs: Programs,
+    pub derive: Derive,
+    /// What the menus call each action and its icon, by its name in `keys`; an action left out keeps its own.
+    #[serde(default)]
+    pub actions: BTreeMap<String, ActionLook>,
+    /// The Rex client: how it reconnects and paces itself, and the other machines the sessions menu offers.
+    pub rex: RexUi,
+}
+
+/// One action's key bindings in `ui.json`: a spec or a list of them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Keys {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl Keys {
+    /// The specs in order, empty ones (unbound) left out.
+    pub fn specs(&self) -> Vec<&str> {
+        match self {
+            Keys::One(s) => vec![s.as_str()],
+            Keys::Many(v) => v.iter().map(String::as_str).collect(),
+        }
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect()
+    }
+}
+
+/// An action's words and icon in the menus.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ActionLook {
+    pub label: String,
+    pub icon: String,
+}
+
+/// The window itself.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WindowUi {
+    /// A new window's size, logical px.
+    pub width: f32,
+    pub height: f32,
+    /// Between the window's edge and the sheets (grid).
+    pub inset: f32,
+    /// How much of the frame covers the desktop behind (0..1); 1 is opaque.
+    pub opacity: f32,
+    /// Blur the desktop behind a see-through frame, where the compositor can.
+    pub blur: bool,
+}
+
+/// One bar button: an action to run or a menu to open, its icon and what it's called.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BarButton {
+    pub icon: String,
+    pub label: String,
+    /// The action it runs (a name in `keys`).
+    #[serde(default)]
+    pub act: String,
+    /// The menu it opens instead: `sessions`, `activity` or `commands`.
+    #[serde(default)]
+    pub menu: Option<String>,
+}
+
+/// The bar along the window's top.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Bar {
+    /// Its height, logical px.
+    pub height: f32,
+    /// Its inset from the window's sides, logical px.
+    pub inset: f32,
+    /// Between its buttons (grid).
+    pub gap: f32,
+    /// A button's size (grid).
+    pub button: f32,
+    /// A button's corner (grid).
+    pub radius: f32,
+    /// How milky a button's frost is (0..1).
+    pub milk: f32,
+    /// The ink wash on a button whose menu is open, under the pointer, and pressed.
+    pub lit: f32,
+    pub hover: f32,
+    pub press: f32,
+    /// How far below a button its menu hangs (grid).
+    pub drop: f32,
+    /// Where the tabs (or the space when they're down the side) go among the buttons; a menu from a button before
+    /// them hangs to the right, after them to the left.
+    pub strip_at: usize,
+    /// The buttons, left to right. The `tabs` action's button shows only while the tabs are down the side.
+    pub buttons: Vec<BarButton>,
+}
+
+/// One row of the sessions menu's places for the tabs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Place {
+    pub side: Side,
+    pub label: String,
+}
+
+/// Our menus (`menu.rs`): sizes, and what the bar's menus hold.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MenuUi {
+    /// A row's height, and a heading's (grid).
+    pub row: f32,
+    pub head: f32,
+    /// A row's inset from the panel's sides, and between its icon, words and keys (grid).
+    pub pad_x: f32,
+    pub gap: f32,
+    /// A row's corner (grid).
+    pub radius: f32,
+    /// The ink wash on a row under the pointer, and pressed.
+    pub hover: f32,
+    pub press: f32,
+    /// How strong a hairline between groups is, and the room above/below and beside it (grid).
+    pub line: f32,
+    /// The hairline's thickness, logical px.
+    pub line_width: f32,
+    pub line_around: [f32; 2],
+    /// The icon's box (grid).
+    pub icon: f32,
+    /// The panel's narrowest and widest (grid).
+    pub width: [f32; 2],
+    /// The panel's inset, its corner, and its room from the window's edge (grid).
+    pub pad: f32,
+    pub corner: f32,
+    pub margin: f32,
+    /// How milky the panel's frost is (0..1).
+    pub milk: f32,
+    /// How much smaller headings and keys are than the text, px.
+    pub smaller: f32,
+    /// The actions under the sessions menu's heading.
+    pub sessions: Vec<String>,
+    /// The commands menu's actions, in order; empty lists every action.
+    pub commands: Vec<String>,
+    /// Where the tabs can go: the order `tabsPlace` moves through, and the sessions menu's rows.
+    pub places: Vec<Place>,
+    /// The sessions menu's heading, on Rex and on this computer, and the activity menu's heading for idle tabs.
+    pub on_rex: String,
+    pub on_computer: String,
+    pub idle: String,
+}
+
+/// The flat milky frost every floating surface wears (`Look::milk`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Frost {
+    /// Blur radius, logical px.
+    pub blur: f32,
+    pub bezel: f32,
+    /// Index of refraction; 1 bends nothing.
+    pub ior: f32,
+    pub dispersion: f32,
+    pub shine: f32,
+    pub edge: f32,
+    pub shadow: f32,
+    /// How far the frost's tint goes from the raised hover colour toward the ink.
+    pub tint: f64,
+}
+
+/// Washes of ink: the highlights on frost and field.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Wash {
+    /// Every wash is this many times stronger on a light theme.
+    pub light: f32,
+    /// Parallax's highlight token, dark and light.
+    pub highlight: f32,
+    pub highlight_light: f32,
+}
+
+/// What Parallax still draws for us (the window controls), on our grid.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Controls {
+    /// Small, medium and large controls: (height, side padding), grid.
+    pub sizes: [[f32; 2]; 3],
+    pub gap: f32,
+    pub icon: f32,
+    /// The smallest target a pointer gets, and how far an overlay sits off what opened it (grid).
+    pub touch: f32,
+    pub overlay: f32,
+    /// Small, medium and large corners (grid).
+    pub radius: [f32; 3],
+}
+
+/// A tab state by the program's own word (OSC 7501 or Rex).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct State {
+    pub state: String,
+    /// What the activity menu calls it.
+    pub label: String,
+    /// Its tile's colour role.
+    pub colour: String,
+    /// Its icon; empty is a dot.
+    pub icon: String,
+    /// Whether the dot pings.
+    pub pings: bool,
+}
+
+/// A program by the first word of its tab title.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Program {
+    pub name: String,
+    pub icon: String,
+    /// Its tile's colour role.
+    pub colour: String,
+}
+
+/// What a tab shows of its program.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Programs {
+    /// The states a tab can show; add a row to show a new one.
+    pub states: Vec<State>,
+    /// The programs we know; anything else is a shell.
+    pub known: Vec<Program>,
+    pub shell: Program,
+}
+
+impl Programs {
+    /// The program a tab title runs (its first word); the shell for anything we don't know.
+    pub fn of(&self, first_word: &str) -> &Program {
+        self.known
+            .iter()
+            .find(|p| p.name == first_word)
+            .unwrap_or(&self.shell)
+    }
+    pub fn state(&self, state: &str) -> Option<&State> {
+        self.states.iter().find(|s| s.state == state)
+    }
+}
+
+/// The command palette (`palette`): one field over ranked rows of actions, tabs, themes, commands and folders.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaletteUi {
+    /// Rows shown at most.
+    pub rows: usize,
+    /// How far down the window it hangs, as a share of the window's height.
+    pub top: f32,
+    /// What the empty field says.
+    pub placeholder: String,
+    /// How a theme's row reads; `{}` is the theme's name.
+    pub theme: String,
+    /// How a folder's row reads; `{}` is the folder.
+    pub folder: String,
+    /// Folders remembered for the palette.
+    pub folders: usize,
+    /// The caret's width, logical px.
+    pub caret: f32,
+}
+
+/// Panes in a tab.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Splits {
+    /// How much a key press grows or shrinks a pane, as a share of its run.
+    pub step: f32,
+    /// The smallest share of its run a pane may be dragged or keyed down to.
+    pub least: f32,
+}
+
+/// What the window tells you when you aren't looking.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Notify {
+    /// Desktop notifications at all.
+    pub desktop: bool,
+    /// A bell asks the desktop to point at the window (urgency).
+    pub attention: bool,
+    /// A command that ran at least this many seconds tells you it finished; 0 never does.
+    pub finished_after: f32,
+    /// What that notification says; `{}` is the seconds it took.
+    pub finished: String,
+    /// What a waiting agent's notification is titled.
+    pub waiting: String,
+    /// What the notification's reply button says, where the desktop has one.
+    pub reply: String,
+    /// How many of the screen's last rows are read for an agent's numbered choices.
+    pub choice_rows: usize,
+}
+
+/// What comes back on start, from the state file (not the settings).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Restore {
+    /// The window's size.
+    pub window: bool,
+    /// The tabs, their names, folders and splits.
+    pub tabs: bool,
+}
+
+/// How Seesaw talks to Rex (`crates/session`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RexUi {
+    /// Waits before each reconnect attempt, ms; the last one repeats.
+    pub backoff_ms: Vec<u64>,
+    /// Reconnect attempts before a pane shows it is gone.
+    pub attempts: u32,
+    /// How long terminal sizes gather before one resize goes to Rex, ms.
+    pub resize_batch_ms: u64,
+    /// How often we ping the server, ms.
+    pub ping_ms: u64,
+    /// Silence after which the connection counts as dropped, ms.
+    pub silence_ms: u64,
+    /// How long the first connection may take before a local shell opens instead, ms.
+    pub connect_ms: u64,
+    /// Whether the terminal colours go to Rex too, so programs that ask see ours (other clients of the session see
+    /// them as well).
+    pub push_theme: bool,
+    /// Other machines' Rex servers, picked in the sessions menu.
+    pub hosts: Vec<Host>,
+}
+
+/// A machine with a Rex server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Host {
+    /// Its name in the sessions menu.
+    pub label: String,
+    /// `ssh://[user@]host` (through the system ssh) or `unix:///path/to/server.sock`.
+    pub endpoint: String,
+}
+
+/// The scrollback and how the view moves through it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Scroll {
+    /// Most rows kept above the screen.
+    pub scrollback: usize,
+    /// Most bytes the scrollback may take; 0 leaves it to libghostty.
+    pub scrollback_bytes: usize,
+    /// Rows the view moves per wheel row.
+    pub speed: f32,
+    /// Scroll our history by pixels, not whole rows.
+    pub smooth: bool,
+    /// Show the scrollbar you can grab.
+    pub bar: bool,
+    /// How wide the strip is that takes hold of the scrollbar (px).
+    pub grab: f32,
+    /// How long a resize settles before the program hears of it (ms).
+    pub settle: f32,
+    /// How long output rests before the scrollback is squeezed to save memory (ms).
+    pub idle: f32,
+}
+
+/// The mouse over the terminal.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Mouse {
+    /// A finished selection goes on the clipboard too (it always goes on the primary selection).
+    pub copy_on_select: bool,
+    /// The middle button pastes the primary selection.
+    pub middle_paste: bool,
+    /// The modifier that takes the mouse back from a program that reports it (`shift`, `alt`, `ctrl`, `super`).
+    pub take_back: String,
+    /// What ends a word when a double-click selects one.
+    pub word_breaks: String,
+    /// How close clicks come to make a double- or triple-click (ms).
+    pub click: f32,
+    /// How often a selection drag past the edge scrolls a row (ms).
+    pub autoscroll: f32,
+}
+
+/// Links in the terminal: the program's own (OSC 8) and URLs or paths written as text.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Links {
+    /// The modifier held to open a link with a click (`ctrl`, `alt`, `shift`, `super`, `mod`).
+    pub open: String,
+    /// When a link underlines under the pointer: `held` (with the modifier) or `always`.
+    pub hover: String,
+    /// What a URL written as text starts with.
+    pub schemes: Vec<String>,
+}
+
+/// The find bar.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Find {
+    /// The bar's width (px).
+    pub width: f32,
+    /// How strongly matches are washed in the accent colour (0..1).
+    pub highlight: f32,
+}
+
+/// Pictures programs draw in the terminal (Kitty graphics).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pictures {
+    /// Most memory their images may take, MiB; 0 turns them off.
+    pub memory: f32,
+}
+
+/// The keyboard.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Keyboard {
+    /// Which Option keys type as Alt on a Mac: `none`, `both`, `left` or `right`.
+    pub option_as_alt: String,
+}
+
+/// Pasting.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Paste {
+    /// Ask before pasting text that could run commands (a newline outside bracketed paste).
+    pub ask_unsafe: bool,
 }
 
 /// The frame's living background (`shaders/frame.wgsl`): a cloud field, dithered where thin and ASCII where dense.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Backdrop {
+    /// Which field: 0 is the shipped one; any other number grows another (`Field::from_seed`).
+    pub seed: u64,
     /// Steps of time per second; 0 holds it still (as does reduce motion).
     pub fps: f32,
     /// How far the field drifts, logical px per second.
@@ -271,7 +789,156 @@ pub struct Backdrop {
     pub sheet_dots: f32,
     /// How dark the traced shadows fall on the frame (0..1).
     pub shadow: f32,
+    /// The light from above the frame's top, (light theme, dark theme).
+    pub glow: [f32; 2],
+    /// How dark the frame's corners go, (light theme, dark theme).
+    pub vignette: [f32; 2],
+    /// The frame's bottom colour: this much of the way from the frame to the ground.
+    pub bottom: f64,
+    /// The dots' colour: this much of the way from the frame to the accent.
+    pub dot_tone: f64,
+    /// The field's shape, each value set by hand here or grown from the seed when left out.
+    #[serde(default)]
+    pub field: FieldOverride,
+    pub shader: Shader,
 }
+
+/// The shader's fixed constants.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Shader {
+    /// A glyph's cell (glyph pixels): 5 x 6 drawn, the rest spacing.
+    pub cell: [f32; 2],
+    /// Blocks per glyph pixel.
+    pub glyph_pixel: f32,
+    /// How high the sheet and the tab pill float (logical px), the pill's corner, and how much light the pill stops.
+    pub sheet_height: f32,
+    pub pill_height: f32,
+    pub pill_radius: f32,
+    pub pill_stops: f32,
+    /// Toward the light (x right, y down, z up), and how wide it is.
+    pub light: [f32; 3],
+    pub spread: f32,
+    /// Rays traced toward the light and over the sky, per pixel.
+    pub key_rays: u32,
+    pub sky_rays: u32,
+    /// How much of the shade is the key light's, and the sky's.
+    pub shares: [f32; 2],
+    /// How fast glyphs climb the ramp with density.
+    pub glyph_gain: f32,
+    /// A glyph's strength: the faintest, and what density adds on top.
+    pub glyph_tone: [f32; 2],
+    /// The most of the frame dots may cover (0..1).
+    pub coverage: f32,
+}
+
+/// The field's shape. Each is grown from the seed (`Field::from_seed`) unless set here.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FieldOverride {
+    pub lattice: Option<[f32; 3]>,
+    pub turn: Option<[f32; 2]>,
+    pub lacunarity: Option<f32>,
+    pub shift: Option<[f32; 2]>,
+    pub warp: Option<[f32; 2]>,
+    pub drift: Option<[f32; 2]>,
+    pub ramp: Option<usize>,
+}
+
+/// The field's shape, as the shader takes it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Field {
+    /// The noise lattice's hash: two scales and an offset.
+    pub lattice: [f32; 3],
+    /// How far each octave turns, as (cos, sin).
+    pub turn: [f32; 2],
+    /// How much finer each octave is.
+    pub lacunarity: f32,
+    /// How far each octave moves.
+    pub shift: [f32; 2],
+    /// How hard the domain warps, first pass and second.
+    pub warp: [f32; 2],
+    /// Which way the field drifts (x, y), per unit of `drift`.
+    pub drift: [f32; 2],
+    /// Which glyph ramp the dense parts are drawn in (`RAMPS`).
+    pub ramp: usize,
+}
+
+/// Glyph ramps, lightest to densest: ten 5 x 6 glyphs, a bit a pixel, row by row from the top, left pixel highest.
+pub const RAMPS: [[u32; 10]; 3] = [
+    // . : - = + * # and friends: the shipped one.
+    [
+        0, 4194304, 4194432, 14336, 459200, 145536, 4897444, 11512810, 20288345, 520838702,
+    ],
+    // Dots that grow into rings, then blocks.
+    [
+        0, 4096, 12672, 405504, 469440, 473536, 15255086, 15592896, 15396526, 33554431,
+    ],
+    // Slashes that cross into hatching.
+    [
+        0, 4194304, 8521728, 17043521, 581052960, 18157905, 18185553, 22369621, 20615865, 33226431,
+    ],
+];
+
+impl Field {
+    /// The field a seed grows. Seed 0 is the shipped field exactly; any other seed picks every value from a hash
+    /// of the seed, within ranges that keep the field a cloud (not stripes, not noise).
+    pub fn from_seed(seed: u64) -> Field {
+        if seed == 0 {
+            return Field {
+                lattice: [0.1031, 0.1030, 33.33],
+                turn: [0.8, 0.6],
+                lacunarity: 2.03,
+                shift: [17.1, 9.2],
+                warp: [3.5, 3.0],
+                drift: [1.0, 0.35],
+                ramp: 0,
+            };
+        }
+        // splitmix64: each call a new well-mixed number from the seed, as a fraction in 0..1.
+        let mut state = seed;
+        let mut next = move || {
+            state = state.wrapping_add(0x9e3779b97f4a7c15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+            ((z ^ (z >> 31)) >> 40) as f32 / (1u64 << 24) as f32
+        };
+        let mut within = |lo: f32, hi: f32| lo + (hi - lo) * next();
+        let angle = within(0.0, std::f32::consts::TAU);
+        let lattice = [within(0.08, 0.13), within(0.08, 0.13), within(19.0, 47.0)];
+        let turn = within(0.45, 0.85);
+        let turn = [turn.cos(), turn.sin()];
+        let lacunarity = within(1.9, 2.2);
+        let shift = [within(-20.0, 20.0), within(-20.0, 20.0)];
+        let warp = [within(2.2, 4.2), within(2.0, 3.6)];
+        let ramp = (within(0.0, RAMPS.len() as f32) as usize).min(RAMPS.len() - 1);
+        Field {
+            lattice,
+            turn,
+            lacunarity,
+            shift,
+            warp,
+            drift: [angle.cos(), angle.sin()],
+            ramp,
+        }
+    }
+
+    /// The seed's field with what `o` sets by hand.
+    pub fn new(seed: u64, o: &FieldOverride) -> Field {
+        let f = Field::from_seed(seed);
+        Field {
+            lattice: o.lattice.unwrap_or(f.lattice),
+            turn: o.turn.unwrap_or(f.turn),
+            lacunarity: o.lacunarity.unwrap_or(f.lacunarity),
+            shift: o.shift.unwrap_or(f.shift),
+            warp: o.warp.unwrap_or(f.warp),
+            drift: o.drift.unwrap_or(f.drift),
+            ramp: o.ramp.unwrap_or(f.ramp).min(RAMPS.len() - 1),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Type {
@@ -284,6 +951,41 @@ pub struct Type {
     pub round: String,
     pub size: f32,
     pub row: f32,
+    /// Weight of plain grid text, 100 to 900 (400 regular, 500 medium).
+    pub weight: f32,
+    /// Weight of bold grid text.
+    pub bold: f32,
+    /// Logical px added to every cell's width (letter spacing); may be negative.
+    pub letter: f32,
+    /// Logical px the text sits lower in its row (negative: higher).
+    pub baseline: f32,
+    /// Shape runs so the font's ligatures show (`calt`, `liga`); off keeps one glyph per cell.
+    pub ligatures: bool,
+    /// OpenType features for the grid, as `ss01` (on) or `zero=0` (off).
+    pub features: Vec<String>,
+    /// How much faint text (SGR 2) keeps of its colour, 0 to 1.
+    pub faint: f32,
+    /// Minimum contrast between text and its ground (WCAG ratio, 1 to 21; 1 is off).
+    pub contrast: f32,
+    /// Underline, strike and box-drawing line thickness in device px; 0 takes it from the font.
+    pub stroke: f32,
+}
+/// The grid's cursor, as it is drawn.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Cursor {
+    /// A bar's width, logical px (rounded to device px).
+    pub bar: f32,
+    /// An underline cursor's height, logical px.
+    pub underline: f32,
+    /// How much of the row a bar or block fills, 0 to 1 (centred).
+    pub height: f32,
+    /// Corner radius, logical px.
+    pub radius: f32,
+    /// A hollow cursor's line, device px.
+    pub hollow: f32,
+    /// The block's glow: its opacity, 0 to 1, and its blur, logical px.
+    pub glow: f32,
+    pub blur: f32,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -292,46 +994,179 @@ pub enum Side {
     Right,
     Top,
 }
+/// The tabs: along the top in a row, or down the side in a rail. Sizes in grid units.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Tabs {
     pub side: Side,
-    pub cols: u16,
-    pub last_line: bool,
+    /// A tab's height along the top, and down the side.
+    pub height: f32,
+    pub side_height: f32,
+    /// The widest a tab along the top gets.
+    pub max_width: f32,
+    /// The narrowest; past it the row scrolls.
+    pub min_width: f32,
+    /// A tab's inset, left and right, along the top and down the side.
+    pub pad: [f32; 2],
+    pub side_pad: [f32; 2],
+    /// Between a tab's tile, title and close button.
+    pub gap: f32,
+    /// A tab's corner.
+    pub radius: f32,
+    /// How milky a quiet tab's frost is, and the active tab's pill (0..1).
+    pub milk: f32,
+    pub pill: f32,
+    /// The ink wash on a quiet tab under the pointer, and pressed.
+    pub hover: f32,
+    pub press: f32,
+    /// How strongly a quiet tab's title shows (0..1).
+    pub quiet: f32,
+    /// The program's tile, and its corner.
+    pub tile: f32,
+    pub tile_radius: f32,
+    /// A state's dot, logical px.
+    pub dot: f32,
+    /// The close button, and its wash under the pointer.
+    pub close: f32,
+    pub close_hover: f32,
+    /// The row of tabs along the top: its height and the gap between tabs.
+    pub strip: f32,
+    pub strip_gap: f32,
+    /// The side rail: its width at first, narrowest and widest, its dragged edge, the gap between its tabs.
+    pub rail: f32,
+    pub rail_min: f32,
+    pub rail_max: f32,
+    pub rail_edge: f32,
+    pub rail_gap: f32,
+    /// Closing a tab or window while a program (not a bare shell) runs asks first.
+    pub confirm_close: bool,
+    /// How many closed tabs `reopenTab` can bring back.
+    pub reopen: usize,
+    /// A waiting agent's choices show under its tab in the activity menu.
     pub answer_here: bool,
+    /// What closing asks when a program runs; `{}` is the program.
+    pub ask: String,
+    /// The answer that closes.
+    pub close_anyway: String,
+    /// The answer that keeps it.
+    pub keep: String,
 }
+/// One pane header button: its icon, the action it runs on its pane, and its label.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PaneButton {
+    pub icon: String,
+    pub act: String,
+    pub label: String,
+}
+/// A terminal pane on its sheet. Sizes in grid units unless marked px.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Pane {
+    /// Between split panes, logical px.
     pub gap: f32,
+    /// The sheet's corner, logical px.
     pub radius: f32,
-    pub pad: f32,
+    /// How much bigger or smaller one step of `zoomIn` / `zoomOut` makes the text.
+    pub zoom: f32,
+    /// The header row above the terminal.
     pub header: bool,
+    /// A pane without focus dims, to `dim` (0..1).
     pub rest_dim: bool,
+    pub dim: f32,
+    /// How much the terminal's own ground covers the frame behind it (0..1); below 1 the field shows through
+    /// milky frost. Text and coloured cells stay solid.
+    pub opacity: f32,
+    /// How milky that frost is (0..1).
+    pub frost: f32,
+    /// The header's height, the gap between its parts, its inset left and right.
+    pub header_height: f32,
+    pub header_gap: f32,
+    pub header_pad: [f32; 2],
+    /// A header button's size and corner, the gap between buttons (logical px), its wash under the pointer.
+    pub button: f32,
+    pub button_radius: f32,
+    pub button_gap: f32,
+    pub button_hover: f32,
+    /// The header's buttons, left to right.
+    pub buttons: Vec<PaneButton>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Prompt {
-    pub place: String,
     pub caret: String,
     pub glide: f32,
     /// How long the caret shows, then hides (ms); 0 keeps it still.
     pub blink: f32,
-    pub suggest: u16,
-}
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Entry {
-    pub gap: f32,
-    pub sticky_command: bool,
-    pub times: bool,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InlayUi {
+    /// Width in cells when the command doesn't say.
     pub cols: u16,
+    /// Corner radius of a shown thing, logical px.
     pub radius: f32,
+    /// A playing film scrolled off the screen sits in the pane's corner.
     pub follow_film: bool,
+    /// That corner film's width in cells.
     pub follow_cols: u16,
+    /// Gap between the corner film and the pane's edge, logical px.
+    pub follow_gap: f32,
+    /// Height of the bar under a film or song (play, scrub, time, sound), logical px.
+    pub bar: f32,
+    /// Seconds between time updates from a playing film.
+    pub tick: f64,
+    /// Rows of a table or page drawn at most; the rest says how many more.
+    pub max_rows: usize,
+    /// Bytes read from a text, table or diff file at most.
+    pub max_bytes: u64,
+    /// Bars in a song's waveform.
+    pub wave_bars: usize,
+    /// Volume a film starts at (0..1).
+    pub volume: f64,
+    /// Films start without sound.
+    pub muted: bool,
+    /// Films start again at the end.
+    pub looping: bool,
+    /// Films and songs play as soon as they show.
+    pub autoplay: bool,
+    /// How strongly a click-to-load placeholder shows its frost (0..1).
+    pub frost: f32,
+    /// Opacity of the cells' edge an inlay can be dragged by (0..1) while hovered.
+    pub edge: f32,
+    /// Width of that edge, logical px.
+    pub edge_width: f32,
+    /// Bytes the cache of remote files keeps at most.
+    pub cache_bytes: u64,
+    /// What to install when a kind's engine is missing, by kind (`web`, `pdf`, `film`).
+    pub missing: BTreeMap<String, String>,
+    /// A shown thing's right-click menu, top to bottom.
+    pub menu: Vec<InlayMenuRow>,
+    /// Space between things in a bar or placeholder, and around a table's cells, logical px.
+    pub gap: f32,
+    /// Space inside a placeholder, a plot and a page, logical px.
+    pub pad: f32,
+    /// Thickness of a film's scrub line, logical px.
+    pub scrub: f32,
+    /// How strongly the unplayed part of the scrub shows (0..1).
+    pub unplayed: f32,
+    /// The ink wash under a hovered control (0..1).
+    pub hover: f32,
+    /// Corner radius of a bar button, logical px.
+    pub button_radius: f32,
+    /// How strong a grade's wash is at the end of its range (0..1).
+    pub grade: f32,
+}
+
+/// One row of a shown thing's menu.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InlayMenuRow {
+    pub label: String,
+    pub icon: String,
+    /// What it does: `copyCommand`, `runAgain`, `putAtPrompt`, `saveCopy`, `copyPicture`, `openWithSystem`,
+    /// `always` or `remove`.
+    pub does: String,
+    /// The kinds that have it (`image`, `film`, ...); empty is every kind.
+    #[serde(default)]
+    pub kinds: Vec<String>,
 }
 /// Durations in milliseconds; `out` and `in_out` are cubic Béziers.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -357,12 +1192,21 @@ pub struct Command {
     pub takes: String,
     pub inlay: String,
     pub flags: BTreeMap<String, Flag>,
+    /// Width over height of what it shows before the thing says its own (a film, a page): 0 for a list of rows.
+    #[serde(default)]
+    pub aspect: f32,
+    /// File endings this command shows; `see` picks the command whose list holds the file's.
+    #[serde(default)]
+    pub ends: Vec<String>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Flag {
     pub min: Option<f64>,
     pub max: Option<f64>,
     pub of: Option<Vec<String>>,
+    /// What it is when the command leaves it out.
+    #[serde(default)]
+    pub default: Option<serde_json::Value>,
 }
 
 /// What may load without a click.
@@ -381,6 +1225,10 @@ pub struct TrustRules {
     pub video: Allow,
     pub controls: Allow,
     pub follow_links: Allow,
+    /// Programs putting text on the clipboard (OSC 52).
+    pub clipboard_write: Allow,
+    /// Programs reading the clipboard (OSC 52 `?`); a read right after a paste is always allowed.
+    pub clipboard_read: Allow,
 }
 /// One host's changes to the default rules; a rule left out keeps the default.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -392,6 +1240,8 @@ pub struct TrustOverride {
     pub video: Option<Allow>,
     pub controls: Option<Allow>,
     pub follow_links: Option<Allow>,
+    pub clipboard_write: Option<Allow>,
+    pub clipboard_read: Option<Allow>,
 }
 /// `trust.json`: the defaults, then per-host overrides.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -408,6 +1258,76 @@ pub struct Icons {
     pub draw: BTreeMap<String, String>,
 }
 
+/// `shell.json`: the shell kit Seesaw offers (Starship, Sheldon, plugins), pinned, and the words the offer uses.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ShellKit {
+    /// Offer the kit on a host's first connect. Off in the twin and tests.
+    pub offer: bool,
+    pub card: KitCard,
+    /// What each found thing is called, by its id (`ohMyZsh`, `starship`…).
+    pub names: BTreeMap<String, String>,
+    /// The prompt Starship draws: `auto` (the Oh My Zsh theme found, if we have its twin, else `seesaw`), `seesaw`
+    /// (`prompt` and `palette` below, coloured by the theme) or a preset in `data/shell/starship` (`agnoster`).
+    pub preset: String,
+    /// Starship modules in the order the `seesaw` prompt shows them.
+    pub prompt: Vec<String>,
+    /// Starship's colours by part, each a role name (`accent`, `red`…) from the current theme.
+    pub palette: BTreeMap<String, String>,
+    /// The prompt's last mark, coloured `success` or `error` by the last command.
+    pub symbol: String,
+    pub plugins: Vec<Plugin>,
+    pub tools: Vec<Tool>,
+}
+
+/// The words on the first-connect row. `{found}` and `{shell}` are filled in.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KitCard {
+    pub found: String,
+    /// When nothing but the shell itself is found.
+    pub plain: String,
+    pub pitch: String,
+    pub switch: String,
+    pub later: String,
+    /// While the kit downloads and installs.
+    pub working: String,
+    /// When it couldn't; `{why}` is filled in.
+    pub failed: String,
+    /// Agreeing to the files listed before an agent setup, and backing out.
+    pub go: String,
+    pub cancel: String,
+    /// Between found things.
+    pub join: String,
+}
+
+/// A zsh plugin Sheldon loads from GitHub at a pinned tag.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Plugin {
+    pub name: String,
+    /// `owner/repo`.
+    pub github: String,
+    pub tag: String,
+    /// What it does, in one plain line.
+    pub about: String,
+    pub licence: String,
+    pub on: bool,
+}
+
+/// A program the kit installs from a release archive, checked against its sha256.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tool {
+    pub name: String,
+    pub version: String,
+    pub licence: String,
+    /// By platform, `os-arch` as Rust names them (`linux-x86_64`, `macos-aarch64`).
+    pub assets: BTreeMap<String, Asset>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Asset {
+    pub url: String,
+    pub sha256: String,
+}
+
 /// Everything the app reads at start.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Design {
@@ -416,6 +1336,7 @@ pub struct Design {
     pub commands: BTreeMap<String, Command>,
     pub trust: Trust,
     pub icons: Icons,
+    pub shell: ShellKit,
 }
 
 impl Design {
@@ -441,6 +1362,7 @@ impl Design {
             commands: serde_json::from_str(commands)?,
             trust: serde_json::from_str(trust)?,
             icons: serde_json::from_str(icons)?,
+            shell: serde_json::from_str(DEFAULT_SHELL)?,
         })
     }
     pub fn theme(&self, name: &str) -> Option<&Theme> {
@@ -462,6 +1384,8 @@ impl Trust {
             video: o.video.unwrap_or(d.video),
             controls: o.controls.unwrap_or(d.controls),
             follow_links: o.follow_links.unwrap_or(d.follow_links),
+            clipboard_write: o.clipboard_write.unwrap_or(d.clipboard_write),
+            clipboard_read: o.clipboard_read.unwrap_or(d.clipboard_read),
         }
     }
 }
@@ -527,15 +1451,50 @@ impl Chord {
         }
         Some(c)
     }
+
+    /// The spec `parse` reads back as this chord, in the portable `mod` form when it fits so one file serves
+    /// every platform.
+    pub fn spec(&self, platform: Platform) -> String {
+        let c = self;
+        let parts = match platform {
+            Platform::Other if c.ctrl && c.shift => [
+                (true, "mod"),
+                (c.alt, "shift"),
+                (c.super_, "super"),
+                (false, ""),
+            ],
+            Platform::Mac if c.super_ => [
+                (true, "mod"),
+                (c.ctrl, "ctrl"),
+                (c.alt, "alt"),
+                (c.shift, "shift"),
+            ],
+            _ => [
+                (c.ctrl, "ctrl"),
+                (c.alt, "alt"),
+                (c.shift, "shift"),
+                (c.super_, "super"),
+            ],
+        };
+        parts
+            .iter()
+            .filter(|(on, _)| *on)
+            .map(|(_, m)| *m)
+            .chain([c.key.as_str()])
+            .collect::<Vec<_>>()
+            .join("+")
+    }
 }
 
 impl Ui {
-    /// Every key binding as (action, chord). Bindings that don't parse are left out and named in the error list.
+    /// Every key binding as (action, chord), an action once per binding in order. Bindings that don't parse are
+    /// left out and named in the error list.
     pub fn chords(&self, platform: Platform) -> (Vec<(String, Chord)>, Vec<String>) {
         let mut bad = Vec::new();
         let ok = self
             .keys
             .iter()
+            .flat_map(|(action, keys)| keys.specs().into_iter().map(move |spec| (action, spec)))
             .filter_map(|(action, spec)| {
                 let chord = Chord::parse(spec, platform);
                 if chord.is_none() {
@@ -545,5 +1504,52 @@ impl Ui {
             })
             .collect();
         (ok, bad)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn specs_round_trip() {
+        let design = Design::defaults().unwrap();
+        let bundled = design.ui.keys.values().flat_map(Keys::specs);
+        let extra = [
+            "ctrl+c",
+            "alt+x",
+            "shift+tab",
+            "ctrl+shift+escape",
+            "mod++",
+            "super+k",
+        ];
+        for spec in bundled.chain(extra) {
+            for platform in [Platform::Mac, Platform::Other] {
+                let chord = Chord::parse(spec, platform).unwrap();
+                let back = chord.spec(platform);
+                assert_eq!(
+                    Chord::parse(&back, platform),
+                    Some(chord),
+                    "{platform:?}: {spec} -> {back}"
+                );
+                if spec.starts_with("mod") {
+                    assert_eq!(back, spec, "{platform:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn keys_one_or_many() {
+        let rows: [(&str, &[&str]); 4] = [
+            (r#""mod+k""#, &["mod+k"]),
+            (r#""""#, &[]),
+            (r#"["mod+k", "", "f1"]"#, &["mod+k", "f1"]),
+            ("[]", &[]),
+        ];
+        for (json, want) in rows {
+            let keys: Keys = serde_json::from_str(json).unwrap();
+            assert_eq!(keys.specs(), want, "{json}");
+        }
     }
 }

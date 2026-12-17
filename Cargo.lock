@@ -2934,6 +2934,7 @@ dependencies = [
  "bitflags 2.13.2",
  "int-enum",
  "libghostty-vt-sys",
+ "png",
 ]
 
 [[package]]
@@ -5776,6 +5777,7 @@ dependencies = [
  "imagesize",
  "libc",
  "seesaw-config",
+ "serde_json",
 ]
 
 [[package]]
@@ -5796,6 +5798,7 @@ dependencies = [
  "parallax-notifications",
  "parallax-style",
  "seesaw-config",
+ "seesaw-kit",
  "seesaw-session",
  "seesaw-vt",
  "serde",
@@ -5807,8 +5810,21 @@ name = "seesaw-config"
 version = "1.0.0"
 dependencies = [
  "base64 0.23.1",
+ "log",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "seesaw-kit"
+version = "1.0.0"
+dependencies = [
+ "log",
+ "portable-pty",
+ "seesaw-config",
+ "seesaw-vt",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -5821,10 +5837,12 @@ dependencies = [
  "log",
  "portable-pty",
  "seesaw-vt",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite",
+ "uuid",
 ]
 
 [[package]]
@@ -5846,6 +5864,8 @@ dependencies = [
 name = "seesaw-vt"
 version = "1.0.0"
 dependencies = [
+ "base64 0.23.1",
+ "image",
  "libghostty-vt",
  "serde_json",
 ]

@@ -2,11 +2,22 @@
 //! offscreen on the GPU to check pixels.
 
 pub mod args;
+pub mod card;
+pub mod controls;
+pub mod field;
+pub mod find;
 pub mod grid;
 pub mod inlay;
+pub mod kitty;
 pub mod live;
 pub mod look;
 pub mod menu;
+pub mod metrics;
+pub mod notify;
+pub mod palette;
 pub mod pane;
 pub mod programs;
+pub mod restore;
+pub mod settings;
 pub mod shell;
+pub mod sprites;

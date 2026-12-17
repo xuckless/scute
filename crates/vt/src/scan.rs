@@ -12,6 +12,10 @@ pub enum Kind {
     Prompt,
     /// Program status, `OSC 7501 ; key=value:… ST` (Rex reports it too; the local backend reads it here).
     Status,
+    /// An iTerm2 inline file, `OSC 1337 ; File=… ST`: shown as a Kitty picture.
+    Iterm,
+    /// A Sixel picture, `DCS <params> q <data> ST`: shown as a Kitty picture. Its parameters are dropped.
+    Sixel,
 }
 
 /// Whether libghostty also gets the sequence.
@@ -27,18 +31,20 @@ enum Route {
 enum Intro {
     Osc,
     Apc,
+    Dcs,
 }
 
-/// Every sequence we read is a row here: introducer, the prefix that names it, what to do. Add a row, not a branch.
-const ROUTES: &[(Intro, &[u8], Kind, Route)] = &[
-    (Intro::Apc, b"rex1;", Kind::Rex, Route::Own),
-    (Intro::Osc, b"7337;", Kind::See, Route::Own),
-    (Intro::Osc, b"133;", Kind::Prompt, Route::Tee),
-    (Intro::Osc, b"7501;", Kind::Status, Route::Tee),
+/// Every sequence we read is a row here: introducer, the prefix that names it (a DCS's numeric parameters are
+/// skipped), what to do, and the most its body may hold before we give up on it and pass it through instead.
+/// Add a row, not a branch.
+const ROUTES: &[(Intro, &[u8], Kind, Route, usize)] = &[
+    (Intro::Apc, b"rex1;", Kind::Rex, Route::Own, 1 << 20),
+    (Intro::Osc, b"7337;", Kind::See, Route::Own, 1 << 20),
+    (Intro::Osc, b"133;", Kind::Prompt, Route::Tee, 1 << 20),
+    (Intro::Osc, b"7501;", Kind::Status, Route::Tee, 1 << 20),
+    (Intro::Osc, b"1337;File=", Kind::Iterm, Route::Own, 64 << 20),
+    (Intro::Dcs, b"q", Kind::Sixel, Route::Own, 64 << 20),
 ];
-
-/// The most a body may hold before we give up on it and pass it through instead.
-const MAX_BODY: usize = 1 << 20;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Piece {
@@ -79,6 +85,7 @@ fn intro_byte(intro: Intro) -> u8 {
     match intro {
         Intro::Osc => b']',
         Intro::Apc => b'_',
+        Intro::Dcs => b'P',
     }
 }
 
@@ -116,6 +123,10 @@ impl Scanner {
                     intro: Intro::Apc,
                     name: Vec::new(),
                 },
+                b'P' => State::Head {
+                    intro: Intro::Dcs,
+                    name: Vec::new(),
+                },
                 ESC => {
                     out.bytes(&[ESC]);
                     State::Esc
@@ -127,18 +138,22 @@ impl Scanner {
             },
             State::Head { intro, mut name } => {
                 name.push(b);
+                let params = |c: &u8| intro == Intro::Dcs && (c.is_ascii_digit() || *c == b';');
+                let named: Vec<u8> = name.iter().filter(|c| !params(c)).copied().collect();
                 let candidates = ROUTES
                     .iter()
                     .enumerate()
-                    .filter(|(_, r)| r.0 == intro && r.1.starts_with(&name));
+                    .filter(|(_, r)| r.0 == intro && r.1.starts_with(&named));
                 let mut candidates = candidates.peekable();
                 match candidates.peek() {
-                    Some((row, r)) if r.1.len() == name.len() => State::Body {
-                        intro,
-                        row: *row,
-                        body: Vec::new(),
-                        esc: false,
-                    },
+                    Some((row, r)) if r.1.len() == named.len() && !named.is_empty() => {
+                        State::Body {
+                            intro,
+                            row: *row,
+                            body: Vec::new(),
+                            esc: false,
+                        }
+                    }
                     Some(_) => State::Head { intro, name },
                     None => {
                         // Not ours: hand back what we held and read the breaking byte afresh.
@@ -160,7 +175,7 @@ impl Scanner {
                 if end {
                     self.finish(intro, row, body, b == BEL, out);
                     State::Ground
-                } else if body.len() >= MAX_BODY {
+                } else if body.len() >= ROUTES[row].4 {
                     out.bytes(&[ESC, intro_byte(intro)]);
                     out.bytes(ROUTES[row].1);
                     out.bytes(&body);
@@ -193,7 +208,7 @@ impl Scanner {
     }
 
     fn finish(&self, intro: Intro, row: usize, body: Vec<u8>, bel: bool, out: &mut Out) {
-        let (_, name, kind, route) = ROUTES[row];
+        let (_, name, kind, route, _) = ROUTES[row];
         if route == Route::Tee {
             out.bytes(&[ESC, intro_byte(intro)]);
             out.bytes(name);

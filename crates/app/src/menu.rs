@@ -5,9 +5,9 @@
 use crate::look::{Look, hsla};
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
-    Anchor, AnyElement, App, CornerShape, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Point, Role, SharedString, StatefulInteractiveElement, Styled, Window,
-    anchored, deferred, div, point, px,
+    Anchor, AnyElement, AnyView, App, CornerShape, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Pixels, Point, Role, SharedString, StatefulInteractiveElement,
+    Styled, Window, anchored, deferred, div, point, px,
 };
 use parallax::icons::icon;
 use std::rc::Rc;
@@ -18,15 +18,25 @@ pub enum Row<T> {
     Head(SharedString),
     /// A hairline between groups.
     Line,
+    /// A line typed in place (the palette's query): its text with the caret after it, or the placeholder when empty.
+    Typed {
+        text: SharedString,
+        placeholder: SharedString,
+        caret: Pixels,
+    },
     /// A row to pick: its icon (none when empty), its words, its keys, and whether it's the current choice (a check
     /// where the keys go).
     Item {
-        icon: &'static str,
+        icon: SharedString,
         label: SharedString,
         keys: String,
         on: bool,
+        /// Lit as under the pointer (the palette's row Enter picks).
+        lit: bool,
         pick: T,
     },
+    /// A text field on a row of its own (`field.rs`), such as the answer to a question.
+    Field(AnyView),
 }
 
 /// Where the panel goes.
@@ -35,11 +45,6 @@ pub enum Place {
     Hang(Anchor),
     /// With its top-left corner at this window point (where the mouse was right-clicked).
     At(Point<Pixels>),
-}
-
-const GRID: f32 = 4.;
-const fn g(n: f32) -> Pixels {
-    px(GRID * n)
 }
 
 /// The panel and the layer under it that closes it. `pick` gets the picked row's value; `close` runs on a press
@@ -53,46 +58,92 @@ pub fn panel<T: Clone + 'static>(
     close: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let r = &look.roles;
+    let m = &look.ui.menu;
+    let g = |n: f32| look.g(n);
     let size = px(look.ui.kind.size);
-    let wash = |a: f32| hsla(r.ink).opacity(if look.light { a * 1.6 } else { a });
+    let small = size - px(m.smaller);
+    let wash = |a: f32| look.wash(a);
     let squircle = CornerShape::Continuous;
     let pick = Rc::new(pick);
     let rows = rows.into_iter().enumerate().map(|(i, row)| match row {
         Row::Head(words) => div()
-            .h(g(6.))
-            .px(g(2.))
+            .h(g(m.head))
+            .px(g(m.pad_x))
             .flex()
             .items_center()
-            .text_size(size - px(1.))
+            .text_size(small)
             .text_color(hsla(r.ink3))
             .child(words)
             .into_any_element(),
         Row::Line => div()
-            .my(g(1.))
-            .mx(g(2.))
-            .h(px(1.))
-            .bg(wash(0.1))
+            .my(g(m.line_around[0]))
+            .mx(g(m.line_around[1]))
+            .h(px(m.line_width))
+            .bg(wash(m.line))
+            .into_any_element(),
+        Row::Typed {
+            text,
+            placeholder,
+            caret,
+        } => div()
+            .h(g(m.row))
+            .px(g(m.pad_x))
+            .flex()
+            .items_center()
+            .gap(g(m.gap))
+            .child(
+                div()
+                    .flex_none()
+                    .size(g(m.icon))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon("search").color(hsla(r.ink2))),
+            )
+            // The caret sits right after what's typed, or before the placeholder.
+            .child({
+                let caret = div().flex_none().w(caret).h(g(m.icon)).bg(hsla(r.accent));
+                let words = div().truncate();
+                div().flex().items_center().min_w_0().map(|d| {
+                    if text.is_empty() {
+                        d.child(caret)
+                            .child(words.text_color(hsla(r.ink3)).child(placeholder))
+                    } else {
+                        d.child(words.text_color(hsla(r.ink)).child(text))
+                            .child(caret)
+                    }
+                })
+            })
+            .into_any_element(),
+        Row::Field(field) => div()
+            .h(g(m.row))
+            .px(g(m.pad_x))
+            .flex()
+            .items_center()
+            .child(field)
             .into_any_element(),
         Row::Item {
             icon: glyph,
             label,
             keys,
             on,
+            lit,
             pick: value,
         } => {
             let pick = pick.clone();
             div()
                 .id((id, i))
-                .h(g(7.))
-                .px(g(2.))
+                .h(g(m.row))
+                .px(g(m.pad_x))
                 .flex()
                 .items_center()
-                .gap(g(2.))
-                .rounded(g(2.))
+                .gap(g(m.gap))
+                .rounded(g(m.radius))
                 .corner_shape(squircle)
                 .cursor_pointer()
-                .hover(|d| d.bg(wash(0.08)))
-                .active(|d| d.bg(wash(0.14)))
+                .when(lit, |d| d.bg(wash(m.hover)))
+                .hover(|d| d.bg(wash(m.hover)))
+                .active(|d| d.bg(wash(m.press)))
                 .role(Role::MenuItem)
                 .aria_label(label.clone())
                 .on_click(move |_, window, cx| {
@@ -102,7 +153,7 @@ pub fn panel<T: Clone + 'static>(
                 .child(
                     div()
                         .flex_none()
-                        .size(g(4.))
+                        .size(g(m.icon))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -126,7 +177,7 @@ pub fn panel<T: Clone + 'static>(
                         d.child(
                             div()
                                 .flex_none()
-                                .text_size(size - px(1.))
+                                .text_size(small)
                                 .text_color(hsla(r.ink3))
                                 .child(keys),
                         )
@@ -138,18 +189,21 @@ pub fn panel<T: Clone + 'static>(
     let body = div()
         .id(id)
         .occlude()
-        .min_w(g(56.))
-        .max_w(g(90.))
-        .p(g(1.))
+        .min_w(g(m.width[0]))
+        .max_w(g(m.width[1]))
+        // A long list (every installed font) scrolls.
+        .max_h(g(110.))
+        .overflow_y_scroll()
+        .p(g(m.pad))
         .flex()
         .flex_col()
-        .rounded(g(3.))
+        .rounded(g(m.corner))
         .corner_shape(squircle)
-        .backdrop(look.milk(0.72))
+        .backdrop(look.milk(m.milk))
         .text_size(size)
         .role(Role::Menu)
         .children(rows);
-    let hang = anchored().snap_to_window_with_margin(g(2.));
+    let hang = anchored().snap_to_window_with_margin(g(m.margin));
     let hang = match place {
         Place::Hang(corner) => hang.anchor(corner),
         Place::At(at) => hang.position(at),
