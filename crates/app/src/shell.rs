@@ -726,10 +726,9 @@ impl Seesaw {
                     .when(ui.pane.header, |d| d.child(header))
                     // A pane resting out of focus dims a little, as a tiler does (ui.json `pane.restDim`).
                     .opacity(if on || !ui.pane.rest_dim { 1. } else { 0.86 })
-                    // A new pane pops in from a little smaller, as Hyprland's windows do; the others glide to their
-                    // new places and sizes (one layout id per pane, so a split that moves it to a new parent glides).
-                    .transition(Props::OPACITY | Props::SCALE, motion.open.clone())
-                    .starting_style(|s| s.opacity(0.).scale(0.9));
+                    // Focus dims and brightens softly; a split glides the panes to their new places (the layout id
+                    // below). Nothing scales or pops: a pane shown again (a tab switch) just appears.
+                    .transition(Props::OPACITY, motion.hover.clone());
                 div()
                     .flex_1()
                     .min_w_0()
