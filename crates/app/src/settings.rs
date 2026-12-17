@@ -157,6 +157,26 @@ impl Settings {
         cx.notify()
     }
 
+    /// The shortcuts section narrowed to `action` (searched by its `label`), waiting for its first binding's new
+    /// chord.
+    pub fn record(
+        &mut self,
+        action: &str,
+        label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.section = SHORTCUTS.into();
+        self.search.update(cx, |f, cx| f.set_text(label, cx));
+        self.mode = Mode::Record {
+            action: action.to_owned(),
+            index: 0,
+            clash: None,
+        };
+        window.focus(&self.focus, cx);
+        cx.notify()
+    }
+
     /// Puts `value` at `path`, live; a refusal shows on the row.
     fn apply(&mut self, path: &str, value: Value, cx: &mut Context<Self>) {
         match live::set(cx, path, value) {

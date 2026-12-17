@@ -783,6 +783,8 @@ pub struct PaletteUi {
     pub caret: f32,
     /// Actions first in the palette before anything is typed, in this order; those run lately follow.
     pub first: Vec<String>,
+    /// Actions that open a second step in the palette, marked with a chevron.
+    pub more: Vec<String>,
     /// Rows show their icons.
     pub icons: bool,
     /// The quiet last row's words for changing the lit action's shortcut, and for running it.
