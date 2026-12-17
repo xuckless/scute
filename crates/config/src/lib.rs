@@ -614,6 +614,13 @@ pub struct PaletteUi {
     pub folders: usize,
     /// The caret's width, logical px.
     pub caret: f32,
+    /// Actions first in the palette before anything is typed, in this order; those run lately follow.
+    pub first: Vec<String>,
+    /// Rows show their icons.
+    pub icons: bool,
+    /// The quiet last row's words for changing the lit action's shortcut, and for running it.
+    pub change: String,
+    pub run: String,
 }
 
 /// The activity menu: how long ago each tab changed, at the right of its row.
