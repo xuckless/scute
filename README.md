@@ -171,6 +171,7 @@ table below is made by `scripts/keys-table.py` from that file.
 | f11 | Full screen |
 | down | Next row |
 | up | Previous row |
+| mod+enter | Change shortcut |
 | enter | Pick the row |
 | escape | Close the menu |
 | backspace | Erase a letter |

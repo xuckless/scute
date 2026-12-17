@@ -27,17 +27,33 @@ The first release.
 - Command line: `seesaw [folder]`, `seesaw -e program`, `--version`, `--help`.
 - A log file with one old copy kept, and panics written to it.
 - CI on Linux, macOS and Windows, and a release workflow that only ever makes a draft.
+- Settings (Ctrl+Shift+E): every value of every data file with a fitting control, found by name or by pressing a key.
+  Shortcuts are recorded in place and clashes are named. Changes can be copied, imported, reset one at a time or all.
+- The background is made from a seed; "New background" draws a new one. A picture of your own can lie under it.
+- A see-through terminal: opacity and frost for the panes, opacity and blur for the window.
+- Text drawn on the device's pixels: sprites for box drawing, blocks, braille and Powerline, bundled colour emoji,
+  real bold and italic faces, every underline style, blink, minimum contrast.
+- Scrolling by pixels with a scrollbar to hold, find, jumps between prompts, links and paths, word and block selection.
+- Kitty, iTerm2 and Sixel pictures from any program.
+- Inline tables, charts, songs, films, documents and web pages with `see`; local files show at once, the rest wait for
+  a click.
+- A command palette, tabs that can be named, moved, muted and restored, panes resized by hand or by key,
+  notifications, and answers to agents in place.
+- Rex sessions and remote hosts over ssh from the sessions menu; sessions open whole and stay in step with other
+  clients; lost connections come back by themselves.
+- Marks for over 200 tools on tabs, menus and pane headers, by the program really in front.
+- Recommendations: Starship, Sheldon and skink set up in one click, each download pinned and checked, no dotfile
+  edited. The prompt can be the same as Oh My Zsh's agnoster.
+- Shell integration for zsh, bash, fish and nushell.
+- The layout inspector (Ctrl+Shift+I).
 
 ### Changed
 
 - Release builds use thin LTO and are stripped.
 
-<!-- LEAD: complete after merging the lanes. Everything below this line is yours to fill in, then delete this block.
-  - settings pane (what it covers)
-  - background dither: random seed, regenerate
-  - terminal opacity setting
-  - text polish pass
-  - inlays: what shows now (images, video, web, charts, pdf...)
-  - anything the other lanes added or left out
-  - known issues for 1.0.0
--->
+### Known gaps
+
+- Documents need PDFium, which is not bundled.
+- Kitty pictures set behind the text are drawn over it.
+- The layout inspector's side panel is empty (a Parallax fault); its marks on the page work.
+- Windows and macOS: the shared crates are checked, the app itself has not been run there.
