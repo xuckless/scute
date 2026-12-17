@@ -10,6 +10,14 @@
     {"path": "ui/motion", "name": "Motion", "icon": "pulse"},
     {"path": "ui/backdrop", "name": "Background", "icon": "sparkle"},
     {"path": "ui/keys", "name": "Shortcuts", "icon": "keyboard"},
+    {"path": "ui/scroll", "name": "Scrolling", "icon": "chevron-down"},
+    {"path": "ui/mouse", "name": "Mouse", "icon": "pen"},
+    {"path": "ui/links", "name": "Links", "icon": "globe"},
+    {"path": "ui/find", "name": "Find", "icon": "search"},
+    {"path": "ui/paste", "name": "Paste", "icon": "paste"},
+    {"path": "ui/pictures", "name": "Pictures", "icon": "eye"},
+    {"path": "ui/keyboard", "name": "Keyboard", "icon": "keyboard"},
+    {"path": "ui/rex", "name": "Rex", "icon": "sessions"},
     {"path": "ui/window", "name": "Window", "icon": "window"},
     {"path": "ui/bar", "name": "Bar", "icon": "tabs-top"},
     {"path": "ui/menu", "name": "Menus", "icon": "command"},
@@ -66,6 +74,9 @@
     ["ui/bar/buttons/*/menu", {"choices": ["sessions", "activity", "commands"]}],
     ["ui/menu/places/*/side", {"choices": ["top", "left", "right"]}],
     ["ui/actions", {"map": true}],
+    ["ui/keyboard/optionAsAlt", {"name": "Option as Alt", "choices": ["none", "left", "right", "both"]}],
+    ["ui/mouse/takeBack", {"choices": ["shift", "alt", "ctrl", "super"]}],
+    ["ui/links/open", {"choices": ["ctrl", "alt", "shift", "super", "mod"]}],
     ["ui/actions/*/icon", {"choices": ["@icons"]}],
     ["ui/bar/buttons/*/icon", {"choices": ["@icons"]}],
     ["ui/programs/*/*/icon", {"choices": ["@icons"]}],
@@ -91,7 +102,9 @@
   "groups": [
     ["Tabs", ["newTab", "closeTab", "nextTab", "prevTab", "tabs", "tabsPlace"]],
     ["Panes", ["splitRight", "splitDown", "nextPane", "closePane", "zoomPane"]],
-    ["Text", ["copy", "paste", "zoomIn", "zoomOut", "zoomReset", "find", "findNext", "findPrev"]],
+    ["Text", ["copy", "paste", "selectAll", "copyOutput", "openLink", "copyLink", "copyPath", "zoomIn", "zoomOut", "zoomReset", "clear", "reset"]],
+    ["Find", ["find", "findNext", "findPrev", "findClose"]],
+    ["Scrolling", ["promptPrev", "promptNext", "scrollTop", "scrollBottom", "pageUp", "pageDown"]],
     ["Window", ["newWindow", "theme", "interface", "shortcuts", "shuffle", "palette", "answer", "releaseKeys"]]
   ]
 }

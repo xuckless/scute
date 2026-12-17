@@ -158,5 +158,6 @@ pub fn open(program: Option<&str>, cols: u16, rows: u16) -> Result<Pane, Error> 
         output: out_rx,
         answers: Answers::Us,
         place: "local".into(),
+        remote: None,
     })
 }

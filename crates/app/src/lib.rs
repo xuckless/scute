@@ -3,8 +3,10 @@
 
 pub mod controls;
 pub mod field;
+pub mod find;
 pub mod grid;
 pub mod inlay;
+pub mod kitty;
 pub mod live;
 pub mod look;
 pub mod menu;
