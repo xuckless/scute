@@ -145,13 +145,15 @@ pub struct Seesaw {
     _activation: Option<Subscription>,
     /// Wears the design again whenever a setting changes (`live`).
     _design: Subscription,
+    /// The settings pane, shown in place of the sheets while open.
+    settings: Option<(Entity<crate::settings::Settings>, Subscription)>,
 }
 
-type Action = fn(&mut Seesaw, &mut Window, &mut Context<Seesaw>);
+pub(crate) type Action = fn(&mut Seesaw, &mut Window, &mut Context<Seesaw>);
 
 /// Every app action by its name in `ui.json`'s `keys`: (name, what the command menu calls it, its icon, what it does).
 /// Add a row and a key binding to add one; it shows in the command menu by itself.
-const ACTIONS: &[(&str, &str, &str, Action)] = &[
+pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
     ("find", "Find", "search", |s, w, cx| {
         s.with_pane(w, cx, |p, cx| p.open_find(cx))
     }),
@@ -267,6 +269,12 @@ const ACTIONS: &[(&str, &str, &str, Action)] = &[
         if let Err(e) = live::set(cx, "ui/backdrop/seed", seed.into()) {
             log::warn!("background: {e}");
         }
+    }),
+    ("interface", "Settings", "sliders", |s, w, cx| {
+        s.settings(None, w, cx)
+    }),
+    ("shortcuts", "Keyboard shortcuts", "keyboard", |s, w, cx| {
+        s.settings(Some(crate::settings::SHORTCUTS), w, cx)
     }),
     ("copy", "Copy", "copy", |s, w, cx| {
         s.with_pane(w, cx, |p, cx| p.copy(cx))
@@ -454,6 +462,7 @@ impl Seesaw {
             seen: Rc::new(Cell::new([[0.; 4]; 3])),
             _activation: None,
             _design: cx.observe_global_in::<Live>(window, Self::wear),
+            settings: None,
         };
         // A Rex terminal takes its size from the client that owns it, and another window (or device) on the same
         // session may have taken it: coming to the front takes it back.
@@ -684,6 +693,35 @@ impl Seesaw {
         if let Some(p) = self.focused(window, cx) {
             p.update(cx, f);
         }
+    }
+
+    /// Opens settings (at `section`), or shuts them when they already show it.
+    fn settings(&mut self, section: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        match (&self.settings, section) {
+            (Some((s, _)), Some(at)) if s.read(cx).section() != at => {
+                s.update(cx, |s, cx| s.show(at, cx))
+            }
+            (Some(_), _) => {
+                self.settings = None;
+                let pane = self.tabs.get(self.active).map(|t| t.focused.clone());
+                if let Some(p) = pane {
+                    self.focus_pane(p, window, cx)
+                }
+            }
+            (None, _) => {
+                let look = self.look.clone();
+                let s = cx.new(|cx| crate::settings::Settings::new(section, look, window, cx));
+                let sub = cx.subscribe_in(
+                    &s,
+                    window,
+                    |me, _, _: &crate::settings::SettingsEvent, window, cx| {
+                        me.settings(None, window, cx)
+                    },
+                );
+                self.settings = Some((s, sub));
+            }
+        }
+        cx.notify()
     }
 
     fn act(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1688,7 +1726,10 @@ impl Render for Seesaw {
             .h_full()
             .flex()
             .child(measure(&self.seen, SEEN_SHEET))
-            .children(pages);
+            .map(|d| match &self.settings {
+                Some((s, _)) => d.child(s.clone()),
+                None => d.children(pages),
+            });
 
         let body = div()
             .id("seesaw")

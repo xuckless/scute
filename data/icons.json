@@ -2,6 +2,10 @@
   "_": "Our icons, drawn for the pixel grid. One unit is a whole number of device pixels at every scale (1 at 1x and 1.25x, 2 at 2x), the stroke is one unit, butt caps, mitre joins. A line along an axis sits on a half unit (x.5) and ends on a whole unit, so both edges land on pixel edges and nothing is smeared. Ink stays in 2..13, centred on 7.5. Write with M L H V C Q Z, rect, circle, ellipse; no arcs (A) in a path: numbers are scaled to Parallax's 24 grid.",
   "grid": 15,
   "draw": {
+    "chevron-up": "<path d='M3.5 9.5L7.5 5.5L11.5 9.5'/>",
+    "reset": "<path d='M3.5 7.5C3.5 10 5.5 12 8 12C10.5 12 12.5 10 12.5 7.5C12.5 5 10.5 3 8 3H4.5M6.5 1L4.5 3L6.5 5'/>",
+    "keyboard": "<rect x='1.5' y='3.5' width='12' height='8'/><path d='M4 8.5H11M4 6H5M7 6H8M10 6H11'/>",
+    "sliders": "<path d='M2 4.5H13M2 10.5H13'/><rect x='4.5' y='2.5' width='3' height='4'/><rect x='8.5' y='8.5' width='3' height='4'/>",
     "plus": "<path d='M7.5 3V12M3 7.5H12'/>",
     "chevron-left": "<path d='M9.5 3.5L5.5 7.5L9.5 11.5'/>",
     "play": "<path d='M4.5 3.5V11.5L11.5 7.5Z'/>",

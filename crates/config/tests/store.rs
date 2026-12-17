@@ -47,6 +47,7 @@ fn settings_change_save_and_reset() {
             "{path} = {value}"
         );
     }
+    s.flush().unwrap();
     let (mut again, bad) = open();
     assert!(bad.is_empty(), "{bad:?}");
     assert_eq!(again.design, s.design, "what was saved comes back");
@@ -55,6 +56,7 @@ fn settings_change_save_and_reset() {
     for path in ["ui", "themes"] {
         again.reset(path).unwrap();
     }
+    again.flush().unwrap();
     assert_eq!(again.design, seesaw_config::Design::defaults().unwrap());
     std::fs::write(dir.join("ui.json"), "{ not json").unwrap();
     let (broken, bad) = open();
