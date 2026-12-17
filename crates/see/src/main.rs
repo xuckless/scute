@@ -22,6 +22,29 @@ const TYPES: &[(&str, Kind)] = &[
 ];
 const DEFAULT_COLS: u16 = 56;
 
+/// `see --init <shell>`: the one line to add to a shell's own startup file on a host where Seesaw doesn't start the
+/// shell (ssh, Rex). It reads Seesaw's integration from where the app writes it, and only inside Seesaw (SEESAW, or
+/// LC_TERMINAL, which ssh passes on by default) or Rex (REX_SERVER). Nushell's `source` needs the file at parse time,
+/// so its line is unguarded: the file only switches on nushell's own marks.
+const INIT: &[(&str, &str)] = &[
+    (
+        "zsh",
+        r#"[[ ( -n $SEESAW$REX_SERVER || $LC_TERMINAL == Seesaw ) && -r ${XDG_DATA_HOME:-$HOME/.local/share}/seesaw/shell/zsh/seesaw.zsh ]] && source ${XDG_DATA_HOME:-$HOME/.local/share}/seesaw/shell/zsh/seesaw.zsh"#,
+    ),
+    (
+        "bash",
+        r#"[[ ( -n $SEESAW$REX_SERVER || $LC_TERMINAL == Seesaw ) && -r ${XDG_DATA_HOME:-$HOME/.local/share}/seesaw/shell/bash/seesaw.bash ]] && _seesaw_rc=1 source ${XDG_DATA_HOME:-$HOME/.local/share}/seesaw/shell/bash/seesaw.bash"#,
+    ),
+    (
+        "fish",
+        r#"set -q SEESAW; or set -q REX_SERVER; or test "$LC_TERMINAL" = Seesaw; and set -l f (set -q XDG_DATA_HOME; and echo $XDG_DATA_HOME; or echo ~/.local/share)/seesaw/shell/fish/vendor_conf.d/seesaw.fish; and test -r $f; and source $f"#,
+    ),
+    (
+        "nu",
+        r#"source ($nu.data-dir | path dirname | path join seesaw shell nushell vendor autoload seesaw.nu)"#,
+    ),
+];
+
 fn kind_of(src: &str) -> Option<Kind> {
     let ext = src
         .rsplit('.')
@@ -56,8 +79,22 @@ fn main() {
     while let Some(w) = words.next() {
         match w.as_str() {
             "--cols" => cols = words.next().and_then(|n| n.parse().ok()).unwrap_or(cols),
+            "--init" => {
+                let shell = words.next().map(String::as_str).unwrap_or_default();
+                match INIT.iter().find(|(s, _)| *s == shell) {
+                    Some((_, line)) => println!("{line}"),
+                    None => {
+                        let known: Vec<_> = INIT.iter().map(|(s, _)| *s).collect();
+                        eprintln!("see: --init takes one of {}", known.join(", "));
+                        std::process::exit(2);
+                    }
+                }
+                return;
+            }
             "-h" | "--help" => {
-                println!("see <picture, film or URL> [--cols N]\nShows it in a Seesaw terminal.");
+                println!(
+                    "see <picture, film or URL> [--cols N]\nShows it in a Seesaw terminal.\nsee --init <zsh|bash|fish|nu> prints the line that sets up a shell Seesaw did not start."
+                );
                 return;
             }
             _ if w.starts_with("--cols=") => cols = w["--cols=".len()..].parse().unwrap_or(cols),
