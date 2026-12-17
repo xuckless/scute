@@ -20,6 +20,14 @@ log = "0.4"
 base64 = "0.23.1"
 parallax-looks = "0.10"
 parallax-style = "0.10"
+serde_json = "1.0.157"
+serde = { version = "1.0.230", features = ["derive"] }
+parallax-inlay = "0.10"
+parallax-inlay-video = "0.10"
+parallax-inlay-web-view = "0.10"
+parallax-inlay-pdf = "0.10"
+parallax-charts = "0.10"
+parallax-notifications = "0.10"
 
 [lints]
 workspace = true

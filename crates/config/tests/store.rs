@@ -1,0 +1,64 @@
+use seesaw_config::store::{Store, diff, merge};
+use serde_json::{Value, json};
+
+#[test]
+fn a_patch_round_trips() {
+    let rows = [
+        ("same", json!({"a": 1}), json!({"a": 1})),
+        ("changed", json!({"a": 1, "b": 2}), json!({"a": 1, "b": 3})),
+        (
+            "nested",
+            json!({"a": {"b": 1, "c": 2}}),
+            json!({"a": {"b": 1, "c": 5}}),
+        ),
+        ("removed", json!({"a": 1, "b": 2}), json!({"a": 1})),
+        ("added", json!({}), json!({"a": {"b": 1}})),
+        ("array", json!({"a": [1, 2]}), json!({"a": [1]})),
+        ("type", json!({"a": 1}), json!({"a": {"b": 1}})),
+    ];
+    for (name, base, want) in rows {
+        let got = diff(&base, &want).map_or(base.clone(), |p| merge(&base, &p));
+        assert_eq!(got, want, "{name}");
+    }
+}
+
+#[test]
+fn settings_change_save_and_reset() {
+    let dir = std::env::temp_dir().join(format!("seesaw-store-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let open = || Store::load(Some(dir.clone())).unwrap();
+    let (mut s, bad) = open();
+    assert!(bad.is_empty());
+    // (path, value, taken?)
+    let rows: [(&str, Value, bool); 8] = [
+        ("ui/type/size", json!(15.5), true),
+        ("ui/type/size", json!("big"), false),
+        ("ui/keys/theme", Value::Null, true),
+        ("ui/keys/mine", json!("mod+m"), true),
+        ("themes/0/accent", json!("#ff0000"), true),
+        ("themes/0/accent", json!("red"), false),
+        ("ui/nothing/here", json!(1), false),
+        ("nofile/x", json!(1), false),
+    ];
+    for (path, value, taken) in rows {
+        assert_eq!(
+            s.set(path, value.clone()).is_ok(),
+            taken,
+            "{path} = {value}"
+        );
+    }
+    let (mut again, bad) = open();
+    assert!(bad.is_empty(), "{bad:?}");
+    assert_eq!(again.design, s.design, "what was saved comes back");
+    assert_eq!(again.design.ui.kind.size, 15.5);
+    assert!(!again.design.ui.keys.contains_key("theme"));
+    for path in ["ui", "themes"] {
+        again.reset(path).unwrap();
+    }
+    assert_eq!(again.design, seesaw_config::Design::defaults().unwrap());
+    std::fs::write(dir.join("ui.json"), "{ not json").unwrap();
+    let (broken, bad) = open();
+    assert_eq!(bad.len(), 1, "a broken file is named");
+    assert_eq!(broken.design, again.design, "and left out");
+    let _ = std::fs::remove_dir_all(&dir);
+}

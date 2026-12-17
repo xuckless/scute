@@ -1,4 +1,5 @@
 {
+  "theme": "xuckless",
   "look": "laptop-liquid27",
   "type": {"mono": "Geist Mono", "monoFallbacks": ["Symbols Nerd Font Mono", "JetBrainsMono Nerd Font Mono", "DejaVu Sans Mono", "Noto Color Emoji"], "text": "Geist Plus", "round": "Geist Plus Rounded", "size": 13, "row": 20},
   "tabs": {"side": "top", "cols": 22, "lastLine": true, "answerHere": true},

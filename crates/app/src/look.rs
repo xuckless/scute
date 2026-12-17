@@ -41,8 +41,9 @@ pub struct Look {
 }
 
 impl Look {
-    pub fn new(design: &Design, theme: usize, scale: f32) -> Look {
-        let t = &design.themes[theme.min(design.themes.len().saturating_sub(1))];
+    /// The design in the theme it names; the first theme when there is none by that name.
+    pub fn new(design: &Design, scale: f32) -> Look {
+        let t = design.theme(&design.ui.theme).unwrap_or(&design.themes[0]);
         Look {
             roles: t.roles(),
             light: t.is_light(),

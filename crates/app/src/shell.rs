@@ -1,16 +1,18 @@
 //! The window: our frame, the tabs (along the top or down the side, `ui.json` `tabs.side`) and the sheets the active
 //! tab's panes sit on. Every app key is an action named in `ui.json`; `ACTIONS` maps each name to what it does.
 
+use crate::live::{self, Live};
 use crate::look::{Look, caps, hsla};
 use crate::menu::{Place, Row};
 use crate::pane::{PaneEvent, TermPane};
+use crate::programs::{SHELL, STATES, app_icon, first_word, program};
 use parallax::gpui::{
     Anchor, AnyElement, App, AppContext, Bounds, Context, CornerShape, CustomMaterial, Entity,
     EntityId, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
     ParentElement, Pixels, Render, Role, ShaderId, SharedString, StatefulInteractiveElement,
     Styled, Subscription, Task, Window, WindowBounds, WindowOptions, canvas, div, px, size,
 };
-use parallax::gpui::{Image, ImageFormat, ObjectFit, img, transparent_black};
+use parallax::gpui::{Image, ObjectFit, img, transparent_black};
 use parallax::icons::icon;
 use parallax::motion::chain::AnimateExt as _;
 use parallax::motion::curves::Cubic;
@@ -20,11 +22,10 @@ use parallax::widgets::{Root, Scaffold, WindowChrome};
 use parallax_style::aliases::{LoopExt as _, PING};
 use parallax_style::layout_id::LayoutIdExt as _;
 use parallax_style::transition::{Props, TransitionExt as _};
-use seesaw_config::{Chord, Design, Platform, Rgb, Roles, Side, mix};
+use seesaw_config::{Chord, Platform, Rgb, Side, mix};
 use seesaw_session::{default_socket, install_zsh, open_best};
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -108,8 +109,6 @@ struct Tab {
 }
 
 pub struct Seesaw {
-    design: Design,
-    theme: usize,
     look: Look,
     chords: Rc<Vec<(String, Chord)>>,
     tabs: Vec<Tab>,
@@ -133,6 +132,8 @@ pub struct Seesaw {
     seen: Rc<Cell<[[f32; 4]; 3]>>,
     /// Claims the shown panes' terminals back whenever this window comes to the front.
     _activation: Option<Subscription>,
+    /// Wears the design again whenever a setting changes (`live`).
+    _design: Subscription,
 }
 
 type Action = fn(&mut Seesaw, &mut Window, &mut Context<Seesaw>);
@@ -166,8 +167,8 @@ const ACTIONS: &[(&str, &str, &str, Action)] = &[
         }
         cx.notify()
     }),
-    ("newWindow", "New window", "window", |s, _, cx| {
-        window_for(s.design.clone(), cx)
+    ("newWindow", "New window", "window", |_, _, cx| {
+        window_for(cx)
     }),
     ("tabs", "Show or hide tabs", "sidebar", |s, _, cx| {
         s.tabs_open = !s.tabs_open;
@@ -183,9 +184,7 @@ const ACTIONS: &[(&str, &str, &str, Action)] = &[
         s.tabs_open = true;
         cx.notify()
     }),
-    ("theme", "Next theme", "contrast", |s, _, cx| {
-        s.set_theme(s.theme + 1, cx)
-    }),
+    ("theme", "Next theme", "contrast", |_, _, cx| next_theme(cx)),
     ("copy", "Copy", "copy", |s, w, cx| {
         s.with_pane(w, cx, |p, cx| p.copy(cx))
     }),
@@ -286,15 +285,15 @@ pub fn open(cx: &mut App) {
     fonts(cx);
     // The prompt marks a shell Seesaw doesn't start (Rex's) sources from the owner's .zshrc.
     install_zsh();
-    match Design::defaults() {
-        Ok(design) => window_for(design, cx),
+    match live::start(cx) {
+        Ok(()) => window_for(cx),
         Err(e) => log::error!("the bundled design doesn't parse: {e}"),
     }
     cx.activate(true);
 }
 
-/// Opens one more Seesaw window on `design`.
-fn window_for(design: Design, cx: &mut App) {
+/// Opens one more Seesaw window.
+fn window_for(cx: &mut App) {
     let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
     let options = WindowChrome::Client.options(WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -302,7 +301,7 @@ fn window_for(design: Design, cx: &mut App) {
         ..Default::default()
     });
     let opened = cx.open_window(options, move |window, cx| {
-        let app = cx.new(|cx| Seesaw::new(design, window, cx));
+        let app = cx.new(|cx| Seesaw::new(window, cx));
         cx.new(|cx| Root::new(app, window, cx))
     });
     cx.spawn(async move |_| {
@@ -313,20 +312,35 @@ fn window_for(design: Design, cx: &mut App) {
     .detach();
 }
 
+/// The key bindings in `ui.json`, as chords.
+fn chords(look: &Look) -> Rc<Vec<(String, Chord)>> {
+    let (chords, bad) = look.ui.chords(Platform::current());
+    for b in bad {
+        log::warn!("key binding not understood: {b}");
+    }
+    Rc::new(chords)
+}
+
+/// The theme after this one, in every window, and kept.
+fn next_theme(cx: &mut App) {
+    let d = live::design(cx);
+    let at = d.themes.iter().position(|t| t.name == d.ui.theme);
+    let next = d.themes[at.map_or(0, |i| i + 1) % d.themes.len()]
+        .name
+        .clone();
+    if let Err(e) = live::set(cx, "ui/theme", next.into()) {
+        log::warn!("theme: {e}");
+    }
+}
+
 impl Seesaw {
-    pub fn new(design: Design, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (chords, bad) = design.ui.chords(Platform::current());
-        for b in bad {
-            log::warn!("key binding not understood: {b}");
-        }
-        let look = Look::new(&design, 0, window.scale_factor());
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let look = Look::new(live::design(cx), window.scale_factor());
         look.apply(cx);
-        let side = design.ui.tabs.side;
+        let side = look.ui.tabs.side;
         let mut this = Self {
-            design,
-            theme: 0,
+            chords: chords(&look),
             look,
-            chords: Rc::new(chords),
             tabs: Vec::new(),
             active: 0,
             side,
@@ -343,6 +357,7 @@ impl Seesaw {
             _tick: None,
             seen: Rc::new(Cell::new([[0.; 4]; 3])),
             _activation: None,
+            _design: cx.observe_global::<Live>(Self::wear),
         };
         // A Rex terminal takes its size from the client that owns it, and another window (or device) on the same
         // session may have taken it: coming to the front takes it back.
@@ -351,7 +366,7 @@ impl Seesaw {
                 s.claim(cx);
             }
         }));
-        let fps = this.design.ui.backdrop.fps;
+        let fps = this.look.ui.backdrop.fps;
         let reduce = cx.theme().motion.reduce_motion.resolve(cx.reduce_motion());
         if fps > 0. && !reduce {
             let step = std::time::Duration::from_secs_f32(1. / fps);
@@ -511,13 +526,18 @@ impl Seesaw {
         }
     }
 
-    fn set_theme(&mut self, i: usize, cx: &mut Context<Self>) {
-        self.theme = i % self.design.themes.len().max(1);
-        self.look = Look::new(&self.design, self.theme, self.look.scale);
+    /// A setting changed: draw the design as it is now, here and in every pane.
+    fn wear(&mut self, cx: &mut Context<Self>) {
+        let side = self.look.ui.tabs.side;
+        self.look = Look::new(live::design(cx), self.look.scale);
         self.look.apply(cx);
+        self.chords = chords(&self.look);
+        if self.look.ui.tabs.side != side {
+            self.side = self.look.ui.tabs.side;
+        }
         for p in self.tabs.iter().flat_map(|t| t.root.panes()) {
-            let look = self.look.clone();
-            p.update(cx, |p, cx| p.set_look(look, cx));
+            let (look, chords) = (self.look.clone(), self.chords.clone());
+            p.update(cx, |p, cx| p.set_look(look, chords, cx));
         }
         cx.notify();
     }
@@ -749,136 +769,6 @@ impl Seesaw {
             }
         }
     }
-}
-
-/// Tab states by the program's own word (OSC 7501 or Rex): (state, what the activity menu calls it, colour, icon,
-/// pings). An empty icon is a dot. Add a row to show a new state.
-const STATES: &[(&str, &str, fn(&Roles) -> Rgb, &str, bool)] = &[
-    ("working", "Working", |r| r.accent, "", true),
-    ("blocked", "Waiting for you", |r| r.yellow, "", true),
-    ("error", "Stopped", |r| r.red, "x", false),
-    ("done", "Done", |r| r.green, "check", false),
-];
-
-/// A program by the first word of its tab title: (name, icon, its tile's colour). Anything else is a shell. Add a row
-/// to know a program.
-const PROGRAMS: &[(&str, &str, fn(&Roles) -> Rgb)] = &[
-    ("claude", "sparkle", |r| r.red),
-    ("codex", "sparkle", |r| r.cyan),
-    ("vim", "pen", |r| r.green),
-    ("nvim", "pen", |r| r.green),
-    ("hx", "pen", |r| r.magenta),
-    ("htop", "pulse", |r| r.magenta),
-    ("btop", "pulse", |r| r.magenta),
-    ("top", "pulse", |r| r.magenta),
-    ("ssh", "globe", |r| r.blue),
-    ("git", "branch", |r| r.yellow),
-    ("lazygit", "branch", |r| r.yellow),
-    ("python", "code", |r| r.blue),
-    ("node", "code", |r| r.green),
-    ("npm", "package", |r| r.green),
-    ("cargo", "package", |r| r.yellow),
-    ("man", "book", |r| r.cyan),
-];
-const SHELL: (&str, &str, fn(&Roles) -> Rgb) = ("", "terminal", |r| r.raised_hover);
-
-/// What a tab title runs: its first word, as the programs table and the app icons name it.
-fn first_word(title: &str) -> String {
-    title
-        .split_whitespace()
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-}
-
-fn program(title: &str) -> (&'static str, &'static str, fn(&Roles) -> Rgb) {
-    let first = first_word(title);
-    PROGRAMS
-        .iter()
-        .find(|(n, ..)| *n == first)
-        .copied()
-        .unwrap_or(SHELL)
-}
-
-/// The icons we ship for programs that have their own (the owner's skink). Add a row with its file in `data/apps`.
-const APP_ICONS: &[(&str, &[u8])] = &[("skink", include_bytes!("../../../data/apps/skink.svg"))];
-
-/// A program's own icon, the way a dock finds it: the person's own file first (`~/.config/seesaw/apps/<name>.svg`
-/// or `.png`), then one we ship, then the one its desktop entry names in the icon theme. `None`: it wears our glyph.
-fn app_icon(name: &str) -> Option<Arc<Image>> {
-    let home = PathBuf::from(std::env::var_os("HOME")?);
-    let xdg = |var: &str, fallback: &str| {
-        std::env::var_os(var).map_or_else(|| home.join(fallback), PathBuf::from)
-    };
-    let (config, data) = (
-        xdg("XDG_CONFIG_HOME", ".config"),
-        xdg("XDG_DATA_HOME", ".local/share"),
-    );
-    let load = |path: &Path| {
-        let format = match path.extension()?.to_str()? {
-            "svg" => ImageFormat::Svg,
-            "png" => ImageFormat::Png,
-            _ => return None,
-        };
-        Some(Arc::new(Image::from_bytes(
-            format,
-            std::fs::read(path).ok()?,
-        )))
-    };
-    let own = ["svg", "png"]
-        .iter()
-        .find_map(|ext| load(&config.join(format!("seesaw/apps/{name}.{ext}"))));
-    let shipped = || {
-        APP_ICONS
-            .iter()
-            .find(|(n, _)| *n == name)
-            .map(|(_, bytes)| Arc::new(Image::from_bytes(ImageFormat::Svg, bytes.to_vec())))
-    };
-    // The desktop entry whose `Exec` runs this program names its icon; the theme (hicolor, then pixmaps) has the file.
-    let shares = [
-        data.clone(),
-        data.join("flatpak/exports/share"),
-        "/var/lib/flatpak/exports/share".into(),
-        "/usr/share".into(),
-    ];
-    let themed = || {
-        let icon = shares.iter().find_map(|share| {
-            std::fs::read_dir(share.join("applications"))
-                .ok()?
-                .flatten()
-                .find_map(|entry| {
-                    let text = std::fs::read_to_string(entry.path()).ok()?;
-                    let field = |key: &str| {
-                        text.lines()
-                            .find_map(|l| l.strip_prefix(key))
-                            .map(str::trim)
-                    };
-                    let exec = field("Exec=")?.split_whitespace().next()?;
-                    (Path::new(exec).file_name()? == name)
-                        .then(|| field("Icon=").map(str::to_owned))?
-                })
-        })?;
-        if Path::new(&icon).is_absolute() {
-            return load(Path::new(&icon));
-        }
-        let icon = icon.as_str();
-        let sizes = [
-            "scalable", "512x512", "256x256", "128x128", "64x64", "48x48",
-        ];
-        shares
-            .iter()
-            .flat_map(|share| {
-                sizes.iter().flat_map(move |size| {
-                    ["svg", "png"]
-                        .map(|ext| share.join(format!("icons/hicolor/{size}/apps/{icon}.{ext}")))
-                })
-            })
-            .chain(
-                ["svg", "png"].map(|ext| PathBuf::from(format!("/usr/share/pixmaps/{icon}.{ext}"))),
-            )
-            .find_map(|path| load(&path))
-    };
-    own.or_else(shipped).or_else(themed)
 }
 
 fn tint(c: Rgb, a: f32) -> Hsla {

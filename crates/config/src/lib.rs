@@ -3,6 +3,7 @@
 //! `derive.ts` (the-wallpaper-project, src/seesaw) and must give the same answers (tests/roles.golden.json).
 
 pub mod see;
+pub mod store;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -234,6 +235,8 @@ impl Theme {
 /// `ui.json`: type, layout, motion and keys.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ui {
+    /// The colours worn, by name in `themes.json`.
+    pub theme: String,
     /// The Parallax look the chrome wears (`laptop-liquid27`, `doors11`, `donux`, ...); our colours go over it.
     pub look: String,
     #[serde(rename = "type")]

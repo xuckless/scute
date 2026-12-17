@@ -1,0 +1,237 @@
+//! The design on disk: each bundled file, with the person's own changes over it. A file in the config folder holds only
+//! what differs (a JSON merge patch, RFC 7386: `null` takes a key away, an array replaces the whole array), so a new
+//! version's defaults still arrive.
+
+use crate::Design;
+use serde_json::{Map, Value};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+/// Every data file by its name in a setting's path (`ui/backdrop/seed`). Add a row (and a `Design` field) to add one.
+pub const FILES: [(&str, &str); 5] = [
+    ("themes", crate::DEFAULT_THEMES),
+    ("ui", crate::DEFAULT_UI),
+    ("commands", crate::DEFAULT_COMMANDS),
+    ("trust", crate::DEFAULT_TRUST),
+    ("icons", crate::DEFAULT_ICONS),
+];
+
+/// `patch` laid over `base`.
+pub fn merge(base: &Value, patch: &Value) -> Value {
+    let (Value::Object(base), Value::Object(patch)) = (base, patch) else {
+        return patch.clone();
+    };
+    let mut out = base.clone();
+    for (k, v) in patch {
+        if v.is_null() {
+            out.remove(k);
+        } else {
+            let under = out.get(k).cloned().unwrap_or(Value::Null);
+            out.insert(k.clone(), merge(&under, v));
+        }
+    }
+    Value::Object(out)
+}
+
+/// The patch that turns `base` into `want`; `None` when they are the same.
+pub fn diff(base: &Value, want: &Value) -> Option<Value> {
+    if base == want {
+        return None;
+    }
+    let (Value::Object(b), Value::Object(w)) = (base, want) else {
+        return Some(want.clone());
+    };
+    let gone = b
+        .keys()
+        .filter(|k| !w.contains_key(*k))
+        .map(|k| (k.clone(), Value::Null));
+    let changed = w
+        .iter()
+        .filter_map(|(k, v)| Some((k.clone(), diff(b.get(k).unwrap_or(&Value::Null), v)?)));
+    Some(Value::Object(gone.chain(changed).collect::<Map<_, _>>()))
+}
+
+/// The design with the person's changes, and where they are kept.
+pub struct Store {
+    /// The config folder; `None` keeps everything in memory (the twin, tests).
+    dir: Option<PathBuf>,
+    defaults: [Value; FILES.len()],
+    values: [Value; FILES.len()],
+    stamps: [Option<SystemTime>; FILES.len()],
+    pub design: Design,
+}
+
+/// The app's config folder: `$XDG_CONFIG_HOME/seesaw`, `~/.config/seesaw`, or `%APPDATA%\seesaw`.
+pub fn config_dir() -> Option<PathBuf> {
+    let var = |v: &str| {
+        std::env::var_os(v)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    };
+    var("XDG_CONFIG_HOME")
+        .or_else(|| var("HOME").map(|h| h.join(".config")))
+        .or_else(|| var("APPDATA"))
+        .map(|d| d.join("seesaw"))
+}
+
+fn build(values: &[Value; FILES.len()]) -> Result<Design, serde_json::Error> {
+    let [themes, ui, commands, trust, icons] = values.clone();
+    Ok(Design {
+        themes: serde_json::from_value(themes)?,
+        ui: serde_json::from_value(ui)?,
+        commands: serde_json::from_value(commands)?,
+        trust: serde_json::from_value(trust)?,
+        icons: serde_json::from_value(icons)?,
+    })
+}
+
+impl Store {
+    /// The defaults with the files in `dir` over them. A file that doesn't parse, or asks for something a setting can't
+    /// be, is left out (never overwritten until the next change) and named in the list.
+    pub fn load(dir: Option<PathBuf>) -> Result<(Store, Vec<String>), serde_json::Error> {
+        let mut defaults = std::array::from_fn(|_| Value::Null);
+        for (value, (_, text)) in defaults.iter_mut().zip(FILES) {
+            *value = serde_json::from_str(text)?;
+        }
+        let mut store = Store {
+            dir,
+            values: defaults.clone(),
+            design: build(&defaults)?,
+            defaults,
+            stamps: [None; FILES.len()],
+        };
+        let bad = store.read();
+        Ok((store, bad))
+    }
+
+    fn file(&self, i: usize) -> Option<PathBuf> {
+        Some(self.dir.as_ref()?.join(format!("{}.json", FILES[i].0)))
+    }
+
+    /// Reads every file again; the list names the ones left out.
+    pub fn read(&mut self) -> Vec<String> {
+        let mut bad = Vec::new();
+        for i in 0..FILES.len() {
+            let Some(path) = self.file(i) else { break };
+            self.stamps[i] = stamp(&path);
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            let patch = if text.trim().is_empty() {
+                Ok(Value::Object(Map::new()))
+            } else {
+                serde_json::from_str::<Value>(&text)
+            };
+            let value = match patch {
+                // An empty patch is the defaults, also where the file is an array (themes).
+                Ok(Value::Object(m)) if m.is_empty() => self.defaults[i].clone(),
+                Ok(p) => merge(&self.defaults[i], &p),
+                Err(e) => {
+                    bad.push(format!("{}: {e}", path.display()));
+                    continue;
+                }
+            };
+            if let Err(e) = self.take(i, value) {
+                bad.push(format!("{}: {e}", path.display()));
+            }
+        }
+        bad
+    }
+
+    /// Whether a file changed on disk since we last read or wrote it (then `read` again).
+    pub fn stale(&self) -> bool {
+        (0..FILES.len()).any(|i| self.file(i).is_some_and(|p| stamp(&p) != self.stamps[i]))
+    }
+
+    fn take(&mut self, i: usize, value: Value) -> Result<(), String> {
+        let old = std::mem::replace(&mut self.values[i], value);
+        match build(&self.values) {
+            Ok(design) => {
+                self.design = design;
+                Ok(())
+            }
+            Err(e) => {
+                self.values[i] = old;
+                Err(e.to_string())
+            }
+        }
+    }
+
+    /// The value at `path` (`ui/backdrop/seed`) as it is now; a file's name alone is the whole file.
+    pub fn get(&self, path: &str) -> Option<&Value> {
+        let (i, rest) = split(path)?;
+        self.values[i].pointer(&rest)
+    }
+
+    /// The value at `path` as shipped; `None` for something the person added.
+    pub fn default(&self, path: &str) -> Option<&Value> {
+        let (i, rest) = split(path)?;
+        self.defaults[i].pointer(&rest)
+    }
+
+    /// Puts `value` at `path` and saves. Refused, with the reason, when the design can't hold it. `null` takes an object's
+    /// key away; a key that isn't there yet is added.
+    pub fn set(&mut self, path: &str, value: Value) -> Result<(), String> {
+        let (i, rest) = split(path).ok_or_else(|| format!("no setting at {path}"))?;
+        let mut whole = self.values[i].clone();
+        match rest.rsplit_once('/') {
+            None => whole = value,
+            Some((parent, key)) => {
+                let key = key.replace("~1", "/").replace("~0", "~");
+                match whole.pointer_mut(parent) {
+                    Some(Value::Object(m)) if value.is_null() => {
+                        m.remove(&key);
+                    }
+                    Some(Value::Object(m)) => {
+                        m.insert(key, value);
+                    }
+                    Some(Value::Array(a)) => match key.parse::<usize>() {
+                        Ok(n) if n < a.len() && value.is_null() => {
+                            a.remove(n);
+                        }
+                        Ok(n) if n < a.len() => a[n] = value,
+                        Ok(n) if n == a.len() && !value.is_null() => a.push(value),
+                        _ => return Err(format!("no item {key} at {path}")),
+                    },
+                    _ => return Err(format!("no setting at {path}")),
+                }
+            }
+        }
+        self.take(i, whole)?;
+        self.save(i)
+    }
+
+    /// Back to the shipped value at `path` (a file, a section or one setting).
+    pub fn reset(&mut self, path: &str) -> Result<(), String> {
+        let shipped = self.default(path).cloned().unwrap_or(Value::Null);
+        self.set(path, shipped)
+    }
+
+    fn save(&mut self, i: usize) -> Result<(), String> {
+        let Some(path) = self.file(i) else {
+            return Ok(());
+        };
+        let patch = diff(&self.defaults[i], &self.values[i]).unwrap_or(Value::Object(Map::new()));
+        let write = || -> std::io::Result<()> {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            // Written beside it and moved into place, so a crash never leaves half a file.
+            let fresh = path.with_extension("json.new");
+            std::fs::write(&fresh, format!("{patch:#}\n"))?;
+            std::fs::rename(&fresh, &path)
+        };
+        write().map_err(|e| format!("{}: {e}", path.display()))?;
+        self.stamps[i] = stamp(&path);
+        Ok(())
+    }
+}
+
+fn split(path: &str) -> Option<(usize, String)> {
+    let (file, rest) = path
+        .split_once('/')
+        .map_or((path, String::new()), |(f, r)| (f, format!("/{r}")));
+    Some((FILES.iter().position(|(n, _)| *n == file)?, rest))
+}
+
+fn stamp(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).ok()?.modified().ok()
+}

@@ -38,10 +38,10 @@ fn main() -> anyhow::Result<()> {
         Arc::new(()),
         gpui_platform::current_headless_renderer,
     );
-    let design = Design::defaults()?;
     cx.update(fonts);
+    cx.update(|cx| seesaw::live::install(None, cx))?;
     let window = cx.open_window(size(px(w), px(h)), move |window, cx| {
-        let app = cx.new(|cx| Seesaw::new(design, window, cx));
+        let app = cx.new(|cx| Seesaw::new(window, cx));
         cx.new(|cx| Root::new(app, window, cx))
     })?;
     cx.simulate_window_scale_factor_change(window.into(), scale);
