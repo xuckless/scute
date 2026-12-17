@@ -143,8 +143,8 @@ fn build(values: &[Value; FILES.len()]) -> Result<Design, serde_json::Error> {
 }
 
 impl Store {
-    /// The defaults with the files in `dir` over them. A file that doesn't parse, or asks for something a setting can't
-    /// be, is left out (never overwritten until the next change) and named in the list.
+    /// The defaults with the files in `dir` over them. A file that doesn't parse, or a section that asks for something a
+    /// setting can't be, is left out (never overwritten until the next change) and named in the list.
     pub fn load(dir: Option<PathBuf>) -> Result<(Store, Vec<String>), serde_json::Error> {
         let mut defaults = std::array::from_fn(|_| Value::Null);
         for (value, (_, text)) in defaults.iter_mut().zip(FILES) {
@@ -178,17 +178,31 @@ impl Store {
             } else {
                 serde_json::from_str::<Value>(&text)
             };
-            let value = match patch {
-                // An empty patch is the defaults, also where the file is an array (themes).
-                Ok(Value::Object(m)) if m.is_empty() => self.defaults[i].clone(),
-                Ok(p) => merge(&self.defaults[i], &p),
+            let patch = match patch {
+                Ok(p) => p,
                 Err(e) => {
                     bad.push(format!("{}: {e}", path.display()));
                     continue;
                 }
             };
-            if let Err(e) = self.take(i, value) {
-                bad.push(format!("{}: {e}", path.display()));
+            let Value::Object(sections) = patch else {
+                if let Err(e) = self.take(i, patch) {
+                    bad.push(format!("{}: {e}", path.display()));
+                }
+                continue;
+            };
+            // Section by section from the defaults, so one value that can't be costs only its own section.
+            let mut value = self.defaults[i].clone();
+            let whole = merge(&value, &Value::Object(sections.clone()));
+            if sections.is_empty() || self.take(i, whole).is_err() {
+                for (name, section) in sections {
+                    let next = merge(&value, &Value::Object(Map::from_iter([(name.clone(), section)])));
+                    match self.take(i, next.clone()) {
+                        Ok(()) => value = next,
+                        Err(e) => bad.push(format!("{} {name}: {e}", path.display())),
+                    }
+                }
+                let _ = self.take(i, value);
             }
         }
         bad
