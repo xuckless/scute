@@ -38,6 +38,8 @@ pub struct Shown {
     pub body: Body,
     /// What the pointer is doing to it.
     pub hand: Hand,
+    /// Its first cell, followed through scrolling, reflow and trim; `None` where the terminal couldn't track it.
+    pub anchor: Option<seesaw_vt::Anchor>,
 }
 
 /// What a shown thing holds once read.
@@ -132,7 +134,13 @@ const FORMATS: &[(&str, ImageFormat)] = &[
 ];
 
 impl Shown {
-    pub fn new(id: u64, row: u32, col: u16, show: Show, host: String) -> Shown {
+    pub fn new(
+        id: u64,
+        (row, col): (u32, u16),
+        anchor: Option<seesaw_vt::Anchor>,
+        show: Show,
+        host: String,
+    ) -> Shown {
         Shown {
             id,
             row,
@@ -142,6 +150,7 @@ impl Shown {
             host,
             body: Body::Waiting,
             hand: Hand::Idle,
+            anchor,
         }
     }
 

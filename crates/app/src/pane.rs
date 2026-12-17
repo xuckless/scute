@@ -290,10 +290,11 @@ impl TermPane {
                             if let Some(show) = Show::decode(&fields(&s.body)) {
                                 self.shown_ids += 1;
                                 let host = self.whereabouts().0;
+                                let anchor = self.term.anchor(s.row, s.col);
                                 self.shown.push(Shown::new(
                                     self.shown_ids,
-                                    s.row,
-                                    s.col,
+                                    (s.row, s.col),
+                                    anchor,
                                     show,
                                     host,
                                 ));
@@ -654,6 +655,16 @@ impl Render for TermPane {
                     .rposition(|s| s.playing() && !s.visible(top, rows_on_screen))
             })
             .flatten();
+        // Each follows its anchor; one whose rows are gone (trimmed, cleared) goes too.
+        let term = &self.term;
+        self.shown.retain_mut(|s| match s.anchor.as_ref().map(|a| term.row_of(a)) {
+            Some(Some((row, _))) => {
+                s.row = u32::try_from(row).unwrap_or(0);
+                true
+            }
+            Some(None) => false,
+            None => true,
+        });
         let mut pictures = Vec::new();
         let ground = frame.as_ref().map(|f| vt(f.bg));
         for (i, s) in self.shown.iter_mut().enumerate() {
