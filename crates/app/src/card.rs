@@ -70,6 +70,9 @@ fn repaint(cx: &mut App) {
 }
 
 fn set(card: Card, cx: &mut App) {
+    if !cx.has_global::<Offers>() {
+        return;
+    }
     cx.update_global::<Offers, _>(|o, _| o.card = card);
     cx.refresh_windows();
 }
@@ -451,7 +454,7 @@ pub fn recommendations(
             .into_any_element(),
         )
     });
-    let card = cx.global::<Offers>().card.clone();
+    let card = cx.try_global::<Offers>().map_or(Card::Quiet, |o| o.card.clone());
     let foot: Vec<AnyElement> = match card {
         Card::Confirm {
             pane: None,
