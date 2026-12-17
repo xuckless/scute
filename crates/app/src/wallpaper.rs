@@ -1,0 +1,443 @@
+//! The picture under the frame (ui.json `wallpaper`). A picture the person brings is never changed: `import` makes a
+//! copy in the library (the data dir's `wallpapers`, named by a hash of the original's bytes), turned upright, at most
+//! `most` px on its longest side and saved as JPEG (PNG where it is see-through), with a thumbnail in `thumbs`. A
+//! moving picture (GIF, animated WebP or PNG) is kept as it came, beside a still of its first frame for when motion is
+//! off. GPUI's `img` draws it under the frame; the frame's shader reads it through `backdrop`, blurs, greys and dims
+//! it there, and draws the field's dots and the traced shadows over it (`Look::frame_shader`).
+
+use crate::live;
+use crate::look::{Look, hsla};
+use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader};
+use parallax::gpui::prelude::FluentBuilder as _;
+use parallax::gpui::{
+    AnyElement, App, Bounds, CornerShape, InteractiveElement, IntoElement, MouseButton, ObjectFit,
+    ParentElement, PathFilter, Pixels, Size, StatefulInteractiveElement, Styled, StyledImage,
+    Window, div, img, point, px, size,
+};
+use parallax_system::{FilePick, FileSource, pick_files};
+use seesaw_config::{Fit, Source, Wallpaper};
+use std::hash::Hasher;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+
+/// What the frame shows now.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shown {
+    /// The field alone, as the window always was.
+    Field,
+    /// A picture: its file and its size in device px.
+    Picture(PathBuf, Size<f32>),
+    /// A picture was asked for and can't be shown: the field shows, and this is why.
+    Broken(String),
+}
+
+/// Shows a picture (`None`: the field again). The file stays in the settings for when the picture comes back.
+pub fn show(file: Option<&Path>, cx: &mut App) {
+    let file = file.map(|f| ("ui/wallpaper/file", f.to_string_lossy().into_owned().into()));
+    let source = if file.is_some() { "picture" } else { "field" };
+    for (path, value) in [("ui/wallpaper/source", source.into())]
+        .into_iter()
+        .chain(file)
+    {
+        if let Err(e) = live::set(cx, path, value) {
+            log::warn!("wallpaper: {e}");
+        }
+    }
+}
+
+/// Imports pictures off the main thread, then shows the last one that came in.
+pub fn take(files: Vec<PathBuf>, cx: &mut App) {
+    let w = live::design(cx).ui.wallpaper.clone();
+    let kinds = w.kinds.clone();
+    let ours = |f: &PathBuf| {
+        let ext = f
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        kinds.contains(&ext)
+    };
+    let files: Vec<PathBuf> = files.into_iter().filter(ours).collect();
+    if files.is_empty() {
+        return;
+    }
+    let work = cx.background_executor().spawn(async move {
+        let done = files.iter().map(|f| import(f, &w));
+        done.inspect(|r| {
+            if let Err(e) = r {
+                log::warn!("wallpaper not imported: {e}")
+            }
+        })
+        .flatten()
+        .last()
+    });
+    cx.spawn(async move |cx| {
+        if let Some(file) = work.await {
+            cx.update(|cx| show(Some(&file), cx));
+        }
+    })
+    .detach();
+}
+
+/// Asks for pictures with the system's file picker and takes them.
+pub fn choose(window: &mut Window, cx: &mut App) {
+    let kinds = live::design(cx).ui.wallpaper.kinds.clone();
+    let pick = FilePick::new()
+        .filter(PathFilter::new("Pictures").extensions(kinds))
+        .multiple(true);
+    let picked = pick_files(window, cx, pick);
+    cx.spawn(async move |cx| {
+        let files: Vec<PathBuf> = match picked.await {
+            Ok(files) => files
+                .into_iter()
+                .filter_map(|f| match f.source {
+                    FileSource::Path(p) => Some(p),
+                    _ => None,
+                })
+                .collect(),
+            Err(e) => {
+                log::warn!("wallpaper picker: {e:?}");
+                return;
+            }
+        };
+        cx.update(|cx| take(files, cx));
+    })
+    .detach();
+}
+
+/// Shows the library's next picture after the one showing (the first when none is).
+pub fn next(cx: &mut App) {
+    let all = pictures();
+    let w = &live::design(cx).ui.wallpaper;
+    let at = all
+        .iter()
+        .position(|p| w.source == Source::Picture && *p == Path::new(&w.file));
+    let next = at.map_or(0, |i| i + 1) % all.len().max(1);
+    if let Some(p) = all.get(next) {
+        show(Some(p), cx)
+    }
+}
+
+/// The library as a row of thumbnails under the settings' file row: a press shows one, the secondary button takes
+/// it out of the library. A picture that can't be shown says why beside them.
+pub fn shelf(look: &Look) -> AnyElement {
+    let (w, r) = (&look.ui.wallpaper, &look.roles);
+    let side = look.g(w.shelf);
+    let why = match shown(w) {
+        Shown::Broken(why) => Some(why),
+        _ => None,
+    };
+    let chosen = (w.source == Source::Picture).then(|| PathBuf::from(&w.file));
+    let thumbs = pictures().into_iter().filter_map(|p| Some((thumb(&p)?, p)));
+    div()
+        .flex()
+        .flex_wrap()
+        .gap(look.g(2.))
+        .pb(look.g(2.))
+        .pr(look.g(4.))
+        .justify_end()
+        .children(thumbs.enumerate().map(|(i, (small, p))| {
+            let on = chosen.as_ref() == Some(&p);
+            let (shows, goes) = (p.clone(), p);
+            div()
+                .id(("wallpaper", i))
+                .size(side)
+                .rounded(look.g(2.))
+                .corner_shape(CornerShape::Continuous)
+                .overflow_hidden()
+                .when(on, |d| d.border_1().border_color(hsla(r.accent)))
+                .child(img(small).size_full().object_fit(ObjectFit::Cover))
+                .on_click(move |_, _, cx| show(Some(&shows), cx))
+                .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                    if on {
+                        show(None, cx)
+                    }
+                    delete(&goes)
+                })
+        }))
+        .children(why.map(|why| div().text_color(hsla(r.ink3)).child(why)))
+        .into_any_element()
+}
+
+/// The library: `$XDG_DATA_HOME/seesaw/wallpapers`, else `~/.local/share/...`, or `%APPDATA%\seesaw\wallpapers`.
+pub fn library() -> Option<PathBuf> {
+    let var = |v: &str| {
+        std::env::var_os(v)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    };
+    var("XDG_DATA_HOME")
+        .or_else(|| var("HOME").map(|h| h.join(".local/share")))
+        .or_else(|| var("APPDATA"))
+        .map(|d| d.join("seesaw").join("wallpapers"))
+}
+
+/// The pictures in the library, oldest first: each one's shown file (the moving one where there is one).
+pub fn pictures() -> Vec<PathBuf> {
+    let Some(Ok(dir)) = library().map(std::fs::read_dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(std::time::SystemTime, PathBuf)> = dir
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .filter(|p| moving(p) || !moving_beside(p))
+        .map(|p| (std::fs::metadata(&p).and_then(|m| m.modified()).ok(), p))
+        .map(|(t, p)| (t.unwrap_or(std::time::UNIX_EPOCH), p))
+        .collect();
+    found.sort();
+    found.into_iter().map(|(_, p)| p).collect()
+}
+
+/// A picture's thumbnail in the library.
+pub fn thumb(picture: &Path) -> Option<PathBuf> {
+    let stem = picture.file_stem()?;
+    Some(library()?.join("thumbs").join(stem).with_extension("jpg"))
+}
+
+/// Takes a picture out of the library, with its still and its thumbnail.
+pub fn delete(picture: &Path) {
+    let files = [Some(picture.to_owned()), still(picture), thumb(picture)];
+    for f in files.into_iter().flatten() {
+        if let Err(e) = std::fs::remove_file(&f)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("cannot delete {}: {e}", f.display());
+        }
+    }
+}
+
+/// The extensions GPUI draws moving.
+const MOVING: &[&str] = &["gif", "webp", "png"];
+
+/// A moving picture in the library is `<hash>.moving.<ext>`; its still is `<hash>.jpg` or `<hash>.png`.
+fn moving(p: &Path) -> bool {
+    p.file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.ends_with(".moving"))
+}
+
+/// Whether a still in the library stands for a moving picture beside it.
+fn moving_beside(p: &Path) -> bool {
+    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    MOVING
+        .iter()
+        .any(|ext| p.with_file_name(format!("{stem}.moving.{ext}")).exists())
+}
+
+/// The still of a moving picture.
+fn still(p: &Path) -> Option<PathBuf> {
+    let stem = p.file_stem()?.to_str()?.trim_end_matches(".moving");
+    ["jpg", "png"]
+        .iter()
+        .map(|ext| p.with_file_name(format!("{stem}.{ext}")))
+        .find(|s| s != p && s.exists())
+}
+
+/// What the frame shows for these settings: checks the file is there and reads its size (its header only).
+pub fn shown(w: &Wallpaper) -> Shown {
+    if w.source == Source::Field {
+        return Shown::Field;
+    }
+    let file = PathBuf::from(&w.file);
+    let file = match (w.motion, moving(&file)) {
+        (false, true) => still(&file).unwrap_or(file),
+        _ => file,
+    };
+    match image::image_dimensions(&file) {
+        Ok((x, y)) => Shown::Picture(file, size(x as f32, y as f32)),
+        Err(e) => {
+            let why = format!("{}: {e}", file.display());
+            log::warn!("wallpaper: {why}");
+            Shown::Broken(why)
+        }
+    }
+}
+
+/// Copies a picture into the library (see the top of this file) and answers the file to show. Slow: run it off the
+/// main thread.
+pub fn import(from: &Path, w: &Wallpaper) -> Result<PathBuf, String> {
+    let dir = library().ok_or("no data folder")?;
+    std::fs::create_dir_all(dir.join("thumbs")).map_err(|e| e.to_string())?;
+    let bytes = std::fs::read(from).map_err(|e| format!("{}: {e}", from.display()))?;
+    let mut hash = std::hash::DefaultHasher::new();
+    hash.write(&bytes);
+    let stem = format!("{:016x}", hash.finish());
+    // What `image` can't read (AVIF, HEIC, a film's first frame) goes through ffmpeg when there is one.
+    let (mut picture, format) = upright(&bytes).or_else(|why| {
+        let frame = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(from)
+            .args(["-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "-"])
+            .output()
+            .map_err(|_| why.clone())?;
+        upright(&frame.stdout)
+            .map(|(p, _)| (p, None))
+            .map_err(|_| why)
+    })?;
+    let shown = match format.filter(|f| animated(*f, &bytes)) {
+        Some(f) => {
+            let ext = f.extensions_str().first().copied().unwrap_or("gif");
+            let path = dir.join(format!("{stem}.moving.{ext}"));
+            std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+            Some(path)
+        }
+        None => None,
+    };
+    if picture.width().max(picture.height()) > w.most {
+        picture = picture.resize(w.most, w.most, image::imageops::FilterType::Lanczos3);
+    }
+    let see_through = picture.color().has_alpha();
+    let still = dir.join(format!(
+        "{stem}.{}",
+        if see_through { "png" } else { "jpg" }
+    ));
+    save(&picture, &still, see_through, w.quality)?;
+    let small = picture.thumbnail(w.thumb, w.thumb);
+    let thumbs = dir.join("thumbs").join(format!("{stem}.jpg"));
+    save(
+        &DynamicImage::ImageRgb8(small.to_rgb8()),
+        &thumbs,
+        false,
+        w.quality,
+    )?;
+    Ok(shown.unwrap_or(still))
+}
+
+/// A picture's first frame turned as its EXIF says, and the format it came in.
+fn upright(bytes: &[u8]) -> Result<(DynamicImage, Option<ImageFormat>), String> {
+    let reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?;
+    let format = reader.format();
+    let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
+    let orientation = decoder.orientation().map_err(|e| e.to_string())?;
+    let mut picture = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+    picture.apply_orientation(orientation);
+    Ok((picture, format))
+}
+
+/// Whether a picture's file holds more than one frame.
+fn animated(format: ImageFormat, bytes: &[u8]) -> bool {
+    let cursor = Cursor::new(bytes);
+    match format {
+        ImageFormat::Gif => image::codecs::gif::GifDecoder::new(cursor)
+            .map(|d| d.into_frames().take(2).count() > 1)
+            .unwrap_or(false),
+        ImageFormat::WebP => image::codecs::webp::WebPDecoder::new(cursor)
+            .map(|d| d.has_animation())
+            .unwrap_or(false),
+        ImageFormat::Png => image::codecs::png::PngDecoder::new(cursor)
+            .and_then(|d| d.is_apng())
+            .unwrap_or(false),
+        _ => false,
+    }
+}
+
+fn save(picture: &DynamicImage, to: &Path, see_through: bool, quality: u8) -> Result<(), String> {
+    let file = std::fs::File::create(to).map_err(|e| e.to_string())?;
+    let mut out = std::io::BufWriter::new(file);
+    let done = if see_through {
+        picture.write_to(&mut out, ImageFormat::Png)
+    } else {
+        let encoder =
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality.clamp(1, 100));
+        picture.to_rgb8().write_with_encoder(encoder)
+    };
+    done.map_err(|e| format!("{}: {e}", to.display()))
+}
+
+/// Where the picture lies in a window of `area` (logical px) at `scale` device px per logical px: one place, or the
+/// tiles of `Fit::Tile`.
+pub fn place(
+    w: &Wallpaper,
+    picture: Size<f32>,
+    area: Size<Pixels>,
+    scale: f32,
+) -> Vec<Bounds<Pixels>> {
+    let (aw, ah) = (f32::from(area.width), f32::from(area.height));
+    let (pw, ph) = (picture.width.max(1.), picture.height.max(1.));
+    let k = match w.fit {
+        Fit::Cover => (aw / pw).max(ah / ph),
+        Fit::Contain => (aw / pw).min(ah / ph),
+        Fit::Tile | Fit::Centre => 1. / scale.max(1.),
+    };
+    let (sw, sh) = (pw * k, ph * k);
+    let one = |x: f32, y: f32| Bounds::new(point(px(x), px(y)), size(px(sw), px(sh)));
+    if w.fit == Fit::Tile {
+        let (across, down) = ((aw / sw).ceil() as usize, (ah / sh).ceil() as usize);
+        return (0..down)
+            .flat_map(|j| (0..across).map(move |i| (i, j)))
+            .map(|(i, j)| one(i as f32 * sw, j as f32 * sh))
+            .collect();
+    }
+    let [fx, fy] = w.position.map(|v| v.clamp(0., 1.));
+    vec![one((aw - sw) * fx, (ah - sh) * fy)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_lies_by_its_fit() {
+        let design = seesaw_config::Design::defaults().expect("the bundled design");
+        let rows: &[(Fit, [f32; 2], [f32; 2], f32, &[[f32; 4]])] = &[
+            // fit, position, picture px, scale, places (x, y, w, h)
+            (
+                Fit::Cover,
+                [0.5, 0.5],
+                [400., 100.],
+                1.,
+                &[[-100., 0., 400., 100.]],
+            ),
+            (
+                Fit::Cover,
+                [0., 0.5],
+                [400., 100.],
+                1.,
+                &[[0., 0., 400., 100.]],
+            ),
+            (
+                Fit::Contain,
+                [0.5, 0.5],
+                [400., 100.],
+                1.,
+                &[[0., 25., 200., 50.]],
+            ),
+            (
+                Fit::Centre,
+                [0.5, 0.5],
+                [100., 50.],
+                2.,
+                &[[75., 37.5, 50., 25.]],
+            ),
+            (
+                Fit::Tile,
+                [0.5, 0.5],
+                [200., 100.],
+                1.,
+                &[[0., 0., 200., 100.]],
+            ),
+            (
+                Fit::Tile,
+                [0.5, 0.5],
+                [150., 100.],
+                1.,
+                &[[0., 0., 150., 100.], [150., 0., 150., 100.]],
+            ),
+        ];
+        for (fit, position, [pw, ph], scale, want) in rows {
+            let w = Wallpaper {
+                fit: *fit,
+                position: *position,
+                ..design.ui.wallpaper.clone()
+            };
+            let got: Vec<[f32; 4]> = place(&w, size(*pw, *ph), size(px(200.), px(100.)), *scale)
+                .iter()
+                .map(|b| [b.origin.x, b.origin.y, b.size.width, b.size.height].map(f32::from))
+                .collect();
+            assert_eq!(&got, want, "{fit:?} at {position:?}");
+        }
+    }
+}

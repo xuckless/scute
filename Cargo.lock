@@ -4683,6 +4683,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "parallax-system"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "131172ffbe9172c2ec09f03dd7fdf5c97cbc9d43eec3211c08cb1f2d7f4e17e9"
+dependencies = [
+ "ashpd 0.13.13",
+ "futures-channel",
+ "js-sys",
+ "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "parallax",
+ "raw-window-handle",
+ "serde_json",
+ "thiserror 2.0.21",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "windows",
+ "windows-collections",
+]
+
+[[package]]
 name = "parallax-web"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4808,7 +4832,7 @@ dependencies = [
  "console_log",
  "itertools 0.14.0",
  "js-sys",
- "libloading 0.8.9",
+ "libloading 0.9.1",
  "log",
  "maybe-owned",
  "once_cell",
@@ -5787,6 +5811,7 @@ dependencies = [
  "async-channel",
  "base64 0.23.1",
  "env_logger",
+ "image",
  "log",
  "parallax",
  "parallax-charts",
@@ -5797,6 +5822,7 @@ dependencies = [
  "parallax-looks",
  "parallax-notifications",
  "parallax-style",
+ "parallax-system",
  "seesaw-config",
  "seesaw-kit",
  "seesaw-session",
@@ -5836,6 +5862,7 @@ dependencies = [
  "futures-util",
  "log",
  "portable-pty",
+ "seesaw-config",
  "seesaw-vt",
  "serde",
  "serde_json",

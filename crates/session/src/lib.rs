@@ -134,6 +134,9 @@ pub enum Error {
     /// A data handshake REJECT, with its reason byte.
     #[error("Rex refused the data connection (reason {0})")]
     Refused(u8),
+    /// Why another machine's Rex can't be reached, in ssh's or Rex's own words.
+    #[error("{0}")]
+    Unreachable(String),
     #[error("PTY: {0}")]
     Pty(String),
 }
@@ -186,6 +189,17 @@ pub fn open_best(
     )
 }
 
+/// Whether something answers on the Unix socket at `path` (never, where there are none).
+fn listening(path: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    return std::os::unix::net::UnixStream::connect(path).is_ok();
+    #[cfg(not(unix))]
+    return {
+        let _ = path;
+        false
+    };
+}
+
 /// The local socket that reaches a Rex server at `endpoint`: `unix:///path` as it is, or `ssh://[user@]host` through
 /// the system ssh, which forwards a socket of ours (under `$XDG_RUNTIME_DIR/seesaw`) to the host's own server
 /// socket for as long as the app runs. Tailscale and TCP endpoints aren't reached yet.
@@ -194,7 +208,7 @@ pub fn reach(endpoint: &str, wait_ms: u64) -> Result<PathBuf, Error> {
         return Ok(PathBuf::from(path));
     }
     let Some(host) = endpoint.strip_prefix("ssh://") else {
-        return Err(Error::Protocol(format!("can't reach {endpoint} yet")));
+        return Err(Error::Unreachable(format!("can't reach {endpoint} yet")));
     };
     let ssh = |args: &[&str]| {
         let mut c = std::process::Command::new("ssh");
@@ -208,11 +222,20 @@ pub fn reach(endpoint: &str, wait_ms: u64) -> Result<PathBuf, Error> {
         "printf %s \"${REX_SERVER:-$XDG_RUNTIME_DIR/rex/server.sock}\"",
     ])
     .output()?;
+    if !remote.status.success() {
+        // ssh's own last line says why (a refused key, an unknown host, no route).
+        let why = String::from_utf8_lossy(&remote.stderr);
+        let why = why
+            .lines()
+            .rfind(|l| !l.trim().is_empty())
+            .unwrap_or("ssh failed");
+        return Err(Error::Unreachable(why.trim().to_owned()));
+    }
     let remote = String::from_utf8_lossy(&remote.stdout)
         .trim_start_matches("unix://")
         .to_owned();
     if remote.is_empty() || !remote.starts_with('/') {
-        return Err(Error::Protocol(format!("no Rex found on {host}")));
+        return Err(Error::Unreachable(format!("no Rex found on {host}")));
     }
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
@@ -223,7 +246,7 @@ pub fn reach(endpoint: &str, wait_ms: u64) -> Result<PathBuf, Error> {
         "{}.sock",
         host.replace(|c: char| !c.is_ascii_alphanumeric(), "-")
     ));
-    if local.exists() && std::os::unix::net::UnixStream::connect(&local).is_ok() {
+    if local.exists() && listening(&local) {
         return Ok(local);
     }
     let _ = std::fs::remove_file(&local);
@@ -239,7 +262,7 @@ pub fn reach(endpoint: &str, wait_ms: u64) -> Result<PathBuf, Error> {
     .spawn()?;
     let end = std::time::Instant::now() + std::time::Duration::from_millis(wait_ms);
     while std::time::Instant::now() < end {
-        if std::os::unix::net::UnixStream::connect(&local).is_ok() {
+        if listening(&local) {
             return Ok(local);
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -247,4 +270,38 @@ pub fn reach(endpoint: &str, wait_ms: u64) -> Result<PathBuf, Error> {
     Err(Error::Protocol(format!(
         "ssh to {host} didn't forward Rex in time"
     )))
+}
+
+/// Whether a `rex` program is on the `PATH`.
+pub fn rex_installed() -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("rex").is_file()))
+}
+
+/// Starts this machine's Rex server with its documented command, `rex server start`, and waits for it.
+pub fn start_rex() -> Result<(), Error> {
+    let done = std::process::Command::new("rex")
+        .args(["server", "start"])
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    if done.status.success() {
+        return Ok(());
+    }
+    let why = String::from_utf8_lossy(&done.stderr).trim().to_owned();
+    Err(Error::Unreachable(why))
+}
+
+/// A host as typed (`ssh://user@host`, `user@host`, `host`) as its endpoint and its name.
+pub fn host_of(typed: &str) -> Option<(String, String)> {
+    let t = typed.trim();
+    if t.starts_with("unix://") {
+        let name = t.rsplit('/').next().unwrap_or(t).to_owned();
+        return Some((t.to_owned(), name));
+    }
+    let rest = t.strip_prefix("ssh://").unwrap_or(t);
+    if rest.is_empty() || rest.contains(char::is_whitespace) {
+        return None;
+    }
+    let name = rest.rsplit('@').next().unwrap_or(rest).to_owned();
+    Some((format!("ssh://{rest}"), name))
 }

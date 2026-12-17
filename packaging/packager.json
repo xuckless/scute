@@ -22,6 +22,7 @@
     "section": "utils",
     "depends": ["libc6", "libxcb1", "libxkbcommon0", "libxkbcommon-x11-0", "libfontconfig1", "libvulkan1", "libwayland-client0"],
     "files": {
+      "data/apps/skink.svg": "usr/share/icons/hicolor/scalable/apps/skink.svg",
       "LICENSE": "usr/share/doc/seesaw/LICENSE",
       "NOTICE": "usr/share/doc/seesaw/NOTICE",
       "licenses": "usr/share/doc/seesaw/licenses"
@@ -29,6 +30,7 @@
   },
   "appimage": {
     "files": {
+      "data/apps/skink.svg": "usr/share/icons/hicolor/scalable/apps/skink.svg",
       "LICENSE": "usr/share/doc/seesaw/LICENSE",
       "NOTICE": "usr/share/doc/seesaw/NOTICE",
       "licenses": "usr/share/doc/seesaw/licenses"

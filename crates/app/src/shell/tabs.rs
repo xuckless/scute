@@ -50,9 +50,8 @@ impl Seesaw {
             },
             move |window, cx| {
                 let _ = close.update(cx, |s, cx| {
-                    (s.menu, s.typing) = (None, None);
                     s.answer(serde_json::json!({ "cancelled": true }), cx);
-                    s.refocus(window, cx)
+                    s.shut_menu(window, cx)
                 });
             },
         )
@@ -281,6 +280,13 @@ impl Seesaw {
     }
 
     /// The keys back to the active pane.
+    /// Closes any menu with what was typed or asked in it, and gives the keys back to the terminal.
+    pub(super) fn shut_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        (self.menu, self.typing, self.asking, self.ask_error) = (None, None, None, None);
+        self.refocus(window, cx);
+        cx.notify()
+    }
+
     pub(super) fn refocus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(t) = self.tabs.get(self.active) {
             let pane = t.focused.clone();

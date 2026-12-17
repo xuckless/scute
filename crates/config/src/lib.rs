@@ -337,6 +337,7 @@ pub struct Ui {
     pub inlay: InlayUi,
     pub motion: Motion,
     pub backdrop: Backdrop,
+    pub wallpaper: Wallpaper,
     pub palette: PaletteUi,
     pub activity: Activity,
     pub splits: Splits,
@@ -689,6 +690,35 @@ pub struct RexUi {
     pub push_theme: bool,
     /// Other machines' Rex servers, picked in the sessions menu.
     pub hosts: Vec<Host>,
+    /// The sessions menu's words.
+    pub words: RexWords,
+}
+
+/// What the sessions menu says.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RexWords {
+    /// The field on top, filtering the sessions; Enter on no match makes one by that name.
+    pub filter: String,
+    /// The field when adding a machine.
+    pub add_host: String,
+    /// The field when renaming a session or a machine.
+    pub rename: String,
+    /// A new session on a listed machine, under its name.
+    pub new_here: String,
+    /// The row that starts this machine's Rex when it is installed but not running.
+    pub start: String,
+    /// The row when Rex isn't installed.
+    pub missing: String,
+    /// The row while a machine is being reached.
+    pub reaching: String,
+    /// What a right click on a session or machine offers.
+    pub rename_row: String,
+    pub remove: String,
+    pub end: String,
+    /// Asking before ending a session, in place.
+    pub end_sure: String,
+    pub keep: String,
 }
 
 /// A machine with a Rex server.
@@ -820,6 +850,61 @@ pub struct Backdrop {
     #[serde(default)]
     pub field: FieldOverride,
     pub shader: Shader,
+}
+
+/// What the frame shows under the field: the field alone (as always), or a picture of the person's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    Field,
+    Picture,
+}
+
+/// How a picture fills the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Fit {
+    /// Fills the window, cropped at `position`.
+    Cover,
+    /// Whole, on the frame colour.
+    Contain,
+    /// At its own size, repeated from the top left.
+    Tile,
+    /// At its own size, at `position`.
+    Centre,
+}
+
+/// A picture under the frame's field (`wallpaper.rs`); the field still casts the shadows over it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Wallpaper {
+    /// `field` is the window as it always was; `picture` shows `file`.
+    pub source: Source,
+    /// The picture: one in the library (made by "Choose a wallpaper"), or any path.
+    pub file: String,
+    pub fit: Fit,
+    /// Where a cropped or smaller picture sits, 0 to 1 across and down.
+    pub position: [f32; 2],
+    /// How soft it is, logical px.
+    pub blur: f32,
+    /// How far it goes toward the frame colour (0..1), so the tabs stay readable.
+    pub dim: f32,
+    /// Its colour: 1 as it is, 0 grey.
+    pub saturation: f32,
+    /// How strongly the field's dots and glyphs show over it (0 off, 1 as on the plain frame).
+    pub field: f32,
+    /// A moving picture moves; it always stops while the window is behind others or under reduce motion.
+    pub motion: bool,
+    /// The longest side of an imported still, px.
+    pub most: u32,
+    /// The longest side of a thumbnail, px.
+    pub thumb: u32,
+    /// A thumbnail's side in settings, grid units.
+    pub shelf: f32,
+    /// The quality imported stills are saved at (JPEG, 1..100).
+    pub quality: u8,
+    /// The file kinds the picker offers and a drop takes, by extension.
+    pub kinds: Vec<String>,
 }
 
 /// The shader's fixed constants.
