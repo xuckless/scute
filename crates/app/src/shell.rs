@@ -486,8 +486,14 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
         cx.notify()
     }),
     ("newWindow", "New window", "window", |_, _, cx| {
-        window_for(State::default(), cx)
+        window_for(State::default(), None, cx)
     }),
+    (
+        "moveToWindow",
+        "Move tab to new window",
+        "window",
+        |s, w, cx| s.move_to_window(s.active, w, cx),
+    ),
     ("fullscreen", "Full screen", "expand", |_, w, _| {
         w.toggle_fullscreen()
     }),
@@ -758,7 +764,7 @@ pub fn open(cx: &mut App) {
             if !restore.window {
                 state.window = None;
             }
-            window_for(state, cx)
+            window_for(state, None, cx)
         }
         Err(e) => log::error!("the bundled design doesn't parse: {e}"),
     }
@@ -771,7 +777,8 @@ struct Opened(Option<String>, Option<String>);
 impl parallax::gpui::Global for Opened {}
 
 /// Opens one more Seesaw window, as `state` had it (empty: one tab at the default size).
-fn window_for(state: State, cx: &mut App) {
+/// A new window on `state`, or holding `tab` alone (moved from another window, its sessions running on).
+fn window_for(state: State, tab: Option<Tab>, cx: &mut App) {
     let w = &live::design(cx).ui.window;
     let background = see_through(w);
     let [width, height] = state.window.unwrap_or([w.width, w.height]);
@@ -783,7 +790,7 @@ fn window_for(state: State, cx: &mut App) {
         ..Default::default()
     });
     let opened = cx.open_window(options, move |window, cx| {
-        let app = cx.new(|cx| Seesaw::with(state, window, cx));
+        let app = cx.new(|cx| Seesaw::with(state, tab, window, cx));
         cx.new(|cx| Root::new(app, window, cx))
     });
     cx.spawn(async move |_| {
@@ -833,11 +840,11 @@ fn next_theme(cx: &mut App) {
 
 impl Seesaw {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::with(State::default(), window, cx)
+        Self::with(State::default(), None, window, cx)
     }
 
     /// A window with `state`'s tabs, rail and folders (one new tab when it has none).
-    fn with(state: State, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn with(state: State, tab: Option<Tab>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let look = Look::new(live::design(cx), window.scale_factor());
         look.apply(cx);
         let side = look.ui.tabs.side;
@@ -929,11 +936,20 @@ impl Seesaw {
             s.opened(&page, reply.as_deref(), window, cx);
         })
         .detach();
-        for saved in &state.tabs {
+        let moved = tab.is_some();
+        if let Some(tab) = tab {
+            for p in tab.root.panes() {
+                this.wire(&p, window, cx);
+            }
+            this.tabs.push(tab);
+        }
+        for saved in state.tabs.iter().filter(|_| !moved) {
             this.open_saved(saved, window, cx);
         }
         let launch = crate::args::launch();
-        if launch.folder.is_some() || !launch.command.is_empty() {
+        if moved {
+            this.select(0, window, cx);
+        } else if launch.folder.is_some() || !launch.command.is_empty() {
             this.launch = Some(launch);
             this.new_tab(None, window, cx);
         } else if this.tabs.is_empty() {
@@ -986,21 +1002,34 @@ impl Seesaw {
         let pane = pane.inspect_err(|e| log::error!("no session: {e}")).ok()?;
         let (look, chords) = (self.look.clone(), grid_chords(&self.chords));
         let pane = cx.new(|cx| TermPane::new(pane, look, chords, cx));
-        cx.observe_in(&pane, window, |s, pane, window, cx| {
-            s.heard(&pane, window, cx);
-            cx.notify()
+        self.wire(&pane, window, cx);
+        Some(pane)
+    }
+
+    /// Hears `pane`'s news and actions for as long as one of this window's tabs holds it.
+    fn wire(&mut self, pane: &Entity<TermPane>, window: &mut Window, cx: &mut Context<Self>) {
+        let held = |s: &Self, id| {
+            s.tabs
+                .iter()
+                .any(|t| t.root.panes().iter().any(|p| p.entity_id() == id))
+        };
+        cx.observe_in(pane, window, move |s, pane, window, cx| {
+            if held(s, pane.entity_id()) {
+                s.heard(&pane, window, cx);
+                cx.notify()
+            }
         })
         .detach();
-        cx.subscribe_in(
-            &pane,
-            window,
-            |s, from, ev: &PaneEvent, window, cx| match ev {
+        cx.subscribe_in(pane, window, move |s, from, ev: &PaneEvent, window, cx| {
+            if !held(s, from.entity_id()) {
+                return;
+            }
+            match ev {
                 PaneEvent::Action(name) => s.act(name, window, cx),
                 news => s.told(from, news, window, cx),
-            },
-        )
+            }
+        })
         .detach();
-        Some(pane)
     }
 
     /// A new tab: on the Rex block `at`, else a new session in the active pane's folder.

@@ -858,6 +858,16 @@ impl Seesaw {
     }
 
     /// Opens a new tab on the Rex block `at`, or a new session in `folder`.
+    /// Tab `i` in a window of its own, its panes and sessions as they are; the last tab stays.
+    pub(super) fn move_to_window(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.len() < 2 || i >= self.tabs.len() {
+            return;
+        }
+        let tab = self.tabs.remove(i);
+        self.select(self.active.min(self.tabs.len() - 1), window, cx);
+        super::window_for(State::default(), Some(tab), cx);
+    }
+
     pub(super) fn tab_in(
         &mut self,
         at: Option<(std::path::PathBuf, String, Option<String>)>,
