@@ -23,7 +23,9 @@ use parallax_style::aliases::{LoopExt as _, PING};
 use parallax_style::layout_id::LayoutIdExt as _;
 use parallax_style::transition::{Props, TransitionExt as _};
 use seesaw_config::{Chord, Platform, Rgb, Side, mix};
-use seesaw_session::{SessionRow, Tuning, default_socket, install_zsh, open_best, reach};
+use seesaw_session::{
+    Layout, SessionRow, Tuning, default_socket, install_zsh, open_best, reach, windows,
+};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -399,24 +401,29 @@ impl Seesaw {
         this
     }
 
-    /// A new pane on its own session: the Rex session `at` names (a server's socket and a session's label or id), or
-    /// the next of ours (`seesaw`, `seesaw-2`, ...) on this machine's Rex; a local shell when there is no Rex.
+    /// A new pane: the Rex session `at` names (a server's socket, a session's label or id, and maybe one of its
+    /// blocks), or a session of its own, the next of ours (`seesaw`, `seesaw-2`, ...) on this machine's Rex; a local
+    /// shell when there is no Rex.
+    ///
+    /// How Seesaw maps onto Rex: tabs and splits made here are sessions of their own, found again by label when
+    /// Seesaw comes back. A session made elsewhere, opened from the sessions menu, comes in whole: each Rex window a
+    /// tab, its splits ours (in equal shares), each block a pane.
     fn open_pane(
         &mut self,
-        at: Option<(PathBuf, String)>,
+        at: Option<(PathBuf, String, Option<String>)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<TermPane>> {
-        let (socket, label) = at.map_or_else(
+        let (socket, label, block) = at.map_or_else(
             || {
                 self.made += 1;
                 let label = match self.made {
                     1 => "seesaw".to_owned(),
                     n => format!("seesaw-{n}"),
                 };
-                (default_socket(), label)
+                (default_socket(), label, None)
             },
-            |(socket, name)| (Some(socket), name),
+            |(socket, name, block)| (Some(socket), name, block),
         );
         let r = &self.look.ui.rex;
         let tuning = Tuning {
@@ -427,7 +434,7 @@ impl Seesaw {
             silence_ms: r.silence_ms,
             connect_ms: r.connect_ms,
         };
-        let pane = open_best(socket, &label, &tuning, 80, 24)
+        let pane = open_best(socket, &label, block.as_deref(), &tuning, 80, 24)
             .inspect_err(|e| log::error!("no session: {e}"))
             .ok()?;
         let (look, chords) = (self.look.clone(), self.chords.clone());
@@ -442,7 +449,7 @@ impl Seesaw {
 
     fn new_tab(
         &mut self,
-        at: Option<(PathBuf, String)>,
+        at: Option<(PathBuf, String, Option<String>)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -706,7 +713,7 @@ impl Seesaw {
                 });
                 match (shown, default_socket()) {
                     (Some(t), _) => self.select(t, window, cx),
-                    (None, Some(socket)) => self.new_tab(Some((socket, id)), window, cx),
+                    (None, Some(socket)) => self.open_session(socket, id, window, cx),
                     (None, None) => {}
                 }
             }
@@ -722,7 +729,7 @@ impl Seesaw {
                         .await;
                     match found {
                         Ok(socket) => {
-                            let at = Some((socket, "seesaw".to_owned()));
+                            let at = Some((socket, "seesaw".to_owned(), None));
                             let _ = this.update_in(cx, |s, window, cx| s.new_tab(at, window, cx));
                         }
                         Err(e) => log::warn!("{}: {e}", host.label),
@@ -814,6 +821,94 @@ impl Seesaw {
             }
         })
         .detach();
+    }
+
+    /// A Rex session made elsewhere, whole: a tab for each of its windows, with its splits and blocks.
+    fn open_session(
+        &mut self,
+        socket: PathBuf,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let link = (self.tabs.iter().flat_map(|t| t.root.panes()))
+            .find_map(|p| p.read(cx).remote().map(|r| r.link.clone()));
+        let Some(link) = link else {
+            return self.new_tab(Some((socket, id, None)), window, cx);
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let wins = link
+                .attach(&id)
+                .await
+                .map(|v| windows(&v))
+                .unwrap_or_default();
+            let _ = this.update_in(cx, |s, window, cx| {
+                let first = s.tabs.len();
+                for w in wins {
+                    let Some(root) = w.layout.and_then(|l| s.grow(&socket, &id, &l, window, cx))
+                    else {
+                        continue;
+                    };
+                    let panes = root.panes();
+                    let focused = (panes.iter())
+                        .find(|p| {
+                            let at = p.read(cx).remote().map(|r| r.at.block.clone());
+                            at.is_some() && at == w.focused
+                        })
+                        .or(panes.first())
+                        .cloned();
+                    if let Some(focused) = focused {
+                        s.tabs.push(Tab {
+                            root,
+                            focused,
+                            zoomed: false,
+                        });
+                    }
+                }
+                match s.tabs.len() > first {
+                    true => s.select(first, window, cx),
+                    false => s.new_tab(Some((socket, id, None)), window, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// A Rex layout as our splits, a pane on each block; runs along one axis merge, as ours do.
+    fn grow(
+        &mut self,
+        socket: &Path,
+        session: &str,
+        layout: &Layout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Split> {
+        match layout {
+            Layout::Block(b) => {
+                let at = (socket.to_owned(), session.to_owned(), Some(b.clone()));
+                self.open_pane(Some(at), window, cx).map(Split::Pane)
+            }
+            Layout::Split {
+                across,
+                before,
+                after,
+            } => {
+                let axis = if *across { Axis::Across } else { Axis::Down };
+                let mut kids: Vec<Split> = [before, after]
+                    .into_iter()
+                    .filter_map(|k| self.grow(socket, session, k, window, cx))
+                    .flat_map(|k| match k {
+                        Split::Run(a, inner) if a == axis => inner,
+                        k => vec![k],
+                    })
+                    .collect();
+                match kids.len() {
+                    0 => None,
+                    1 => kids.pop(),
+                    _ => Some(Split::Run(axis, kids)),
+                }
+            }
+        }
     }
 
     /// The ids of the Rex sessions shown in this window's tabs.

@@ -5,8 +5,9 @@
 //! its client across drops with the welcome's reconnect token and comes back with backoff; a data connection
 //! resumes its stream by byte count, or starts a new one (a fresh snapshot) when the server can't resume it.
 //!
-//! How Seesaw maps onto Rex: a Seesaw tab is a Rex session, labelled `seesaw`, `seesaw-2`, ...; its pane is the
-//! session's focused block. A session made elsewhere opens the same way, by its label or id. Rex windows and splits
+//! How Seesaw maps onto Rex (sessions, windows as tabs, blocks as panes) is written at `open_pane` in the app's
+//! `shell.rs`; `wire::windows` reads a session's view into tabs and splits.
+
 //! inside one session (`session.view`) are read by `Link::view` for the app to follow.
 
 use crate::wire::{self, Next, Route};
@@ -576,9 +577,15 @@ impl Link {
     }
 }
 
-/// The session labelled (or with the id) `name`, made with one shell if missing, attached, its focused block taken
-/// and sized.
-async fn setup(link: &Link, name: &str, cols: u16, rows: u16) -> Result<Block, Error> {
+/// The session labelled (or with the id) `name`, made with one shell if missing, attached, and its `block` (else
+/// its focused one) taken and sized.
+async fn setup(
+    link: &Link,
+    name: &str,
+    block: Option<&str>,
+    cols: u16,
+    rows: u16,
+) -> Result<Block, Error> {
     let list = link.call("session.list", json!({})).await?;
     let found = list["sessions"]
         .as_array()
@@ -602,10 +609,12 @@ async fn setup(link: &Link, name: &str, cols: u16, rows: u16) -> Result<Block, E
     };
     let view = link.attach(&session).await?;
     let active = view["active_window_id"].clone();
-    let block = view["windows"]
+    let focused = view["windows"]
         .as_array()
         .and_then(|w| w.iter().find(|w| w["window_id"] == active).or(w.first()))
-        .and_then(|w| w["focused_block_id"].as_str())
+        .and_then(|w| w["focused_block_id"].as_str());
+    let block = block
+        .or(focused)
         .map(str::to_owned)
         .ok_or_else(|| Error::Protocol("the session has no terminal".into()))?;
     let at = Block { session, block };
@@ -626,12 +635,13 @@ async fn setup(link: &Link, name: &str, cols: u16, rows: u16) -> Result<Block, E
 pub fn open(
     socket: &Path,
     name: &str,
+    block: Option<&str>,
     cols: u16,
     rows: u16,
     tuning: &Tuning,
 ) -> Result<Pane, Error> {
     let link = Link::get(socket, tuning)?;
-    let at = runtime()?.block_on(setup(&link, name, cols, rows))?;
+    let at = runtime()?.block_on(setup(&link, name, block, cols, rows))?;
     let (out_tx, out_rx) = async_channel::unbounded();
     let (in_tx, in_rx) = async_channel::unbounded::<Input>();
     lock(&link.0.blocks).insert(at.block.clone(), out_tx.clone());

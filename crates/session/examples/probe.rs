@@ -4,6 +4,7 @@
 //! (the label defaults to `lane-rex-probe`; use only a session of your own).
 use seesaw_session::{Answers, Backend, Input, Output, Tuning, default_socket, open, open_best};
 use seesaw_vt::{Replies, Term};
+use serde_json::json;
 use std::time::{Duration, Instant};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -15,7 +16,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_or("lane-rex-probe", String::as_str);
     let pane = match args.first().map(String::as_str) {
         Some("local") => open(&Backend::Local { program: None }, cols, rows)?,
-        _ => open_best(default_socket(), label, &Tuning::default(), cols, rows)?,
+        _ => open_best(
+            default_socket(),
+            label,
+            None,
+            &Tuning::default(),
+            cols,
+            rows,
+        )?,
     };
     let replies = if pane.answers == Answers::Us {
         Replies::Send
@@ -102,6 +110,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .await;
             println!("declined: {no:?}");
             break;
+        }
+        // Ours from an earlier run, if one was left.
+        for s in remote.link.sessions().await.unwrap_or_default() {
+            if s.label == "lane-rex-layout" {
+                remote.link.attach(&s.id).await.ok();
+                println!("ended a leftover lane-rex-layout: {:?}", remote.link.end(&s.id).await);
+            }
+        }
+        // A session with two windows, one split, read back as tabs and splits.
+        let shell = json!({"block": {"flavor": "com.superlogical.terminal.shell"}});
+        let made = remote.link.call("session.create", json!({"label": "lane-rex-layout", "initial_windows": [
+            {"window_label": "one", "layout": shell},
+            {"window_label": "two", "layout": {"split": {"direction": "horizontal", "before": shell, "after": shell}}},
+        ]})).await;
+        if let Some(id) = made.ok().and_then(|m| m["session_id"].as_str().map(str::to_owned)) {
+            let view = remote.link.attach(&id).await;
+            for w in view.map(|v| seesaw_session::windows(&v)).unwrap_or_default() {
+                println!("window {}: {:?}", w.label, w.layout);
+            }
+            println!("ended lane-rex-layout: {:?}", remote.link.end(&id).await);
         }
         if label.starts_with("lane-rex-") {
             println!(

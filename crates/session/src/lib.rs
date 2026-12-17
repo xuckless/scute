@@ -10,6 +10,7 @@ pub use local::install_zsh;
 pub use remote::{Colours, Entry, Listing, Remote, SessionRow, Status};
 pub use rex::{Block, Link, Notice, default_socket};
 use std::path::PathBuf;
+pub use wire::{Layout, Window, windows};
 
 /// How the Rex client paces itself. The app fills it from `ui.json` `rex`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,6 +63,8 @@ pub enum Backend {
     Rex {
         socket: PathBuf,
         label: String,
+        /// One block of the session to show, instead of its focused one.
+        block: Option<String>,
         tuning: Tuning,
     },
 }
@@ -138,8 +141,9 @@ pub fn open(backend: &Backend, cols: u16, rows: u16) -> Result<Pane, Error> {
         Backend::Rex {
             socket,
             label,
+            block,
             tuning,
-        } => rex::open(socket, label, cols, rows, tuning),
+        } => rex::open(socket, label, block.as_deref(), cols, rows, tuning),
     }
 }
 
@@ -147,6 +151,7 @@ pub fn open(backend: &Backend, cols: u16, rows: u16) -> Result<Pane, Error> {
 pub fn open_best(
     socket: Option<PathBuf>,
     label: &str,
+    block: Option<&str>,
     tuning: &Tuning,
     cols: u16,
     rows: u16,
@@ -156,6 +161,7 @@ pub fn open_best(
             &Backend::Rex {
                 socket,
                 label: label.to_owned(),
+                block: block.map(str::to_owned),
                 tuning: tuning.clone(),
             },
             cols,

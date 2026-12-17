@@ -216,6 +216,7 @@ fn data_stream_resumes_by_byte_count() {
     let backend = Backend::Rex {
         socket: path.clone(),
         label: "lane-rex-fake".into(),
+        block: None,
         tuning: tuning(),
     };
     let pane = open(&backend, 80, 24).expect("pane");

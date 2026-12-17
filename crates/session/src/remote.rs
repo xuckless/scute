@@ -259,10 +259,4 @@ impl Link {
         .await
         .map(drop)
     }
-
-    /// A session's windows, splits and blocks (`session.view`), with its revision.
-    pub async fn view(&self, session: &str) -> Result<Value, Error> {
-        self.call("session.view", json!({"session_id": session}))
-            .await
-    }
 }

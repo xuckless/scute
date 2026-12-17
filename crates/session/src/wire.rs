@@ -176,6 +176,60 @@ pub fn response(v: &Value) -> (String, Result<Value, Error>) {
     (id, answer)
 }
 
+/// How a Rex window's tiled layer divides between its blocks.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Layout {
+    Block(String),
+    /// `across` puts `before` left of `after`; otherwise above it.
+    Split {
+        across: bool,
+        before: Box<Layout>,
+        after: Box<Layout>,
+    },
+}
+
+/// One Rex window (a tab), from `session.view`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Window {
+    pub id: String,
+    pub label: String,
+    pub focused: Option<String>,
+    /// `None` when its tiled layer is empty.
+    pub layout: Option<Layout>,
+}
+
+fn layout(v: &Value) -> Option<Layout> {
+    if let Some(b) = v["block_id"].as_str() {
+        return Some(Layout::Block(b.to_owned()));
+    }
+    let s = v["split"].as_object()?;
+    Some(Layout::Split {
+        // A direction we don't know draws as horizontal, as the API asks.
+        across: s["direction"] != "vertical",
+        before: Box::new(layout(&s["before"])?),
+        after: Box::new(layout(&s["after"])?),
+    })
+}
+
+/// A session view's windows in order, each with its tiled layout (floating layers aren't shown).
+pub fn windows(view: &Value) -> Vec<Window> {
+    let none = Vec::new();
+    view["windows"]
+        .as_array()
+        .unwrap_or(&none)
+        .iter()
+        .map(|w| Window {
+            id: w["window_id"].as_str().unwrap_or_default().to_owned(),
+            label: w["label"].as_str().unwrap_or_default().to_owned(),
+            focused: w["focused_block_id"].as_str().map(str::to_owned),
+            layout: w["layers"]
+                .as_array()
+                .and_then(|l| l.iter().find(|l| l["kind"] == "tiled").or(l.first()))
+                .and_then(|l| layout(&l["layout"])),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,6 +296,49 @@ mod tests {
         assert!(hello(None).get("reconnect_token").is_none());
         assert_eq!(hello(Some("t1"))["reconnect_token"], "t1");
         assert!(hello(Some(&"x".repeat(64))).to_string().len() < 512);
+    }
+
+    #[test]
+    fn views() {
+        let leaf = |b: &str| json!({"rect": [0, 0, 1, 1], "block_id": b});
+        let split = |d: &str, a: Value, b: Value| json!({"rect": [0, 0, 1, 1], "split": {"split_id": "s", "direction": d, "ratio": 0.5, "before": a, "after": b}});
+        let win = |id: &str, layout: Value| {
+            json!({"window_id": id, "label": id, "focused_block_id": "b1",
+            "layers": [{"layer_id": "l", "kind": "tiled", "bounds": [0, 0, 1, 1], "layout": layout, "blocks": []}]})
+        };
+        let b = |id: &str| Layout::Block(id.into());
+        let s = |across, x, y| Layout::Split {
+            across,
+            before: Box::new(x),
+            after: Box::new(y),
+        };
+        let cases = [
+            (win("w1", leaf("b1")), Some(b("b1"))),
+            (
+                win(
+                    "w2",
+                    split(
+                        "horizontal",
+                        leaf("b1"),
+                        split("vertical", leaf("b2"), leaf("b3")),
+                    ),
+                ),
+                Some(s(true, b("b1"), s(false, b("b2"), b("b3")))),
+            ),
+            (
+                win("w3", split("diagonal", leaf("b1"), leaf("b2"))),
+                Some(s(true, b("b1"), b("b2"))),
+            ),
+            (win("w4", Value::Null), None),
+        ];
+        let view = json!({"windows": cases.iter().map(|(w, _)| w.clone()).collect::<Vec<_>>()});
+        let got = windows(&view);
+        assert_eq!(got.len(), cases.len());
+        for (w, (_, want)) in got.iter().zip(&cases) {
+            assert_eq!(&w.layout, want, "{}", w.id);
+            assert_eq!(w.focused.as_deref(), Some("b1"));
+        }
+        assert!(windows(&json!({})).is_empty());
     }
 
     #[test]
