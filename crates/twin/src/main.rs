@@ -1,8 +1,8 @@
 //! `seesaw-twin out.png [width height scale seconds]`: the real window, drawn offscreen by the wgpu renderer, after
-//! `seconds` of life, then a left click at each `x,y` that follows (logical px). `seesaw-twin roles`: every theme's colour roles as JSON, for design mockups (design/).
+//! `seconds` of life, then a left click at each `x,y` that follows (logical px), `type:words` typed (`;` is Enter), `wait:n` n×20 frames. `seesaw-twin roles`: every theme's colour roles as JSON, for design mockups (design/).
 
 use parallax::gpui::{
-    AppContext as _, HeadlessAppContext, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    AppContext as _, HeadlessAppContext, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     PlatformInput, point, px, size,
 };
 use parallax::widgets::Root;
@@ -60,6 +60,37 @@ fn main() -> anyhow::Result<()> {
         Ok(())
     };
     for at in args.iter().skip(5) {
+        // `type:words` types them into the focused pane, `;` as Enter.
+        if let Some(words) = at.strip_prefix("type:") {
+            for c in words.chars() {
+                let key = match c {
+                    ';' => "enter".to_owned(),
+                    ' ' => "space".to_owned(),
+                    c => c.to_string(),
+                };
+                let keystroke = Keystroke {
+                    key,
+                    key_char: (c != ';').then(|| c.to_string()),
+                    ..Default::default()
+                };
+                let event = PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke,
+                    is_held: false,
+                    prefer_character_input: false,
+                });
+                cx.update_window(window.into(), |_, window, cx| {
+                    window.dispatch_event(event, cx)
+                })?;
+            }
+            frames(&mut cx)?;
+            continue;
+        }
+        if let Some(wait) = at.strip_prefix("wait:") {
+            for _ in 0..wait.parse::<u32>().unwrap_or(1) {
+                frames(&mut cx)?;
+            }
+            continue;
+        }
         let Some((x, y)) = at.split_once(',') else {
             continue;
         };

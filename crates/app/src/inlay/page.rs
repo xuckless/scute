@@ -27,7 +27,7 @@ pub fn draw(lines: &[String], kind: Kind, look: &Look) -> AnyElement {
             .find(|(m, _)| kind == Kind::Diff && l.starts_with(m))
             .map_or(r.ink, |(_, c)| c(r));
         div()
-            .h(px(look.ui.kind.size * look.ui.kind.row))
+            .h(px(look.ui.kind.row))
             .whitespace_nowrap()
             .text_color(hsla(colour))
             .child(SharedString::from(if l.is_empty() {

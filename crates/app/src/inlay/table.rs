@@ -95,7 +95,7 @@ fn grid(
 ) -> AnyElement {
     let r = &look.roles;
     let ui = &look.ui;
-    let row_h = px(ui.kind.size * ui.kind.row);
+    let row_h = px(ui.kind.row);
     let col_w = w / t.head.len().max(1) as f32;
     let sort = show.flag("sort").unwrap_or_default();
     let files = show.kind == Kind::Files;
