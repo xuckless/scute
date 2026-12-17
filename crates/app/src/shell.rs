@@ -5,12 +5,13 @@ use crate::live::{self, Live};
 use crate::look::{Look, caps, hsla};
 use crate::menu::{Place, Row};
 use crate::pane::{PaneEvent, TermPane};
-use crate::programs::{SHELL, STATES, app_icon, first_word, program};
+use crate::programs::{app_icon, first_word};
 use parallax::gpui::{
     Anchor, AnyElement, App, AppContext, Bounds, Context, CornerShape, CustomMaterial, Entity,
     EntityId, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
     ParentElement, Pixels, Render, Role, ShaderId, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Task, Window, WindowBounds, WindowOptions, canvas, div, px, size,
+    Styled, Subscription, Task, Window, WindowBackgroundAppearance, WindowBounds, WindowOptions,
+    canvas, div, px, size,
 };
 use parallax::gpui::{Image, ObjectFit, img, transparent_black};
 use parallax::icons::icon;
@@ -124,8 +125,10 @@ pub struct Seesaw {
     /// The bar menu that's open, if one is.
     menu: Option<Menu>,
     made: usize,
-    /// The frame's material, once registered; `None` draws the frame colour.
+    /// The frame's material, once registered, and the source it was registered from (`Look::frame_shader`);
+    /// `None` draws the frame colour.
     frame_shader: Option<ShaderId>,
+    frame_source: String,
     /// Steps the frame's field (ui.json `backdrop.fps`) while the window is in front.
     _tick: Option<Task<()>>,
     /// Where the body, the sheets and the pill landed last frame (`measure`).
@@ -175,16 +178,28 @@ const ACTIONS: &[(&str, &str, &str, Action)] = &[
         cx.notify()
     }),
     ("tabsPlace", "Move the tabs", "tabs-top", |s, _, cx| {
-        s.side = SIDES
+        let places = &s.look.ui.menu.places;
+        s.side = places
             .iter()
-            .skip_while(|x| **x != s.side)
+            .skip_while(|x| x.side != s.side)
             .nth(1)
-            .copied()
-            .unwrap_or(SIDES[0]);
+            .or(places.first())
+            .map_or(s.side, |p| p.side);
         s.tabs_open = true;
         cx.notify()
     }),
     ("theme", "Next theme", "contrast", |_, _, cx| next_theme(cx)),
+    ("shuffle", "New background", "shuffle", |_, _, cx| {
+        // A seed from the clock through std's random hasher, kept small enough to read and type.
+        use std::hash::BuildHasher as _;
+        let seed = std::collections::hash_map::RandomState::new()
+            .hash_one(std::time::SystemTime::now())
+            % 999_999
+            + 1;
+        if let Err(e) = live::set(cx, "ui/backdrop/seed", seed.into()) {
+            log::warn!("background: {e}");
+        }
+    }),
     ("copy", "Copy", "copy", |s, w, cx| {
         s.with_pane(w, cx, |p, cx| p.copy(cx))
     }),
@@ -200,6 +215,13 @@ const ACTIONS: &[(&str, &str, &str, Action)] = &[
     ("zoomReset", "Actual text size", "", |s, w, cx| {
         s.with_pane(w, cx, |p, cx| p.zoom(0.0, cx))
     }),
+];
+
+/// The bar's menus, by their names in `ui.json` `bar.buttons`.
+const MENUS: &[(&str, Menu)] = &[
+    ("sessions", Menu::Sessions),
+    ("activity", Menu::Activity),
+    ("commands", Menu::Commands),
 ];
 
 /// The bar's menus.
@@ -227,29 +249,6 @@ enum Pick {
     Place(Side),
     Tab(usize),
 }
-
-/// How narrow and how wide the side rail may be dragged.
-const RAIL_MIN: Pixels = g(40.);
-const RAIL_MAX: Pixels = g(120.);
-
-/// The order `tabsPlace` moves the tabs through, and what the sessions menu calls each place.
-const PLACES: [(Side, &str); 3] = [
-    (Side::Top, "Tabs on top"),
-    (Side::Left, "Tabs on the left"),
-    (Side::Right, "Tabs on the right"),
-];
-
-/// The order `tabsPlace` moves the tabs through.
-const SIDES: [Side; 3] = [PLACES[0].0, PLACES[1].0, PLACES[2].0];
-
-/// A pane header's buttons, right to left as read: (icon, action, label). Each acts on its own pane.
-const UTILITIES: &[(&str, &str, &str)] = &[
-    ("split-right", "splitRight", "Split right"),
-    ("split-down", "splitDown", "Split down"),
-    ("window", "newWindow", "New window"),
-    ("expand", "zoomPane", "Zoom"),
-    ("x", "closePane", "Close pane"),
-];
 
 /// The type Seesaw is drawn in, bundled so it looks the same everywhere: Geist Plus for the interface, Geist Mono for
 /// the grid, Symbols Nerd Font for the prompt's icons (SIL OFL 1.1 and MIT, assets/fonts).
@@ -294,9 +293,17 @@ pub fn open(cx: &mut App) {
 
 /// Opens one more Seesaw window.
 fn window_for(cx: &mut App) {
-    let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
+    let w = &live::design(cx).ui.window;
+    // A see-through frame lets the desktop show, blurred where the compositor can (`window.blur`).
+    let background = match (w.opacity < 1., w.blur) {
+        (false, _) => WindowBackgroundAppearance::Opaque,
+        (true, false) => WindowBackgroundAppearance::Transparent,
+        (true, true) => WindowBackgroundAppearance::Blurred,
+    };
+    let bounds = Bounds::centered(None, size(px(w.width), px(w.height)), cx);
     let options = WindowChrome::Client.options(WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_background: background,
         app_id: Some("dev.seesaw.Seesaw".into()),
         ..Default::default()
     });
@@ -338,6 +345,7 @@ impl Seesaw {
         let look = Look::new(live::design(cx), window.scale_factor());
         look.apply(cx);
         let side = look.ui.tabs.side;
+        let (frame_source, rail_w) = (look.frame_shader(), look.g(look.ui.tabs.rail));
         let mut this = Self {
             chords: chords(&look),
             look,
@@ -345,15 +353,16 @@ impl Seesaw {
             active: 0,
             side,
             tabs_open: true,
-            rail_w: g(58.),
+            rail_w,
             app_icons: HashMap::new(),
             resizing: false,
             menu: None,
             made: 0,
             frame_shader: cx
-                .register_material_shader(include_str!("shaders/frame.wgsl"))
+                .register_material_shader(&frame_source)
                 .inspect_err(|e| log::warn!("frame shader: {e}"))
                 .ok(),
+            frame_source,
             _tick: None,
             seen: Rc::new(Cell::new([[0.; 4]; 3])),
             _activation: None,
@@ -532,6 +541,14 @@ impl Seesaw {
         self.look = Look::new(live::design(cx), self.look.scale);
         self.look.apply(cx);
         self.chords = chords(&self.look);
+        let source = self.look.frame_shader();
+        if source != self.frame_source {
+            self.frame_shader = cx
+                .register_material_shader(&source)
+                .inspect_err(|e| log::warn!("frame shader: {e}"))
+                .ok();
+            self.frame_source = source;
+        }
         if self.look.ui.tabs.side != side {
             self.side = self.look.ui.tabs.side;
         }
@@ -562,18 +579,20 @@ impl Seesaw {
 
     /// A menu's rows, from what's true now.
     fn menu_rows(&self, menu: Menu, cx: &App) -> Vec<Row<Pick>> {
-        let item = |name: &'static str| {
+        let item = |name: &str| {
             ACTIONS
                 .iter()
                 .find(|(n, ..)| *n == name)
                 .map(|(name, label, glyph, _)| Row::Item {
-                    icon: glyph,
+                    icon: (*glyph).into(),
                     label: (*label).into(),
                     keys: caps(&self.chords, name).join(" "),
                     on: false,
                     pick: Pick::Act(name),
                 })
         };
+        let m = &self.look.ui.menu;
+        let programs = &self.look.ui.programs;
         match menu {
             Menu::Sessions => {
                 let on_rex = self
@@ -581,55 +600,55 @@ impl Seesaw {
                     .iter()
                     .flat_map(|t| t.root.panes())
                     .any(|p| p.read(cx).via() == "rex");
-                let head = if on_rex { "On Rex" } else { "On this computer" };
-                [
-                    Some(Row::Head(head.into())),
-                    item("newTab"),
-                    item("newWindow"),
-                    Some(Row::Line),
-                ]
-                .into_iter()
-                .flatten()
-                .chain(PLACES.iter().map(|(side, label)| Row::Item {
-                    icon: "",
-                    label: (*label).into(),
-                    keys: String::new(),
-                    on: self.side == *side,
-                    pick: Pick::Place(*side),
-                }))
-                .collect()
+                let head = if on_rex { &m.on_rex } else { &m.on_computer };
+                std::iter::once(Row::Head(head.clone().into()))
+                    .chain(m.sessions.iter().filter_map(|n| item(n)))
+                    .chain([Row::Line])
+                    .chain(m.places.iter().map(|place| Row::Item {
+                        icon: SharedString::default(),
+                        label: place.label.clone().into(),
+                        keys: String::new(),
+                        on: self.side == place.side,
+                        pick: Pick::Place(place.side),
+                    }))
+                    .collect()
             }
             Menu::Activity => {
                 let state_of = |t: &Tab| t.focused.read(cx).status.state.clone();
-                let idle = ("", "Idle");
-                STATES
+                programs
+                    .states
                     .iter()
-                    .map(|(s, label, ..)| (*s, *label))
-                    .chain([idle])
+                    .map(|s| (s.state.as_str(), s.label.as_str()))
+                    .chain([("", m.idle.as_str())])
                     .flat_map(|(state, label)| {
-                        let known = |s: &str| STATES.iter().any(|(k, ..)| *k == s);
                         let tabs: Vec<Row<Pick>> = self
                             .tabs
                             .iter()
                             .enumerate()
                             .filter(|(_, t)| {
                                 let s = state_of(t);
-                                s == state || (state.is_empty() && !known(&s))
+                                s == state || (state.is_empty() && programs.state(&s).is_none())
                             })
-                            .map(|(i, t)| Row::Item {
-                                icon: program(&t.focused.read(cx).names().0).1,
-                                label: t.focused.read(cx).names().0.into(),
-                                keys: String::new(),
-                                on: i == self.active,
-                                pick: Pick::Tab(i),
+                            .map(|(i, t)| {
+                                let name = t.focused.read(cx).names().0;
+                                Row::Item {
+                                    icon: programs.of(&first_word(&name)).icon.clone().into(),
+                                    label: name.into(),
+                                    keys: String::new(),
+                                    on: i == self.active,
+                                    pick: Pick::Tab(i),
+                                }
                             })
                             .collect();
-                        let head = (!tabs.is_empty()).then(|| Row::Head(label.into()));
+                        let head = (!tabs.is_empty()).then(|| Row::Head(label.to_owned().into()));
                         head.into_iter().chain(tabs)
                     })
                     .collect()
             }
-            Menu::Commands => ACTIONS.iter().filter_map(|(name, ..)| item(name)).collect(),
+            Menu::Commands if m.commands.is_empty() => {
+                ACTIONS.iter().filter_map(|(name, ..)| item(name)).collect()
+            }
+            Menu::Commands => m.commands.iter().filter_map(|n| item(n)).collect(),
         }
     }
 
@@ -671,54 +690,62 @@ impl Seesaw {
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
-                .gap(g(2.))
+                .gap(px(self.look.ui.pane.gap))
                 .children(kids.iter().map(|k| self.sheets(k, focused, cx)))
                 .into_any_element(),
             Split::Pane(pane) => {
                 let r = &self.look.roles;
                 let ui = &self.look.ui;
+                let pn = &ui.pane;
+                let g = |n: f32| self.look.g(n);
                 let on = pane.entity_id() == focused;
                 let id = pane.entity_id().as_u64();
                 let motion = cx.theme().motion.clone();
                 let hover = cx.theme().motion.hover.clone();
-                let wash = |a: f32| tint(r.ink, if self.look.light { a * 1.6 } else { a });
-                let utilities = UTILITIES.iter().map(|(glyph, action, label)| {
+                let utilities = pn.buttons.iter().enumerate().map(|(i, b)| {
                     let me = pane.clone();
+                    let action = b.act.clone();
                     div()
-                        .id((*action, id))
-                        .size(g(7.))
+                        .id(SharedString::from(format!("pane-button-{id}-{i}")))
+                        .size(g(pn.button))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(g(2.))
+                        .rounded(g(pn.button_radius))
                         .corner_shape(CornerShape::Continuous)
                         .cursor_pointer()
-                        .hover(|d| d.bg(wash(0.08)))
+                        .hover(|d| d.bg(self.look.wash(pn.button_hover)))
                         .role(Role::Button)
-                        .aria_label(*label)
+                        .aria_label(SharedString::from(b.label.clone()))
                         .on_click(cx.listener(move |s, _, window, cx| {
                             cx.stop_propagation();
                             s.focus_pane(me.clone(), window, cx);
-                            s.act(action, window, cx);
+                            s.act(&action, window, cx);
                         }))
-                        .child(icon(*glyph).color(hsla(r.ink3)))
+                        .child(icon(SharedString::from(b.icon.clone())).color(hsla(r.ink3)))
                         .transition(Props::COLORS, hover.clone())
                 });
                 let p = pane.read(cx);
                 let (name, _) = p.names();
-                let program = program(&name);
-                // The header wears the program's top-row colour, so it blends into whatever the program paints.
+                let program = ui.programs.of(&first_word(&name)).icon.clone();
+                // The header wears the program's top-row colour, so it blends into whatever the program paints; as
+                // see-through as the terminal's ground (`pane.opacity`).
                 let ground = p.top_ground().unwrap_or(hsla(r.ground));
+                let see_through = pn.opacity < 1.;
                 let header = div()
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap(g(2.))
-                    .h(g(9.))
-                    .pl(g(3.))
-                    .pr(g(1.))
-                    .bg(ground)
-                    .child(icon(program.1).color(hsla(r.ink3)))
+                    .gap(g(pn.header_gap))
+                    .h(g(pn.header_height))
+                    .pl(g(pn.header_pad[0]))
+                    .pr(g(pn.header_pad[1]))
+                    .bg(if see_through {
+                        ground.opacity(pn.opacity)
+                    } else {
+                        ground
+                    })
+                    .child(icon(SharedString::from(program)).color(hsla(r.ink3)))
                     .child(
                         div()
                             .flex_1()
@@ -727,7 +754,13 @@ impl Seesaw {
                             .text_color(hsla(if on { r.ink } else { r.ink2 }))
                             .child(name),
                     )
-                    .child(div().flex().items_center().gap(px(2.)).children(utilities));
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(pn.button_gap))
+                            .children(utilities),
+                    );
                 let me = pane.clone();
                 let sheet = div()
                     .id(("sheet", id))
@@ -735,15 +768,23 @@ impl Seesaw {
                     .size_full()
                     .flex()
                     .flex_col()
-                    .rounded(px(ui.pane.radius))
+                    .rounded(px(pn.radius))
                     .corner_shape(CornerShape::Continuous)
-                    .bg(hsla(r.ground))
+                    // Solid, or (`pane.opacity` under 1) milky frost over the field, the terminal painting its own
+                    // ground see-through on top (grid.rs), so nothing is painted twice.
+                    .map(|d| {
+                        if see_through {
+                            d.backdrop(self.look.milk(pn.frost))
+                        } else {
+                            d.bg(hsla(r.ground))
+                        }
+                    })
                     .overflow_hidden()
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |s, _, window, cx| s.focus_pane(me.clone(), window, cx)),
                     )
-                    .when(ui.pane.header, |d| d.child(header))
+                    .when(pn.header, |d| d.child(header))
                     .child(
                         div()
                             .relative()
@@ -753,7 +794,7 @@ impl Seesaw {
                             .child(pane.clone()),
                     )
                     // A pane resting out of focus dims a little, as a tiler does (ui.json `pane.restDim`).
-                    .opacity(if on || !ui.pane.rest_dim { 1. } else { 0.86 })
+                    .opacity(if on || !pn.rest_dim { 1. } else { pn.dim })
                     // Focus dims and brightens softly; a split glides the panes to their new places (the layout id
                     // below). Nothing scales or pops: a pane shown again (a tab switch) just appears.
                     .transition(Props::OPACITY, motion.hover.clone());
@@ -817,12 +858,6 @@ const SEEN_BODY: usize = 0;
 const SEEN_SHEET: usize = 1;
 const SEEN_PILL: usize = 2;
 
-/// The grid every gap and inset sits on, logical px: 4 is a whole 5 device px at 1.25x, 4 at 1x, 8 at 2x.
-const GRID: f32 = 4.;
-const fn g(n: f32) -> parallax::gpui::Pixels {
-    px(n * GRID)
-}
-
 impl Render for Seesaw {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Icons are drawn for the window's pixel density: a new density (another screen) redraws them for it.
@@ -838,7 +873,10 @@ impl Render for Seesaw {
         let spatial = theme.motion.fast_spatial.clone();
         let squircle = CornerShape::Continuous;
         let top = self.side == Side::Top;
-        let wash = |a: f32| tint(r.ink, if light { a * 1.6 } else { a });
+        // The grid every gap and inset sits on (`ui.json` `grid`, logical px): 4 is a whole 5 device px at 1.25x.
+        let g = |n: f32| px(n * ui.grid);
+        let wash = |a: f32| tint(r.ink, if light { a * ui.wash.light } else { a });
+        let (tb, bar_ui, programs) = (&ui.tabs, &ui.bar, &ui.programs);
         let round = SharedString::from(ui.kind.round.clone());
         let me = cx.entity().downgrade();
         let milk = |amount: f32| self.look.milk(amount);
@@ -856,23 +894,23 @@ impl Render for Seesaw {
             let p = t.focused.read(cx);
             let on = i == self.active;
             let (name, _) = p.names();
-            let state = STATES.iter().find(|(s, ..)| *s == p.status.state);
-            let (_, program_icon, program_tile) = program(&name);
-            let shell = program_icon == SHELL.1;
-            let tile_colour = state.map_or(program_tile(&r), |(_, _, f, ..)| f(&r));
+            let state = programs.state(&p.status.state);
+            let program = programs.of(&first_word(&name));
+            let shell = program.icon == programs.shell.icon;
+            let tile_colour = r.named(state.map_or(&program.colour, |s| &s.colour));
             let mark = if shell && state.is_none() {
                 r.ink2
             } else {
                 r.ground
             };
             let glyph = match state {
-                Some((.., name, _)) if !name.is_empty() => {
-                    icon(*name).color(hsla(mark)).into_any_element()
-                }
-                Some((.., pings)) => div()
+                Some(s) if !s.icon.is_empty() => icon(SharedString::from(s.icon.clone()))
+                    .color(hsla(mark))
+                    .into_any_element(),
+                Some(s) => div()
                     .relative()
-                    .size(px(6.))
-                    .when(*pings, |d| {
+                    .size(px(tb.dot))
+                    .when(s.pings, |d| {
                         d.child(
                             div()
                                 .absolute()
@@ -885,7 +923,9 @@ impl Render for Seesaw {
                     })
                     .child(div().relative().size_full().rounded_full().bg(hsla(mark)))
                     .into_any_element(),
-                None => icon(program_icon).color(hsla(mark)).into_any_element(),
+                None => icon(SharedString::from(program.icon.clone()))
+                    .color(hsla(mark))
+                    .into_any_element(),
             };
             // A program with its own icon wears it, unless it has a state to show.
             let own = self
@@ -897,8 +937,8 @@ impl Render for Seesaw {
             let tile = div()
                 .relative()
                 .flex_none()
-                .size(g(5.))
-                .rounded(g(1.5))
+                .size(g(tb.tile))
+                .rounded(g(tb.tile_radius))
                 .corner_shape(squircle)
                 .bg(hsla(tile_colour))
                 .flex()
@@ -921,26 +961,30 @@ impl Render for Seesaw {
                     .relative()
                     .flex()
                     .items_center()
-                    .gap(g(2.))
+                    .gap(g(tb.gap))
                     .when(top, |d| {
                         d.flex_1()
                             .min_w_0()
-                            .max_w(g(50.))
-                            .h(g(7.))
-                            .pl(g(1.))
-                            .pr(g(1.))
+                            .max_w(g(tb.max_width))
+                            .h(g(tb.height))
+                            .pl(g(tb.pad[0]))
+                            .pr(g(tb.pad[1]))
                     })
-                    .when(!top, |d| d.h(g(9.)).pl(g(2.)).pr(g(1.5)))
-                    .rounded(g(2.5))
+                    .when(!top, |d| {
+                        d.h(g(tb.side_height))
+                            .pl(g(tb.side_pad[0]))
+                            .pr(g(tb.side_pad[1]))
+                    })
+                    .rounded(g(tb.radius))
                     .corner_shape(squircle)
                     .cursor_pointer()
                     .font_family(round.clone())
                     // Every tab stands on frost of its own, so it reads over the busiest field: quiet ones lightly,
                     // lifting under the pointer; the active one wears the milky pill.
                     .when(!on, |d| {
-                        d.backdrop(milk(0.3))
-                            .hover(|d| d.bg(wash(0.12)))
-                            .active(|d| d.bg(wash(0.16)))
+                        d.backdrop(milk(tb.milk))
+                            .hover(|d| d.bg(wash(tb.hover)))
+                            .active(|d| d.bg(wash(tb.press)))
                     })
                     .role(Role::Tab)
                     .aria_label(SharedString::from(name.clone()))
@@ -956,9 +1000,9 @@ impl Render for Seesaw {
                             div()
                                 .absolute()
                                 .inset_0()
-                                .rounded(g(2.5))
+                                .rounded(g(tb.radius))
                                 .corner_shape(squircle)
-                                .backdrop(milk(0.72).fallback(hsla(r.raised_hover)))
+                                .backdrop(milk(tb.pill).fallback(hsla(r.raised_hover)))
                                 .child(measure(&self.seen, SEEN_PILL))
                                 .layout_id("tab-pill")
                                 .with_transition(spatial.clone()),
@@ -971,7 +1015,7 @@ impl Render for Seesaw {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_color(hsla(r.ink).opacity(if on { 1. } else { 0.78 }))
+                            .text_color(hsla(r.ink).opacity(if on { 1. } else { tb.quiet }))
                             .font_weight(if on {
                                 FontWeight::MEDIUM
                             } else {
@@ -984,15 +1028,15 @@ impl Render for Seesaw {
                             .id(("close", i))
                             .relative()
                             .flex_none()
-                            .size(g(5.))
+                            .size(g(tb.close))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(g(1.5))
+                            .rounded(g(tb.tile_radius))
                             .corner_shape(squircle)
                             .opacity(0.)
                             .group_hover("tab", |d| d.opacity(1.))
-                            .hover(|d| d.bg(wash(0.1)))
+                            .hover(|d| d.bg(wash(tb.close_hover)))
                             .role(Role::Button)
                             .aria_label("Close tab")
                             .on_click(close_tab)
@@ -1008,11 +1052,7 @@ impl Render for Seesaw {
         // The bar's buttons, our own: each on a little frost of its own, so it reads over the busy field. A press on
         // one is its own: it neither moves the window nor, pressed twice, zooms it (the bar zooms on any double click
         // that reaches it). A menu's button stays lit while its menu is open, and the menu hangs from it.
-        let button = |id: &'static str,
-                      glyph: &'static str,
-                      label: &'static str,
-                      press: Press,
-                      cx: &mut Context<Self>| {
+        let button = |i: usize, glyph: &str, label: &str, press: Press, cx: &mut Context<Self>| {
             let open = matches!(press, Press::Open(m, _) if self.menu == Some(m));
             let menu = match press {
                 Press::Open(m, corner) if open => Some(crate::menu::panel(
@@ -1040,22 +1080,22 @@ impl Render for Seesaw {
             };
             let right = matches!(press, Press::Open(_, Anchor::TopRight));
             div()
-                .id(id)
+                .id(("bar-button", i))
                 .relative()
                 .flex_none()
-                .size(g(8.))
+                .size(g(bar_ui.button))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(g(2.5))
+                .rounded(g(bar_ui.radius))
                 .corner_shape(squircle)
-                .backdrop(milk(0.4))
+                .backdrop(milk(bar_ui.milk))
                 .cursor_pointer()
-                .when(open, |d| d.bg(wash(0.12)))
-                .hover(|d| d.bg(wash(0.08)))
-                .active(|d| d.bg(wash(0.14)))
+                .when(open, |d| d.bg(wash(bar_ui.lit)))
+                .hover(|d| d.bg(wash(bar_ui.hover)))
+                .active(|d| d.bg(wash(bar_ui.press)))
                 .role(Role::Button)
-                .aria_label(label)
+                .aria_label(SharedString::from(label.to_owned()))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |s, _, window, cx| {
                     cx.stop_propagation();
@@ -1067,55 +1107,60 @@ impl Render for Seesaw {
                         }
                     }
                 }))
-                .child(icon(glyph).color(hsla(r.ink)))
+                .child(icon(SharedString::from(glyph.to_owned())).color(hsla(r.ink)))
                 .children(menu.map(|m| {
                     div()
                         .absolute()
-                        .top(g(9.))
+                        .top(g(bar_ui.drop))
                         .map(|d| if right { d.right_0() } else { d.left_0() })
                         .child(m)
                 }))
                 .transition(Props::COLORS, hover.clone())
                 .into_any_element()
         };
-        let toggle = button(
-            "tabs-toggle",
-            "sidebar",
-            "Show or hide tabs",
-            Press::Act("tabs"),
-            cx,
+        // The bar's buttons as `ui.json` `bar.buttons` lists them; the tabs (or, down the side, the space) go in at
+        // `bar.stripAt`. A menu hangs from a button's outer corner: right of the tabs, from its right.
+        let mut buttons: Vec<AnyElement> = Vec::new();
+        for (i, b) in bar_ui.buttons.iter().enumerate() {
+            let menu = b.menu.as_ref().map(|m| MENUS.iter().find(|(n, _)| n == m));
+            let act = ACTIONS.iter().find(|(n, ..)| *n == b.act).map(|(n, ..)| *n);
+            let corner = if i < bar_ui.strip_at {
+                Anchor::TopLeft
+            } else {
+                Anchor::TopRight
+            };
+            let press = match (menu, act) {
+                (Some(Some((_, m))), _) => Press::Open(*m, corner),
+                (None, Some(name)) => Press::Act(name),
+                _ => {
+                    log::warn!("bar button {}: no such action or menu", b.label);
+                    continue;
+                }
+            };
+            // Showing or hiding the tabs is for the side rail; along the top they're always there.
+            if top && b.act == "tabs" {
+                continue;
+            }
+            buttons.push(button(i, &b.icon, &b.label, press, cx));
+        }
+        let strip_at = buttons.len().min(
+            bar_ui
+                .buttons
+                .iter()
+                .take(bar_ui.strip_at)
+                .filter(|b| !(top && b.act == "tabs"))
+                .count(),
         );
-        let sessions = button(
-            "sessions",
-            "sessions",
-            "Sessions",
-            Press::Open(Menu::Sessions, Anchor::TopLeft),
-            cx,
-        );
-        let activity = button(
-            "activity",
-            "eye",
-            "What your tabs are doing",
-            Press::Open(Menu::Activity, Anchor::TopRight),
-            cx,
-        );
-        let commands = button(
-            "commands",
-            "command",
-            "Commands",
-            Press::Open(Menu::Commands, Anchor::TopRight),
-            cx,
-        );
-        let new_tab = button("new-tab", "plus", "New tab", Press::Act("newTab"), cx);
+        let after = buttons.split_off(strip_at);
 
         let strip = div()
             .id("tab-strip")
             .flex_1()
             .min_w_0()
-            .h(g(8.))
+            .h(g(tb.strip))
             .flex()
             .items_center()
-            .gap(g(1.))
+            .gap(g(tb.strip_gap))
             .role(Role::TabList)
             .aria_label("Tabs");
         let bar = div()
@@ -1124,9 +1169,8 @@ impl Render for Seesaw {
             .h_full()
             .flex()
             .items_center()
-            .gap(g(1.5))
-            .when(!top, |d| d.child(toggle))
-            .child(sessions)
+            .gap(g(bar_ui.gap))
+            .children(buttons)
             .map(|d| {
                 if top {
                     d.child(strip.children(tabs.drain(..)))
@@ -1134,9 +1178,7 @@ impl Render for Seesaw {
                     d.child(div().flex_1())
                 }
             })
-            .child(activity)
-            .child(commands)
-            .child(new_tab);
+            .children(after);
 
         // Down the side: the tabs on the field, the rail sliding open and shut; what it holds keeps its width, so
         // nothing reflows while it moves.
@@ -1157,7 +1199,7 @@ impl Render for Seesaw {
                         .h_full()
                         .flex()
                         .flex_col()
-                        .gap(g(1.))
+                        .gap(g(tb.rail_gap))
                         .children(tabs),
                 )
                 // Following the pointer while it's dragged; easing only when it opens or shuts.
@@ -1175,7 +1217,7 @@ impl Render for Seesaw {
             div()
                 .id("rail-edge")
                 .flex_none()
-                .w(g(2.))
+                .w(g(tb.rail_edge))
                 .h_full()
                 .cursor_col_resize()
                 .role(Role::Splitter)
@@ -1212,8 +1254,8 @@ impl Render for Seesaw {
             .size_full()
             .flex()
             .when(self.side == Side::Right, |d| d.flex_row_reverse())
-            .px(g(2.))
-            .pb(g(2.))
+            .px(g(ui.window.inset))
+            .pb(g(ui.window.inset))
             .font_family(SharedString::from(ui.kind.text.clone()))
             .text_color(hsla(r.ink))
             .on_key_down(cx.listener(|s, ev: &KeyDownEvent, window, cx| s.key(ev, window, cx)))
@@ -1224,14 +1266,15 @@ impl Render for Seesaw {
                     }
                     // From the body's inner edge on the rail's side to the pointer, less half the edge.
                     let [x, _, w, _] = s.seen.get()[SEEN_BODY];
+                    let (inset, t) = (s.look.ui.window.inset, &s.look.ui.tabs);
                     let at = f32::from(ev.position.x);
-                    let from_left = at - x - f32::from(g(3.));
+                    let from_left = at - x - f32::from(s.look.g(inset + t.rail_edge / 2.));
                     let width = if s.side == Side::Right {
-                        w - f32::from(g(4.)) - from_left
+                        w - f32::from(s.look.g(2. * inset)) - from_left
                     } else {
                         from_left
                     };
-                    s.rail_w = px(width).clamp(RAIL_MIN, RAIL_MAX);
+                    s.rail_w = px(width).clamp(s.look.g(t.rail_min), s.look.g(t.rail_max));
                     cx.notify()
                 }),
             )
@@ -1275,10 +1318,11 @@ impl Render for Seesaw {
                 [-1e4, -1e4, 0., 0.]
             }
         };
-        let light_vignette = if light { [0.0, 0.05] } else { [0.03, 0.24] };
+        let side = |[l, d]: [f32; 2]| if light { l } else { d };
+        let light_vignette = [side(b.glow), side(b.vignette)];
         let frame = self.frame_shader.map(|id| {
             let top_colour = r.frame;
-            let bottom = mix(r.frame, r.ground, 0.65);
+            let bottom = mix(r.frame, r.ground, b.bottom);
             let [t0, t1, t2, _] = rgba(top_colour);
             let [b0, b1, b2, _] = rgba(bottom);
             CustomMaterial::new(id, hsla(top_colour))
@@ -1286,7 +1330,10 @@ impl Render for Seesaw {
                 .param(1, [b0, b1, b2, 1. / b.size.max(1.)])
                 .param(2, [light_vignette[0], light_vignette[1], b.fps, b.drift])
                 // One ink, one grid (the owner's portfolio): dots in the theme's accent, glyphs in its ink.
-                .param(3, tone(mix(top_colour, r.accent, 0.7), b.dot_strength))
+                .param(
+                    3,
+                    tone(mix(top_colour, r.accent, b.dot_tone), b.dot_strength),
+                )
                 .param(4, tone(r.ink, b.glyph_strength))
                 .param(5, [b.dots, b.glyphs, ui.pane.radius, b.shadow])
                 .param(6, local(SEEN_SHEET))

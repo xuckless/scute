@@ -108,12 +108,12 @@ pub fn mix(a: Rgb, b: Rgb, t: f64) -> Rgb {
     from_lab([0, 1, 2].map(|i| x[i] + (y[i] - x[i]) * t))
 }
 /// Walk `c` toward `ink` until it reads at `want`:1 on `on`. This is why a careless theme still works.
-fn legible(c: Rgb, on: Rgb, ink: Rgb, want: f64) -> Rgb {
+fn legible(c: Rgb, on: Rgb, ink: Rgb, want: f64, walk: f64) -> Rgb {
     let mut out = c;
     let mut t = 0.0;
     while t <= 1.0 && contrast(out, on) < want {
         out = mix(c, ink, t);
-        t += 0.05;
+        t += walk.max(0.001);
     }
     out
 }
@@ -167,45 +167,51 @@ const WHITE: Rgb = Rgb([255; 3]);
 const BLACK: Rgb = Rgb([0; 3]);
 
 impl Theme {
-    pub fn is_light(&self) -> bool {
-        lum(self.ground) > 0.3
+    pub fn is_light(&self, d: &Derive) -> bool {
+        lum(self.ground) > d.light_at
     }
 
-    pub fn roles(&self) -> Roles {
-        let light = self.is_light();
-        let pick = |l: f64, d: f64| if light { l } else { d };
+    pub fn roles(&self, d: &Derive) -> Roles {
+        let light = self.is_light(d);
+        let pick = |[l, dk]: [f64; 2]| if light { l } else { dk };
         let strong = if light { BLACK } else { WHITE };
-        let base = legible(self.ink, self.ground, strong, 9.0); // the surfaces step toward an ink that can be read
+        let legible = |c, on, ink, want| legible(c, on, ink, want, d.walk);
+        let base = legible(self.ink, self.ground, strong, d.read); // the surfaces step toward an ink that can be read
         let step = |n: f64| mix(self.ground, base, n);
-        let frame = step(pick(0.1, 0.125));
+        let frame = step(pick(d.frame));
         let raised = if light {
-            mix(self.ground, WHITE, 0.7)
+            mix(self.ground, WHITE, d.raised_light)
         } else {
-            step(0.2)
+            step(d.raised)
         };
-        let worst = if light { step(0.16) } else { raised }; // the surface quiet text has the hardest time on
-        let ink = legible(base, worst, strong, 7.0);
-        let accent = legible(self.accent, self.ground, ink, 4.5);
-        let program = |c: Rgb| legible(c, worst, ink, 4.5);
+        let worst = if light { step(d.worst_light) } else { raised }; // the surface quiet text has the hardest time on
+        let ink = legible(base, worst, strong, d.ink);
+        let accent = legible(self.accent, self.ground, ink, d.accent);
+        let program = |c: Rgb| legible(c, worst, ink, d.program);
         Roles {
             ground: self.ground,
             frame,
             raised,
             ink,
             accent,
-            rest: step(0.035),
-            hover: step(pick(0.16, 0.2)),
-            raised_hover: step(pick(0.07, 0.28)),
-            well: step(pick(0.07, 0.09)),
-            ink2: legible(mix(ink, self.ground, 0.32), worst, ink, 4.6),
-            ink3: legible(mix(ink, self.ground, 0.5), step(0.09), ink, 4.5),
-            line: step(pick(0.16, 0.2)),
+            rest: step(d.rest),
+            hover: step(pick(d.hover)),
+            raised_hover: step(pick(d.raised_hover)),
+            well: step(pick(d.well)),
+            ink2: legible(mix(ink, self.ground, d.ink2_mix), worst, ink, d.ink2),
+            ink3: legible(
+                mix(ink, self.ground, d.ink3_mix),
+                step(d.ink3_on),
+                ink,
+                d.ink3,
+            ),
+            line: step(pick(d.line)),
             on_accent: if contrast(self.ground, accent) > contrast(ink, accent) {
                 self.ground
             } else {
                 ink
             },
-            select: mix(self.ground, accent, 0.26),
+            select: mix(self.ground, accent, d.select),
             red: program(self.red),
             green: program(self.green),
             yellow: program(self.yellow),
@@ -215,14 +221,14 @@ impl Theme {
         }
     }
 
-    /// The 16 ANSI colours programs ask for. Normal colours are the legible roles; bright ones step a fifth
-    /// of the way toward the ink, so they stay in the theme's family. Black and white are the frame and the ink.
-    pub fn ansi(&self) -> [Rgb; 16] {
-        let r = self.roles();
+    /// The 16 ANSI colours programs ask for. Normal colours are the legible roles; bright ones step `d.bright` of
+    /// the way toward the ink, so they stay in the theme's family. Black and white are the frame and the ink.
+    pub fn ansi(&self, d: &Derive) -> [Rgb; 16] {
+        let r = self.roles(d);
         let normal = [
             r.frame, r.red, r.green, r.yellow, r.blue, r.magenta, r.cyan, r.ink2,
         ];
-        let bright = normal.map(|c| mix(c, r.ink, 0.2));
+        let bright = normal.map(|c| mix(c, r.ink, d.bright));
         let mut out = [BLACK; 16];
         out[..8].copy_from_slice(&normal);
         out[8..].copy_from_slice(&bright);
@@ -232,7 +238,88 @@ impl Theme {
     }
 }
 
-/// `ui.json`: type, layout, motion and keys.
+/// The colour roles by their names in the data (`raisedHover`, `accent`, ...).
+const ROLE_NAMES: &[(&str, fn(&Roles) -> Rgb)] = &[
+    ("ground", |r| r.ground),
+    ("frame", |r| r.frame),
+    ("raised", |r| r.raised),
+    ("ink", |r| r.ink),
+    ("accent", |r| r.accent),
+    ("rest", |r| r.rest),
+    ("hover", |r| r.hover),
+    ("raisedHover", |r| r.raised_hover),
+    ("well", |r| r.well),
+    ("ink2", |r| r.ink2),
+    ("ink3", |r| r.ink3),
+    ("line", |r| r.line),
+    ("onAccent", |r| r.on_accent),
+    ("select", |r| r.select),
+    ("red", |r| r.red),
+    ("green", |r| r.green),
+    ("yellow", |r| r.yellow),
+    ("blue", |r| r.blue),
+    ("magenta", |r| r.magenta),
+    ("cyan", |r| r.cyan),
+];
+
+impl Roles {
+    /// The role a data file names; the ink for a name we don't know.
+    pub fn named(&self, name: &str) -> Rgb {
+        ROLE_NAMES
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map_or(self.ink, |(_, f)| f(self))
+    }
+}
+
+/// How nine colours become every role (`Theme::roles`): WCAG contrast targets, and how far each surface steps from
+/// the ground toward the ink. A pair is (light theme, dark theme).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Derive {
+    /// A ground brighter than this (relative luminance) makes a light theme.
+    pub light_at: f64,
+    /// How far each step of a walk toward the ink goes, when a colour reads too faintly.
+    pub walk: f64,
+    /// Contrast the surfaces' base ink must reach on the ground.
+    pub read: f64,
+    /// Contrast the ink must reach on the hardest surface.
+    pub ink: f64,
+    /// Contrast the accent must reach on the ground.
+    pub accent: f64,
+    /// Contrast program colours (red, green...) must reach.
+    pub program: f64,
+    /// Contrast quiet text must reach.
+    pub ink2: f64,
+    /// Contrast ghost text must reach.
+    pub ink3: f64,
+    /// The frame's step from the ground.
+    pub frame: [f64; 2],
+    /// A light theme's raised surface: this much of the way to white.
+    pub raised_light: f64,
+    /// A dark theme's raised surface: this step from the ground.
+    pub raised: f64,
+    /// The surface a light theme's quiet text has the hardest time on.
+    pub worst_light: f64,
+    /// A pane without focus.
+    pub rest: f64,
+    pub hover: [f64; 2],
+    pub raised_hover: [f64; 2],
+    pub well: [f64; 2],
+    /// Quiet text: this much of the way from the ink to the ground.
+    pub ink2_mix: f64,
+    /// Ghost text: this much of the way from the ink to the ground.
+    pub ink3_mix: f64,
+    /// The step ghost text must read on.
+    pub ink3_on: f64,
+    pub line: [f64; 2],
+    /// The selection: this much of the way from the ground to the accent.
+    pub select: f64,
+    /// Bright ANSI colours: this much of the way toward the ink.
+    pub bright: f64,
+}
+
+/// `ui.json`: type, layout, motion and keys. Sizes marked "grid" count `grid` px.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ui {
     /// The colours worn, by name in `themes.json`.
@@ -244,17 +331,220 @@ pub struct Ui {
     pub tabs: Tabs,
     pub pane: Pane,
     pub prompt: Prompt,
-    pub entry: Entry,
     pub inlay: InlayUi,
     pub motion: Motion,
     pub backdrop: Backdrop,
     pub keys: BTreeMap<String, String>,
+    /// The grid every gap, inset and size of the chrome sits on, logical px.
+    pub grid: f32,
+    pub window: WindowUi,
+    pub bar: Bar,
+    pub menu: MenuUi,
+    pub frost: Frost,
+    pub wash: Wash,
+    pub controls: Controls,
+    pub programs: Programs,
+    pub derive: Derive,
+}
+
+/// The window itself.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WindowUi {
+    /// A new window's size, logical px.
+    pub width: f32,
+    pub height: f32,
+    /// Between the window's edge and the sheets (grid).
+    pub inset: f32,
+    /// How much of the frame covers the desktop behind (0..1); 1 is opaque.
+    pub opacity: f32,
+    /// Blur the desktop behind a see-through frame, where the compositor can.
+    pub blur: bool,
+}
+
+/// One bar button: an action to run or a menu to open, its icon and what it's called.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BarButton {
+    pub icon: String,
+    pub label: String,
+    /// The action it runs (a name in `keys`).
+    #[serde(default)]
+    pub act: String,
+    /// The menu it opens instead: `sessions`, `activity` or `commands`.
+    #[serde(default)]
+    pub menu: Option<String>,
+}
+
+/// The bar along the window's top.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Bar {
+    /// Its height, logical px.
+    pub height: f32,
+    /// Its inset from the window's sides, logical px.
+    pub inset: f32,
+    /// Between its buttons (grid).
+    pub gap: f32,
+    /// A button's size (grid).
+    pub button: f32,
+    /// A button's corner (grid).
+    pub radius: f32,
+    /// How milky a button's frost is (0..1).
+    pub milk: f32,
+    /// The ink wash on a button whose menu is open, under the pointer, and pressed.
+    pub lit: f32,
+    pub hover: f32,
+    pub press: f32,
+    /// How far below a button its menu hangs (grid).
+    pub drop: f32,
+    /// Where the tabs (or the space when they're down the side) go among the buttons; a menu from a button before
+    /// them hangs to the right, after them to the left.
+    pub strip_at: usize,
+    /// The buttons, left to right. The `tabs` action's button shows only while the tabs are down the side.
+    pub buttons: Vec<BarButton>,
+}
+
+/// One row of the sessions menu's places for the tabs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Place {
+    pub side: Side,
+    pub label: String,
+}
+
+/// Our menus (`menu.rs`): sizes, and what the bar's menus hold.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MenuUi {
+    /// A row's height, and a heading's (grid).
+    pub row: f32,
+    pub head: f32,
+    /// A row's inset from the panel's sides, and between its icon, words and keys (grid).
+    pub pad_x: f32,
+    pub gap: f32,
+    /// A row's corner (grid).
+    pub radius: f32,
+    /// The ink wash on a row under the pointer, and pressed.
+    pub hover: f32,
+    pub press: f32,
+    /// How strong a hairline between groups is, and the room above/below and beside it (grid).
+    pub line: f32,
+    pub line_around: [f32; 2],
+    /// The icon's box (grid).
+    pub icon: f32,
+    /// The panel's narrowest and widest (grid).
+    pub width: [f32; 2],
+    /// The panel's inset, its corner, and its room from the window's edge (grid).
+    pub pad: f32,
+    pub corner: f32,
+    pub margin: f32,
+    /// How milky the panel's frost is (0..1).
+    pub milk: f32,
+    /// How much smaller headings and keys are than the text, px.
+    pub smaller: f32,
+    /// The actions under the sessions menu's heading.
+    pub sessions: Vec<String>,
+    /// The commands menu's actions, in order; empty lists every action.
+    pub commands: Vec<String>,
+    /// Where the tabs can go: the order `tabsPlace` moves through, and the sessions menu's rows.
+    pub places: Vec<Place>,
+    /// The sessions menu's heading, on Rex and on this computer, and the activity menu's heading for idle tabs.
+    pub on_rex: String,
+    pub on_computer: String,
+    pub idle: String,
+}
+
+/// The flat milky frost every floating surface wears (`Look::milk`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Frost {
+    /// Blur radius, logical px.
+    pub blur: f32,
+    pub bezel: f32,
+    /// Index of refraction; 1 bends nothing.
+    pub ior: f32,
+    pub dispersion: f32,
+    pub shine: f32,
+    pub edge: f32,
+    pub shadow: f32,
+    /// How far the frost's tint goes from the raised hover colour toward the ink.
+    pub tint: f64,
+}
+
+/// Washes of ink: the highlights on frost and field.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Wash {
+    /// Every wash is this many times stronger on a light theme.
+    pub light: f32,
+    /// Parallax's highlight token, dark and light.
+    pub highlight: f32,
+    pub highlight_light: f32,
+}
+
+/// What Parallax still draws for us (the window controls), on our grid.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Controls {
+    /// Small, medium and large controls: (height, side padding), grid.
+    pub sizes: [[f32; 2]; 3],
+    pub gap: f32,
+    pub icon: f32,
+    /// The smallest target a pointer gets, and how far an overlay sits off what opened it (grid).
+    pub touch: f32,
+    pub overlay: f32,
+    /// Small, medium and large corners (grid).
+    pub radius: [f32; 3],
+}
+
+/// A tab state by the program's own word (OSC 7501 or Rex).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct State {
+    pub state: String,
+    /// What the activity menu calls it.
+    pub label: String,
+    /// Its tile's colour role.
+    pub colour: String,
+    /// Its icon; empty is a dot.
+    pub icon: String,
+    /// Whether the dot pings.
+    pub pings: bool,
+}
+
+/// A program by the first word of its tab title.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Program {
+    pub name: String,
+    pub icon: String,
+    /// Its tile's colour role.
+    pub colour: String,
+}
+
+/// What a tab shows of its program.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Programs {
+    /// The states a tab can show; add a row to show a new one.
+    pub states: Vec<State>,
+    /// The programs we know; anything else is a shell.
+    pub known: Vec<Program>,
+    pub shell: Program,
+}
+
+impl Programs {
+    /// The program a tab title runs (its first word); the shell for anything we don't know.
+    pub fn of(&self, first_word: &str) -> &Program {
+        self.known
+            .iter()
+            .find(|p| p.name == first_word)
+            .unwrap_or(&self.shell)
+    }
+    pub fn state(&self, state: &str) -> Option<&State> {
+        self.states.iter().find(|s| s.state == state)
+    }
 }
 
 /// The frame's living background (`shaders/frame.wgsl`): a cloud field, dithered where thin and ASCII where dense.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Backdrop {
+    /// Which field: 0 is the shipped one; any other number grows another (`Field::from_seed`).
+    pub seed: u64,
     /// Steps of time per second; 0 holds it still (as does reduce motion).
     pub fps: f32,
     /// How far the field drifts, logical px per second.
@@ -271,7 +561,156 @@ pub struct Backdrop {
     pub sheet_dots: f32,
     /// How dark the traced shadows fall on the frame (0..1).
     pub shadow: f32,
+    /// The light from above the frame's top, (light theme, dark theme).
+    pub glow: [f32; 2],
+    /// How dark the frame's corners go, (light theme, dark theme).
+    pub vignette: [f32; 2],
+    /// The frame's bottom colour: this much of the way from the frame to the ground.
+    pub bottom: f64,
+    /// The dots' colour: this much of the way from the frame to the accent.
+    pub dot_tone: f64,
+    /// The field's shape, each value set by hand here or grown from the seed when left out.
+    #[serde(default)]
+    pub field: FieldOverride,
+    pub shader: Shader,
 }
+
+/// The shader's fixed constants.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Shader {
+    /// A glyph's cell (glyph pixels): 5 x 6 drawn, the rest spacing.
+    pub cell: [f32; 2],
+    /// Blocks per glyph pixel.
+    pub glyph_pixel: f32,
+    /// How high the sheet and the tab pill float (logical px), the pill's corner, and how much light the pill stops.
+    pub sheet_height: f32,
+    pub pill_height: f32,
+    pub pill_radius: f32,
+    pub pill_stops: f32,
+    /// Toward the light (x right, y down, z up), and how wide it is.
+    pub light: [f32; 3],
+    pub spread: f32,
+    /// Rays traced toward the light and over the sky, per pixel.
+    pub key_rays: u32,
+    pub sky_rays: u32,
+    /// How much of the shade is the key light's, and the sky's.
+    pub shares: [f32; 2],
+    /// How fast glyphs climb the ramp with density.
+    pub glyph_gain: f32,
+    /// A glyph's strength: the faintest, and what density adds on top.
+    pub glyph_tone: [f32; 2],
+    /// The most of the frame dots may cover (0..1).
+    pub coverage: f32,
+}
+
+/// The field's shape. Each is grown from the seed (`Field::from_seed`) unless set here.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FieldOverride {
+    pub lattice: Option<[f32; 3]>,
+    pub turn: Option<[f32; 2]>,
+    pub lacunarity: Option<f32>,
+    pub shift: Option<[f32; 2]>,
+    pub warp: Option<[f32; 2]>,
+    pub drift: Option<[f32; 2]>,
+    pub ramp: Option<usize>,
+}
+
+/// The field's shape, as the shader takes it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Field {
+    /// The noise lattice's hash: two scales and an offset.
+    pub lattice: [f32; 3],
+    /// How far each octave turns, as (cos, sin).
+    pub turn: [f32; 2],
+    /// How much finer each octave is.
+    pub lacunarity: f32,
+    /// How far each octave moves.
+    pub shift: [f32; 2],
+    /// How hard the domain warps, first pass and second.
+    pub warp: [f32; 2],
+    /// Which way the field drifts (x, y), per unit of `drift`.
+    pub drift: [f32; 2],
+    /// Which glyph ramp the dense parts are drawn in (`RAMPS`).
+    pub ramp: usize,
+}
+
+/// Glyph ramps, lightest to densest: ten 5 x 6 glyphs, a bit a pixel, row by row from the top, left pixel highest.
+pub const RAMPS: [[u32; 10]; 3] = [
+    // . : - = + * # and friends: the shipped one.
+    [
+        0, 4194304, 4194432, 14336, 459200, 145536, 4897444, 11512810, 20288345, 520838702,
+    ],
+    // Dots that grow into rings, then blocks.
+    [
+        0, 4096, 12672, 405504, 469440, 473536, 15255086, 15592896, 15396526, 33554431,
+    ],
+    // Slashes that cross into hatching.
+    [
+        0, 4194304, 8521728, 17043521, 581052960, 18157905, 18185553, 22369621, 20615865, 33226431,
+    ],
+];
+
+impl Field {
+    /// The field a seed grows. Seed 0 is the shipped field exactly; any other seed picks every value from a hash
+    /// of the seed, within ranges that keep the field a cloud (not stripes, not noise).
+    pub fn from_seed(seed: u64) -> Field {
+        if seed == 0 {
+            return Field {
+                lattice: [0.1031, 0.1030, 33.33],
+                turn: [0.8, 0.6],
+                lacunarity: 2.03,
+                shift: [17.1, 9.2],
+                warp: [3.5, 3.0],
+                drift: [1.0, 0.35],
+                ramp: 0,
+            };
+        }
+        // splitmix64: each call a new well-mixed number from the seed, as a fraction in 0..1.
+        let mut state = seed;
+        let mut next = move || {
+            state = state.wrapping_add(0x9e3779b97f4a7c15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+            ((z ^ (z >> 31)) >> 40) as f32 / (1u64 << 24) as f32
+        };
+        let mut within = |lo: f32, hi: f32| lo + (hi - lo) * next();
+        let angle = within(0.0, std::f32::consts::TAU);
+        let lattice = [within(0.08, 0.13), within(0.08, 0.13), within(19.0, 47.0)];
+        let turn = within(0.45, 0.85);
+        let turn = [turn.cos(), turn.sin()];
+        let lacunarity = within(1.9, 2.2);
+        let shift = [within(-20.0, 20.0), within(-20.0, 20.0)];
+        let warp = [within(2.2, 4.2), within(2.0, 3.6)];
+        let ramp = (within(0.0, RAMPS.len() as f32) as usize).min(RAMPS.len() - 1);
+        Field {
+            lattice,
+            turn,
+            lacunarity,
+            shift,
+            warp,
+            drift: [angle.cos(), angle.sin()],
+            ramp,
+        }
+    }
+
+    /// The seed's field with what `o` sets by hand.
+    pub fn new(seed: u64, o: &FieldOverride) -> Field {
+        let f = Field::from_seed(seed);
+        Field {
+            lattice: o.lattice.unwrap_or(f.lattice),
+            turn: o.turn.unwrap_or(f.turn),
+            lacunarity: o.lacunarity.unwrap_or(f.lacunarity),
+            shift: o.shift.unwrap_or(f.shift),
+            warp: o.warp.unwrap_or(f.warp),
+            drift: o.drift.unwrap_or(f.drift),
+            ramp: o.ramp.unwrap_or(f.ramp).min(RAMPS.len() - 1),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Type {
@@ -292,38 +731,92 @@ pub enum Side {
     Right,
     Top,
 }
+/// The tabs: along the top in a row, or down the side in a rail. Sizes in grid units.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Tabs {
     pub side: Side,
-    pub cols: u16,
-    pub last_line: bool,
-    pub answer_here: bool,
+    /// A tab's height along the top, and down the side.
+    pub height: f32,
+    pub side_height: f32,
+    /// The widest a tab along the top gets.
+    pub max_width: f32,
+    /// A tab's inset, left and right, along the top and down the side.
+    pub pad: [f32; 2],
+    pub side_pad: [f32; 2],
+    /// Between a tab's tile, title and close button.
+    pub gap: f32,
+    /// A tab's corner.
+    pub radius: f32,
+    /// How milky a quiet tab's frost is, and the active tab's pill (0..1).
+    pub milk: f32,
+    pub pill: f32,
+    /// The ink wash on a quiet tab under the pointer, and pressed.
+    pub hover: f32,
+    pub press: f32,
+    /// How strongly a quiet tab's title shows (0..1).
+    pub quiet: f32,
+    /// The program's tile, and its corner.
+    pub tile: f32,
+    pub tile_radius: f32,
+    /// A state's dot, logical px.
+    pub dot: f32,
+    /// The close button, and its wash under the pointer.
+    pub close: f32,
+    pub close_hover: f32,
+    /// The row of tabs along the top: its height and the gap between tabs.
+    pub strip: f32,
+    pub strip_gap: f32,
+    /// The side rail: its width at first, narrowest and widest, its dragged edge, the gap between its tabs.
+    pub rail: f32,
+    pub rail_min: f32,
+    pub rail_max: f32,
+    pub rail_edge: f32,
+    pub rail_gap: f32,
 }
+/// One pane header button: its icon, the action it runs on its pane, and its label.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PaneButton {
+    pub icon: String,
+    pub act: String,
+    pub label: String,
+}
+/// A terminal pane on its sheet. Sizes in grid units unless marked px.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Pane {
+    /// Between split panes, logical px.
     pub gap: f32,
+    /// The sheet's corner, logical px.
     pub radius: f32,
-    pub pad: f32,
+    /// The header row above the terminal.
     pub header: bool,
+    /// A pane without focus dims, to `dim` (0..1).
     pub rest_dim: bool,
+    pub dim: f32,
+    /// How much the terminal's own ground covers the frame behind it (0..1); below 1 the field shows through
+    /// milky frost. Text and coloured cells stay solid.
+    pub opacity: f32,
+    /// How milky that frost is (0..1).
+    pub frost: f32,
+    /// The header's height, the gap between its parts, its inset left and right.
+    pub header_height: f32,
+    pub header_gap: f32,
+    pub header_pad: [f32; 2],
+    /// A header button's size and corner, the gap between buttons (logical px), its wash under the pointer.
+    pub button: f32,
+    pub button_radius: f32,
+    pub button_gap: f32,
+    pub button_hover: f32,
+    /// The header's buttons, left to right.
+    pub buttons: Vec<PaneButton>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Prompt {
-    pub place: String,
     pub caret: String,
     pub glide: f32,
     /// How long the caret shows, then hides (ms); 0 keeps it still.
     pub blink: f32,
-    pub suggest: u16,
-}
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Entry {
-    pub gap: f32,
-    pub sticky_command: bool,
-    pub times: bool,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
