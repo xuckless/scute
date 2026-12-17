@@ -87,7 +87,7 @@ fn offer_line_names_what_was_found() {
 #[test]
 fn configs_come_from_the_data_and_the_theme() {
     let design = Design::defaults().expect("design");
-    let roles = design.themes[0].roles();
+    let roles = design.themes[0].roles(&design.ui.derive);
     let toml = starship_toml(&design.shell, &roles);
     assert!(toml.contains(
         "format = \"$directory$git_branch$git_status$cmd_duration$line_break$character\""
@@ -119,7 +119,12 @@ fn kit_switches_and_goes_away_whole() {
     let data = scratch("data");
     assert_eq!(state(&data), State::Missing);
     std::fs::create_dir_all(data.join("kit")).expect("kit");
-    repaint(&design.shell, &design.themes[0].roles(), &data).expect("repaint");
+    repaint(
+        &design.shell,
+        &design.themes[0].roles(&design.ui.derive),
+        &data,
+    )
+    .expect("repaint");
     assert_eq!(state(&data), State::Off);
     switch(&data, true).expect("on");
     assert_eq!(state(&data), State::On);
@@ -198,7 +203,12 @@ fn agents_set_up_and_come_out_in_a_scratch_home() {
 fn installs_the_pinned_tools_for_real() {
     let design = Design::defaults().expect("design");
     let data = scratch("install");
-    install(&design.shell, &design.themes[0].roles(), &data).expect("install");
+    install(
+        &design.shell,
+        &design.themes[0].roles(&design.ui.derive),
+        &data,
+    )
+    .expect("install");
     assert_eq!(state(&data), State::On);
     for tool in ["starship", "sheldon"] {
         let out = std::process::Command::new(data.join("kit/bin").join(tool))

@@ -9,8 +9,8 @@ use crate::look::{Look, hsla};
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
     AnyElement, App, BorrowAppContext as _, CornerShape, EntityId, FontWeight, Global,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Role, SharedString,
-    StatefulInteractiveElement, Styled, div, px,
+    InteractiveElement, IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement,
+    Styled, div, px,
 };
 use parallax::icons::icon;
 use seesaw_kit::{self as kit, Answer};
@@ -45,11 +45,6 @@ pub struct Offers {
     found: HashMap<String, Option<SharedString>>,
 }
 impl Global for Offers {}
-
-const GRID: f32 = 4.;
-const fn g(n: f32) -> Pixels {
-    px(GRID * n)
-}
 
 /// Starts the card and keeps Starship's palette in step with the theme.
 pub fn follow(cx: &mut App) {
@@ -182,20 +177,22 @@ pub fn row(
     }
     let words = live::design(cx).shell.card.clone();
     let r = &look.roles;
+    let m = &look.ui.menu;
+    let g = |n: f32| look.g(n);
     let size = px(look.ui.kind.size);
-    let wash = |a: f32| hsla(r.ink).opacity(if look.light { a * 1.6 } else { a });
+    let wash = |a: f32| look.wash(a);
     let squircle = CornerShape::Continuous;
     let line = |glyph: &'static str, text: SharedString| {
         div()
-            .h(g(7.))
-            .px(g(2.))
+            .h(g(m.row))
+            .px(g(m.pad_x))
             .flex()
             .items_center()
-            .gap(g(2.))
+            .gap(g(m.gap))
             .child(
                 div()
                     .flex_none()
-                    .size(g(4.))
+                    .size(g(m.icon))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -216,15 +213,15 @@ pub fn row(
         div()
             .id(id)
             .flex_none()
-            .h(g(7.))
-            .px(g(2.))
+            .h(g(m.row))
+            .px(g(m.pad_x))
             .flex()
             .items_center()
-            .rounded(g(2.))
+            .rounded(g(m.radius))
             .corner_shape(squircle)
             .cursor_pointer()
-            .hover(|d| d.bg(wash(0.08)))
-            .active(|d| d.bg(wash(0.14)))
+            .hover(|d| d.bg(wash(m.hover)))
+            .active(|d| d.bg(wash(m.press)))
             .role(Role::Button)
             .aria_label(SharedString::from(label.clone()))
             .text_color(hsla(if main { r.accent } else { r.ink2 }))
@@ -296,16 +293,16 @@ pub fn row(
     Some(
         div()
             .absolute()
-            .left(g(2.))
-            .right(g(2.))
-            .bottom(g(2.))
+            .left(g(m.margin))
+            .right(g(m.margin))
+            .bottom(g(m.margin))
             .occlude()
-            .p(g(1.))
+            .p(g(m.pad))
             .flex()
             .flex_col()
-            .rounded(g(3.))
+            .rounded(g(m.corner))
             .corner_shape(squircle)
-            .backdrop(look.milk(0.72))
+            .backdrop(look.milk(m.milk))
             .text_size(size)
             .children(rows)
             .into_any_element(),

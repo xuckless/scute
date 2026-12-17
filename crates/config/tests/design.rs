@@ -1,4 +1,4 @@
-use seesaw_config::{Allow, Design, Rgb, contrast};
+use seesaw_config::{Allow, Design, Field, FieldOverride, RAMPS, Rgb, contrast};
 
 #[test]
 fn roles_match_derive_ts() {
@@ -8,7 +8,7 @@ fn roles_match_derive_ts() {
     let design = Design::defaults().unwrap();
     assert_eq!(design.themes.len(), golden.as_object().unwrap().len());
     for theme in &design.themes {
-        let ours = serde_json::to_value(theme.roles()).unwrap();
+        let ours = serde_json::to_value(theme.roles(&design.ui.derive)).unwrap();
         for (role, want) in golden[&theme.name].as_object().unwrap() {
             let got = ours[role]
                 .as_str()
@@ -25,8 +25,9 @@ fn roles_match_derive_ts() {
 
 #[test]
 fn every_theme_reads() {
-    for theme in &Design::defaults().unwrap().themes {
-        let r = theme.roles();
+    let design = Design::defaults().unwrap();
+    for theme in &design.themes {
+        let r = theme.roles(&design.ui.derive);
         let rows = [
             ("ink on ground", r.ink, r.ground, 7.0),
             ("ink on raised", r.ink, r.raised, 7.0),
@@ -43,7 +44,7 @@ fn every_theme_reads() {
                 contrast(a, b)
             );
         }
-        let ansi = theme.ansi();
+        let ansi = theme.ansi(&design.ui.derive);
         assert_eq!(ansi[15], r.ink, "{}: bright white is the ink", theme.name);
     }
 }
@@ -66,7 +67,7 @@ fn colours_parse() {
 #[test]
 fn trust_overrides_per_host() {
     let trust = r#"{"local_files":"show","remote_images":"click","web_pages":"click","video":"click",
-        "controls":"click","follow_links":"click","hosts":{"lab":{"web_pages":"show"},"prod":{"local_files":"never"}}}"#;
+        "controls":"click","follow_links":"click","clipboard_write":"show","clipboard_read":"never","hosts":{"lab":{"web_pages":"show"},"prod":{"local_files":"never"}}}"#;
     let d = Design::defaults().unwrap();
     let design = Design::parse(
         seesaw_config::DEFAULT_THEMES,
@@ -309,4 +310,45 @@ fn icons_keep_to_their_grid() {
             assert!((0.0..=icons.grid).contains(&n), "{name}: {n} off the grid");
         }
     }
+}
+
+#[test]
+fn seeds_grow_fields() {
+    // Seed 0 is the shipped field, number for number (the shader's constants before seeds).
+    let shipped = Field::from_seed(0);
+    assert_eq!(shipped.lattice, [0.1031, 0.1030, 33.33]);
+    assert_eq!((shipped.turn, shipped.lacunarity), ([0.8, 0.6], 2.03));
+    assert_eq!((shipped.shift, shipped.warp), ([17.1, 9.2], [3.5, 3.0]));
+    assert_eq!((shipped.drift, shipped.ramp), ([1.0, 0.35], 0));
+    // Any other seed: the same every time, different from its neighbours, every value inside its range.
+    let mut ramps = std::collections::BTreeSet::new();
+    for seed in 1..200u64 {
+        let f = Field::from_seed(seed);
+        assert_eq!(f, Field::from_seed(seed));
+        assert_ne!(f, Field::from_seed(seed + 1));
+        let [c, s] = f.turn;
+        assert!(
+            (c * c + s * s - 1.0).abs() < 1e-4 && (0.449..=0.851).contains(&s.atan2(c)),
+            "{seed} turn"
+        );
+        assert!((1.9..=2.2).contains(&f.lacunarity), "{seed} lacunarity");
+        assert!(
+            (2.2..=4.2).contains(&f.warp[0]) && (2.0..=3.6).contains(&f.warp[1]),
+            "{seed} warp"
+        );
+        assert!(
+            f.lattice[..2].iter().all(|l| (0.08..=0.13).contains(l)),
+            "{seed} lattice"
+        );
+        assert!(f.ramp < RAMPS.len());
+        ramps.insert(f.ramp);
+    }
+    assert_eq!(ramps.len(), RAMPS.len(), "every ramp is some seed's");
+    // A value set by hand wins over the seed's.
+    let o = FieldOverride {
+        warp: Some([1.0, 1.0]),
+        ..FieldOverride::default()
+    };
+    assert_eq!(Field::new(7, &o).warp, [1.0, 1.0]);
+    assert_eq!(Field::new(7, &o).turn, Field::from_seed(7).turn);
 }

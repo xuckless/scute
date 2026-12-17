@@ -6,6 +6,10 @@
     "pitch": "Seesaw works best with Starship and Sheldon",
     "switch": "Switch",
     "later": "Not now",
+    "working": "Setting up Starship and Sheldon",
+    "failed": "Couldn't set up the shell: {why}",
+    "go": "Go ahead",
+    "cancel": "Cancel",
     "join": ", "
   },
   "names": {
