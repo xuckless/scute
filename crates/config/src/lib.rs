@@ -851,6 +851,8 @@ pub struct Wallpaper {
     pub most: u32,
     /// The longest side of a thumbnail, px.
     pub thumb: u32,
+    /// A thumbnail's side in settings, grid units.
+    pub shelf: f32,
     /// The quality imported stills are saved at (JPEG, 1..100).
     pub quality: u8,
     /// The file kinds the picker offers and a drop takes, by extension.

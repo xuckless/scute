@@ -5,9 +5,15 @@
 //! off. GPUI's `img` draws it under the frame; the frame's shader reads it through `backdrop`, blurs, greys and dims
 //! it there, and draws the field's dots and the traced shadows over it (`Look::frame_shader`).
 
+use crate::look::{Look, hsla};
 use crate::live;
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader};
-use parallax::gpui::{App, Bounds, PathFilter, Pixels, Size, Window, point, px, size};
+use parallax::gpui::prelude::FluentBuilder as _;
+use parallax::gpui::{
+    AnyElement, App, Bounds, CornerShape, InteractiveElement, IntoElement, MouseButton, ObjectFit,
+    ParentElement, PathFilter, Pixels, Size, StatefulInteractiveElement, Styled, StyledImage, Window,
+    div, img, point, px, size,
+};
 use parallax_system::{FilePick, FileSource, pick_files};
 use seesaw_config::{Fit, Source, Wallpaper};
 use std::hash::Hasher;
@@ -101,6 +107,47 @@ pub fn next(cx: &mut App) {
     if let Some(p) = all.get(next) {
         show(Some(p), cx)
     }
+}
+
+/// The library as a row of thumbnails under the settings' file row: a press shows one, the secondary button takes
+/// it out of the library. A picture that can't be shown says why beside them.
+pub fn shelf(look: &Look) -> AnyElement {
+    let (w, r) = (&look.ui.wallpaper, &look.roles);
+    let side = look.g(w.shelf);
+    let why = match shown(w) {
+        Shown::Broken(why) => Some(why),
+        _ => None,
+    };
+    let chosen = (w.source == Source::Picture).then(|| PathBuf::from(&w.file));
+    let thumbs = pictures().into_iter().filter_map(|p| Some((thumb(&p)?, p)));
+    div()
+        .flex()
+        .flex_wrap()
+        .gap(look.g(2.))
+        .pb(look.g(2.))
+        .pr(look.g(4.))
+        .justify_end()
+        .children(thumbs.enumerate().map(|(i, (small, p))| {
+            let on = chosen.as_ref() == Some(&p);
+            let (shows, goes) = (p.clone(), p);
+            div()
+                .id(("wallpaper", i))
+                .size(side)
+                .rounded(look.g(2.))
+                .corner_shape(CornerShape::Continuous)
+                .overflow_hidden()
+                .when(on, |d| d.border_1().border_color(hsla(r.accent)))
+                .child(img(small).size_full().object_fit(ObjectFit::Cover))
+                .on_click(move |_, _, cx| show(Some(&shows), cx))
+                .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                    if on {
+                        show(None, cx)
+                    }
+                    delete(&goes)
+                })
+        }))
+        .children(why.map(|why| div().text_color(hsla(r.ink3)).child(why)))
+        .into_any_element()
 }
 
 /// The library: `$XDG_DATA_HOME/seesaw/wallpapers`, else `~/.local/share/...`, or `%APPDATA%\seesaw\wallpapers`.

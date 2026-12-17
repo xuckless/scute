@@ -812,6 +812,7 @@ impl Settings {
                         .into_any_element(),
                 )
             }
+            _ if row.path == "ui/wallpaper/file" => Some(crate::wallpaper::shelf(look)),
             _ => None,
         }
     }
