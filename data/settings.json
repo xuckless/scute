@@ -7,7 +7,7 @@
     {"path": "ui/tabs", "name": "Tabs", "icon": "tabs-top", "also": ["ui/activity"]},
     {"path": "ui/keys", "name": "Shortcuts", "icon": "keyboard"},
     {"path": "terminal", "name": "Terminal", "icon": "terminal", "also": ["ui/prompt", "ui/cursor", "ui/scroll", "ui/mouse", "ui/links", "ui/find", "ui/paste", "ui/keyboard", "ui/pictures", "ui/inlay", "ui/restore"]},
-    {"path": "shell/recommend", "name": "Recommendations", "icon": "package"},
+    {"path": "recommend", "name": "Recommendations", "icon": "package"},
     {"path": "shell", "name": "Shell and sessions", "icon": "sessions", "also": ["ui/rex", "ui/notify"]},
     {"path": "ui/motion", "name": "Motion", "icon": "pulse"},
     {"path": "commands", "name": "Commands", "icon": "code"},

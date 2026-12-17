@@ -57,4 +57,5 @@ Installed on the person's click (downloaded at a pinned version and checked agai
 |---|---|---|
 | Starship 1.28.0 | `$XDG_DATA_HOME/seesaw/kit/bin/starship` (data/shell.json) | ISC, licenses/Starship-LICENSE.txt |
 | Sheldon 0.8.6 | `$XDG_DATA_HOME/seesaw/kit/bin/sheldon` (data/shell.json) | Apache-2.0 or MIT, licenses/Sheldon-LICENSE-APACHE.txt, licenses/Sheldon-LICENSE-MIT.txt |
+| skink 1.4.3 (the owner's editor; never installed over one already on PATH) | `$XDG_DATA_HOME/seesaw/kit/bin/skink` (data/shell.json) | Apache-2.0 or MIT, its release archive carries both |
 | zsh-autosuggestions, zsh-syntax-highlighting, fzf-tab (loaded by Sheldon from GitHub) | Sheldon's data folder | MIT, BSD-3-Clause, MIT |

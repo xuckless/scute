@@ -1408,8 +1408,10 @@ impl Render for Settings {
             .sections
             .iter()
             .filter(|s| {
-                all.iter()
-                    .any(|(row, ..)| self.meta.section(&row.path).0 == s.path && row.path != s.path)
+                s.path == crate::card::RECOMMEND
+                    || all.iter().any(|(row, ..)| {
+                        self.meta.section(&row.path).0 == s.path && row.path != s.path
+                    })
             })
             .map(|s| {
                 let on = query.is_empty() && self.found.is_none() && s.path == self.section;
