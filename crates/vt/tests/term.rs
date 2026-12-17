@@ -1,0 +1,137 @@
+use seesaw_vt::scan::{Kind, Piece, Scanner, fields};
+use seesaw_vt::{Replies, Term};
+
+/// All the pass-through bytes and all the signals, whatever the chunking.
+fn scan_all(nonce: Option<u64>, chunks: &[&[u8]]) -> (Vec<u8>, Vec<(Kind, Vec<u8>)>) {
+    let mut s = Scanner::new(nonce);
+    let (mut bytes, mut sigs) = (Vec::new(), Vec::new());
+    for c in chunks {
+        for p in s.push(c) {
+            match p {
+                Piece::Bytes(b) => bytes.extend(b),
+                Piece::Signal { kind, body } => sigs.push((kind, body)),
+            }
+        }
+    }
+    (bytes, sigs)
+}
+
+#[test]
+fn scanner_splits_streams() {
+    type Row = (&'static str, &'static [u8], &'static [u8], &'static [(Kind, &'static [u8])]);
+    let rows: &[Row] = &[
+        ("plain text", b"hello\r\n", b"hello\r\n", &[]),
+        ("csi passes", b"\x1b[1;32mhi\x1b[0m", b"\x1b[1;32mhi\x1b[0m", &[]),
+        ("our osc, ST", b"a\x1b]7337;kind=image:cols=40\x1b\\b", b"ab", &[(Kind::See, b"kind=image:cols=40")]),
+        ("our osc, BEL", b"\x1b]7337;kind=web\x07", b"", &[(Kind::See, b"kind=web")]),
+        ("133 is teed", b"\x1b]133;A\x07$ ", b"\x1b]133;A\x07$ ", &[(Kind::Prompt, b"A")]),
+        ("7501 is teed", b"\x1b]7501;state=working\x1b\\", b"\x1b]7501;state=working\x1b\\", &[(Kind::Status, b"state=working")]),
+        ("iterm 1337 passes", b"\x1b]1337;File=x\x07", b"\x1b]1337;File=x\x07", &[]),
+        ("title osc passes", b"\x1b]0;title\x07", b"\x1b]0;title\x07", &[]),
+        ("kitty apc passes", b"\x1b_Ga=T;AAAA\x1b\\", b"\x1b_Ga=T;AAAA\x1b\\", &[]),
+        ("rex with nonce", b"\x1b_rex1;42;{\"type\":\"resize\"}\x1b\\x", b"x", &[(Kind::Rex, b"{\"type\":\"resize\"}")]),
+        ("rex wrong nonce dropped", b"\x1b_rex1;7;{}\x1b\\x", b"x", &[]),
+        ("rex bad nonce dropped", b"\x1b_rex1;abc;{}\x1b\\", b"", &[]),
+        ("double esc", b"\x1b\x1b[A", b"\x1b\x1b[A", &[]),
+        ("esc inside body kept", b"\x1b]7337;a=\x1bb\x07", b"", &[(Kind::See, b"a=\x1bb")]),
+        ("lone esc at end held", b"ab\x1b", b"ab", &[]),
+    ];
+    for (name, input, want_bytes, want_sigs) in rows {
+        let want: Vec<(Kind, Vec<u8>)> = want_sigs.iter().map(|(k, b)| (*k, b.to_vec())).collect();
+        assert_eq!(scan_all(Some(42), &[input]), (want_bytes.to_vec(), want.clone()), "{name}: one chunk");
+        // Every split point, and byte by byte, must give the same answer.
+        for at in 0..input.len() {
+            assert_eq!(scan_all(Some(42), &[&input[..at], &input[at..]]), (want_bytes.to_vec(), want.clone()), "{name}: split at {at}");
+        }
+        let singles: Vec<&[u8]> = input.chunks(1).collect();
+        assert_eq!(scan_all(Some(42), &singles), (want_bytes.to_vec(), want), "{name}: byte by byte");
+    }
+}
+
+#[test]
+fn rex_without_nonce_is_dropped() {
+    assert_eq!(scan_all(None, &[b"\x1b_rex1;0;{}\x1b\\ok"]), (b"ok".to_vec(), vec![]));
+}
+
+#[test]
+fn field_lists() {
+    let rows: &[(&str, &[u8], &[(&str, &str)])] = &[
+        ("two", b"state=blocked:kind=permission", &[("state", "blocked"), ("kind", "permission")]),
+        ("empty", b"", &[]),
+        ("no value skipped", b"a=1:junk:b=2", &[("a", "1"), ("b", "2")]),
+        ("base64 padding kept", b"msg=aGk=", &[("msg", "aGk=")]),
+    ];
+    for (name, body, want) in rows {
+        let want: Vec<(String, String)> = want.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        assert_eq!(fields(body), want, "{name}");
+    }
+}
+
+#[test]
+fn term_prints_and_places_signals() {
+    let mut t = Term::new(20, 5, 100, Replies::Drop).unwrap();
+    let sig = t.feed(b"one\r\ntwo\r\n\x1b]7337;kind=image\x07");
+    assert_eq!(t.row_text(0), "one");
+    assert_eq!(t.row_text(1), "two");
+    assert_eq!(sig.len(), 1);
+    assert_eq!((sig[0].kind, sig[0].row, sig[0].col), (Kind::See, 2, 0), "signal sits where the cursor was");
+    // Rows counted from the top of the scrollback, so they stay put as the screen scrolls.
+    let sig = t.feed(b"a\r\nb\r\nc\r\nd\r\ne\r\n\x1b]7337;x=1\x07");
+    assert_eq!(sig[0].row, 7);
+}
+
+#[test]
+fn term_answers_only_when_asked() {
+    let rows = [("send", Replies::Send, true), ("drop", Replies::Drop, false)];
+    for (name, replies, want) in rows {
+        let mut t = Term::new(20, 5, 100, replies).unwrap();
+        t.feed(b"\x1b[6n"); // cursor position report
+        assert_eq!(!t.take_replies().is_empty(), want, "{name}");
+        assert!(t.take_replies().is_empty(), "{name}: taken once");
+    }
+}
+
+#[test]
+fn frame_runs() {
+    let mut t = Term::new(10, 2, 0, Replies::Drop).unwrap();
+    t.feed("ab\x1b[1mcd\x1b[0m界x".as_bytes());
+    let f = t.frame().unwrap().expect("first frame is dirty");
+    let runs: Vec<(u16, u16, &str, bool)> = f.rows[0].iter().map(|r| (r.col, r.cols, r.text.as_str(), r.look.bold)).collect();
+    assert_eq!(&runs[..4], &[(0, 2, "ab", false), (2, 2, "cd", true), (4, 2, "界", false), (6, 4, "x   ", false)]);
+    assert!(t.frame().unwrap().is_none(), "clean after drawing");
+    t.feed(b"!");
+    assert!(t.frame().unwrap().is_some(), "dirty after output");
+}
+
+#[test]
+fn snapshot_restores_in_any_chunks() {
+    // A Rex stream: a Ghostty snapshot, then live output. However it is split, the screen comes back whole.
+    let mut source = libghostty_vt::Terminal::new(30, 6).unwrap();
+    source.vt_write(b"before one\r\nbefore two\r\n");
+    let mut stream = Vec::new();
+    source.encode_snapshot(&mut stream).unwrap();
+    let snapshot_len = stream.len();
+    stream.extend_from_slice(b"after\r\n\x1b]7337;kind=x\x07");
+    for cut in [1, 5, 8, 9, snapshot_len / 2, snapshot_len - 1, snapshot_len, snapshot_len + 3, stream.len()] {
+        let mut t = Term::new(30, 6, 100, Replies::Drop).unwrap();
+        let mut sigs = t.feed(&stream[..cut]);
+        sigs.extend(t.feed(&stream[cut..]));
+        let text: Vec<String> = (0..3).map(|r| t.row_text(r)).collect();
+        assert_eq!(text, ["before one", "before two", "after"], "cut at {cut}");
+        assert_eq!(sigs.len(), 1, "cut at {cut}: our signal after the snapshot");
+    }
+}
+
+#[test]
+fn plain_stream_is_not_held() {
+    let rows: &[(&str, &[u8], &str)] = &[
+        ("text", b"hi", "hi"),
+        ("starts like magic then not", b"GHOSTX", "GHOSTX"),
+        ("single G", b"G", ""), // held until the next bytes say which it is
+    ];
+    for (name, input, want) in rows {
+        let mut t = Term::new(20, 3, 10, Replies::Drop).unwrap();
+        t.feed(input);
+        assert_eq!(t.row_text(0), *want, "{name}");
+    }
+}

@@ -1,0 +1,9 @@
+{
+  "local_files": "show",
+  "remote_images": "click",
+  "web_pages": "click",
+  "video": "click",
+  "controls": "click",
+  "follow_links": "click",
+  "hosts": {}
+}

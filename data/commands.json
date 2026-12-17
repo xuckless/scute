@@ -1,0 +1,16 @@
+{
+  "show": { "does": "Show a picture in the grid", "takes": "image", "inlay": "image", "flags": { "cols": { "min": 16, "max": 160 } } },
+  "grade": { "does": "Show a picture with light, warmth and colour controls", "takes": "image", "inlay": "grade", "flags": { "light": { "min": -50, "max": 50 }, "warmth": { "min": -50, "max": 50 }, "colour": { "min": -100, "max": 100 } } },
+  "play": { "does": "Play a film in the grid", "takes": "film", "inlay": "film", "flags": { "at": {}, "cols": { "min": 24, "max": 160 } } },
+  "plot": { "does": "Draw a table of numbers", "takes": "csv", "inlay": "plot", "flags": { "from": {}, "to": {} } },
+  "open": { "does": "Open a web page in the grid", "takes": "url", "inlay": "web", "flags": { "rows": { "min": 12, "max": 60 } } },
+  "ls": { "does": "List files", "takes": "folder", "inlay": "files", "flags": { "sort": { "of": ["name", "size", "changed"] }, "grid": {} } },
+  "cat": { "does": "Read a file", "takes": "text", "inlay": "page", "flags": {} },
+  "cargo": { "does": "Build the project", "takes": "none", "inlay": "text", "flags": {} },
+  "deploy": { "does": "Ship to a server, after asking", "takes": "none", "inlay": "text", "flags": {} },
+  "claude": { "does": "Talk to an agent", "takes": "none", "inlay": "agent", "flags": {} },
+  "theme": { "does": "Change the colours", "takes": "theme", "inlay": "themes", "flags": {} },
+  "config": { "does": "Edit the interface as data", "takes": "none", "inlay": "none", "flags": {} },
+  "help": { "does": "List every command", "takes": "none", "inlay": "help", "flags": {} },
+  "clear": { "does": "Empty this pane", "takes": "none", "inlay": "none", "flags": {} }
+}

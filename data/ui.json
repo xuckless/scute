@@ -1,0 +1,10 @@
+{
+  "type": { "mono": "Geist Mono Variable", "text": "Geist Plus", "size": 13, "row": 20 },
+  "tabs": { "side": "left", "cols": 30, "lastLine": true, "answerHere": true },
+  "pane": { "gap": 8, "radius": 10, "pad": 2, "header": true, "restDim": true },
+  "prompt": { "place": "bottom", "caret": "block", "glide": 60, "suggest": 6 },
+  "entry": { "gap": 1.5, "stickyCommand": true, "times": true },
+  "inlay": { "cols": 56, "radius": 6, "followFilm": true, "followCols": 36 },
+  "motion": { "open": 200, "close": 160, "move": 260, "arrive": 240, "hover": 120, "press": 0.97, "stagger": 30, "pulse": 900, "out": [0.22, 1, 0.36, 1], "inOut": [0.65, 0, 0.35, 1] },
+  "keys": { "palette": "mod+k", "tabs": "mod+b", "tabsPlace": "mod+shift+b", "interface": "mod+e", "splitRight": "mod+d", "splitDown": "mod+shift+d", "nextPane": "mod+]", "closePane": "mod+backspace", "answer": "mod+j" }
+}

@@ -1,0 +1,350 @@
+//! One terminal: libghostty-vt parses the bytes, Seesaw's own sequences come out as signals, the renderer gets
+//! rows of styled runs. libghostty types are `!Send`, so a `Term` lives on the thread that draws it.
+
+pub mod scan;
+
+use libghostty_vt::color::Rgb as GhosttyRgb;
+use libghostty_vt::effect::OnPtyWrite;
+use libghostty_vt::point::{Coordinate, Point};
+use libghostty_vt::render::{CellIterator, Dirty, RowIterator};
+use libghostty_vt::screen::{CellWide, Screen};
+use libghostty_vt::snapshot::Decoder;
+use libghostty_vt::style::Underline;
+use libghostty_vt::terminal::{CursorStyle, ScrollViewport};
+use libghostty_vt::{RenderState, Terminal};
+use scan::{Kind, Piece, Scanner};
+
+pub use libghostty_vt::Error;
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Who answers the program's queries (device attributes, cursor reports). A Rex server answers for its own
+/// terminals, so a client that answered too would send every reply twice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Replies {
+    Send,
+    Drop,
+}
+
+/// A sequence Seesaw reads, and the screen row it arrived on (counted from the top of the scrollback).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Signal {
+    pub kind: Kind,
+    pub body: Vec<u8>,
+    pub row: u32,
+    pub col: u16,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rgb(pub u8, pub u8, pub u8);
+impl From<GhosttyRgb> for Rgb {
+    fn from(c: GhosttyRgb) -> Self {
+        Rgb(c.r, c.g, c.b)
+    }
+}
+
+/// How a run of cells looks. Colours are resolved; `None` means the terminal's default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Look {
+    pub fg: Option<Rgb>,
+    pub bg: Option<Rgb>,
+    pub bold: bool,
+    pub italic: bool,
+    pub faint: bool,
+    pub underline: bool,
+    pub strike: bool,
+    pub inverse: bool,
+    pub invisible: bool,
+}
+
+/// Cells in one row that share a look, starting at `col`. A wide character is its own run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Run {
+    pub col: u16,
+    pub cols: u16,
+    pub text: String,
+    pub look: Look,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CursorShape {
+    Block,
+    Bar,
+    Underline,
+    Hollow,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cursor {
+    pub col: u16,
+    pub row: u16,
+    pub shape: CursorShape,
+    pub blinking: bool,
+}
+
+/// What to draw: the visible rows, the default colours and the cursor.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Frame {
+    pub cols: u16,
+    pub rows: Vec<Vec<Run>>,
+    pub fg: Rgb,
+    pub bg: Rgb,
+    pub cursor: Option<Cursor>,
+    pub cursor_color: Option<Rgb>,
+}
+
+/// What libghostty hands back while it parses. Registered as its effect handler.
+#[derive(Default)]
+struct Effects {
+    replies: Vec<u8>,
+}
+impl OnPtyWrite for Effects {
+    fn on_pty_write<'t>(&mut self, _: &'t Terminal<'_>, data: &'t [u8]) {
+        self.replies.extend_from_slice(data);
+    }
+}
+
+/// Where the stream is: a Rex stream opens with a Ghostty snapshot, held until it is whole.
+enum Stage {
+    /// The first bytes, held until they show whether a snapshot comes, and if so until it decodes.
+    Opening(Vec<u8>),
+    Live,
+}
+
+/// The most snapshot we hold before giving up on it (Ghostty's own APC limit is 65 MiB).
+const MAX_SNAPSHOT: usize = 256 << 20;
+const SNAPSHOT_MAGIC: &[u8] = b"GHOSTSNP";
+
+pub struct Term {
+    term: Terminal<'static>,
+    render: RenderState<'static>,
+    rows: RowIterator<'static>,
+    cells: CellIterator<'static>,
+    scanner: Scanner,
+    replies: Replies,
+    scrollback: usize,
+    stage: Stage,
+}
+
+impl Term {
+    pub fn new(cols: u16, rows: u16, scrollback: usize, replies: Replies) -> Result<Self> {
+        Ok(Self {
+            term: Self::prepare(Terminal::new(cols, rows)?, scrollback, replies)?,
+            render: RenderState::new()?,
+            rows: RowIterator::new()?,
+            cells: CellIterator::new()?,
+            scanner: Scanner::new(None),
+            replies,
+            scrollback,
+            stage: Stage::Opening(Vec::new()),
+        })
+    }
+
+    fn prepare(mut term: Terminal<'static>, scrollback: usize, replies: Replies) -> Result<Terminal<'static>> {
+        term.set_scrollback_max_lines(Some(scrollback))?;
+        let effects = term.register_effects(Effects::default())?;
+        if replies == Replies::Send {
+            effects.with_on_pty_write()?;
+        }
+        Ok(term)
+    }
+
+    /// The Rex data connection's nonce, from its WELCOME. Rex messages with any other nonce are dropped.
+    pub fn set_nonce(&mut self, nonce: u64) {
+        self.scanner.nonce = Some(nonce);
+    }
+
+    /// Parse program output. Returns the signals in it, each placed where the cursor was when it came.
+    /// A stream that opens with a Ghostty snapshot (Rex sends one) is restored from it first.
+    pub fn feed(&mut self, bytes: &[u8]) -> Vec<Signal> {
+        let (stage, live) = match std::mem::replace(&mut self.stage, Stage::Live) {
+            Stage::Live => (Stage::Live, bytes.to_vec()),
+            Stage::Opening(mut held) => {
+                held.extend_from_slice(bytes);
+                if held.starts_with(SNAPSHOT_MAGIC) {
+                    self.restore(held)
+                } else if SNAPSHOT_MAGIC.starts_with(&held) {
+                    (Stage::Opening(held), Vec::new()) // too short to tell yet
+                } else {
+                    (Stage::Live, held)
+                }
+            }
+        };
+        self.stage = stage;
+        self.write_live(&live)
+    }
+
+    /// Try to decode the held snapshot. On success the terminal is replaced and the bytes after it are live.
+    fn restore(&mut self, held: Vec<u8>) -> (Stage, Vec<u8>) {
+        let decoded = Decoder::new_buf(&held).and_then(|d| {
+            let mut inc = d.ready()?;
+            while inc.next()?.is_some() {}
+            let used = inc.decoder().source_offset()?;
+            Ok((inc.into_terminal(), used))
+        });
+        match decoded {
+            // The snapshot carries the server's size; Rex follows with a resize message and we send ours.
+            Ok((term, used)) => {
+                match Self::prepare(term, self.scrollback, self.replies) {
+                    Ok(t) => {
+                        self.term = t;
+                        (Stage::Live, held.get(used..).unwrap_or_default().to_vec())
+                    }
+                    Err(_) => (Stage::Live, Vec::new()),
+                }
+            }
+            Err(_) if held.len() < MAX_SNAPSHOT => (Stage::Opening(held), Vec::new()),
+            Err(_) => (Stage::Live, Vec::new()), // never decoded: drop it rather than print binary
+        }
+    }
+
+    fn write_live(&mut self, bytes: &[u8]) -> Vec<Signal> {
+        let mut signals = Vec::new();
+        for piece in self.scanner.push(bytes) {
+            match piece {
+                Piece::Bytes(b) => self.term.vt_write(&b),
+                Piece::Signal { kind, body } => {
+                    let (col, row) = self.cursor_on_screen();
+                    signals.push(Signal { kind, body, row, col });
+                }
+            }
+        }
+        signals
+    }
+
+    fn cursor_on_screen(&self) -> (u16, u32) {
+        let col = self.term.cursor_x().unwrap_or(0);
+        let y = u32::from(self.term.cursor_y().unwrap_or(0));
+        let above = self.term.scrollback_rows().unwrap_or(0);
+        (col, y + u32::try_from(above).unwrap_or(u32::MAX - y))
+    }
+
+    /// Bytes the terminal wants to send back to the program (answers to queries). Empty with `Replies::Drop`.
+    pub fn take_replies(&mut self) -> Vec<u8> {
+        self.term.effect_handler_mut::<Effects>().map(|e| std::mem::take(&mut e.replies)).unwrap_or_default()
+    }
+
+    pub fn resize(&mut self, cols: u16, rows: u16, cell_w: u32, cell_h: u32) -> Result<()> {
+        self.term.resize(cols, rows, cell_w, cell_h)
+    }
+
+    pub fn size(&self) -> (u16, u16) {
+        (self.term.cols().unwrap_or(0), self.term.rows().unwrap_or(0))
+    }
+
+    pub fn scroll(&mut self, rows: isize) -> Result<()> {
+        self.term.scroll_viewport(ScrollViewport::Delta(rows))
+    }
+    pub fn scroll_to_bottom(&mut self) -> Result<()> {
+        self.term.scroll_viewport(ScrollViewport::Bottom)
+    }
+
+    pub fn title(&self) -> String {
+        self.term.title().map(|t| String::from_utf8_lossy(t).into_owned()).unwrap_or_default()
+    }
+    pub fn pwd(&self) -> String {
+        self.term.pwd().map(|t| String::from_utf8_lossy(t).into_owned()).unwrap_or_default()
+    }
+    /// True while a full-screen program (vim, htop) has the alternate screen.
+    pub fn alternate_screen(&self) -> bool {
+        matches!(self.term.active_screen(), Ok(Screen::Alternate))
+    }
+    pub fn mouse_tracking(&self) -> bool {
+        self.term.is_mouse_tracking().unwrap_or(false)
+    }
+    /// The libghostty terminal, for its key and mouse encoders.
+    pub fn ghostty(&self) -> &Terminal<'static> {
+        &self.term
+    }
+
+    /// A screen row as plain text (for tests, copying and adapters).
+    pub fn row_text(&self, row: u32) -> String {
+        let cols = self.term.cols().unwrap_or(0);
+        let mut text = String::new();
+        let mut buf = ['\0'; 16];
+        for x in 0..cols {
+            let Ok(cell) = self.term.grid_ref(Point::Screen(Coordinate { x, y: row })) else { break };
+            let n = cell.graphemes(&mut buf).unwrap_or(0);
+            if n == 0 {
+                text.push(' ');
+            }
+            text.extend(&buf[..n]);
+        }
+        text.trim_end().to_owned()
+    }
+
+    /// What to draw now, or `None` when nothing changed since the last frame.
+    pub fn frame(&mut self) -> Result<Option<Frame>> {
+        let snap = self.render.update(&self.term)?;
+        if snap.dirty()? == Dirty::Clean {
+            return Ok(None);
+        }
+        let colors = snap.colors()?;
+        let cursor = match (snap.cursor_visible()?, snap.cursor_viewport()?) {
+            (true, Some(at)) => Some(Cursor {
+                col: at.x,
+                row: at.y,
+                shape: match snap.cursor_visual_style()? {
+                    CursorStyle::Bar => CursorShape::Bar,
+                    CursorStyle::Underline => CursorShape::Underline,
+                    CursorStyle::BlockHollow => CursorShape::Hollow,
+                    _ => CursorShape::Block,
+                },
+                blinking: snap.cursor_blinking()?,
+            }),
+            _ => None,
+        };
+        let cols = snap.cols()?;
+        let mut rows = Vec::new();
+        let mut row_iter = self.rows.update(&snap)?;
+        while let Some(row) = row_iter.next() {
+            let mut runs: Vec<Run> = Vec::new();
+            let mut cell_iter = self.cells.update(row)?;
+            let mut col = 0u16;
+            let mut text = String::new();
+            while let Some(cell) = cell_iter.next() {
+                let wide = cell.raw_cell()?.wide()?;
+                if matches!(wide, CellWide::SpacerTail | CellWide::SpacerHead) {
+                    col += 1;
+                    continue;
+                }
+                let style = cell.style()?;
+                let look = Look {
+                    fg: cell.fg_color()?.map(Rgb::from),
+                    bg: cell.bg_color()?.map(Rgb::from),
+                    bold: style.bold,
+                    italic: style.italic,
+                    faint: style.faint,
+                    underline: style.underline != Underline::None,
+                    strike: style.strikethrough,
+                    inverse: style.inverse,
+                    invisible: style.invisible,
+                };
+                text.clear();
+                cell.graphemes_utf8(&mut text)?;
+                if text.is_empty() {
+                    text.push(' ');
+                }
+                let width = if wide == CellWide::Wide { 2 } else { 1 };
+                match runs.last_mut() {
+                    Some(last) if last.look == look && width == 1 && last.cols == last.text.chars().count() as u16 => {
+                        last.text.push_str(&text);
+                        last.cols += 1;
+                    }
+                    _ => runs.push(Run { col, cols: width, text: text.clone(), look }),
+                }
+                col += 1; // a wide cell's second column is its spacer, counted when we skip it
+            }
+            row.set_dirty(false)?;
+            rows.push(runs);
+        }
+        snap.set_dirty(Dirty::Clean)?;
+        Ok(Some(Frame {
+            cols,
+            rows,
+            fg: colors.foreground.into(),
+            bg: colors.background.into(),
+            cursor,
+            cursor_color: colors.cursor.map(Rgb::from),
+        }))
+    }
+}

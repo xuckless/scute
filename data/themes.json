@@ -1,0 +1,8 @@
+[
+  { "name": "fjord", "ground": "#111D1C", "ink": "#DFE9E5", "accent": "#8FC7F2", "red": "#F08A80", "green": "#8CCF9B", "yellow": "#E4C077", "blue": "#86B4EA", "magenta": "#C9A5E0", "cyan": "#7CCFC8" },
+  { "name": "walnut", "ground": "#201A17", "ink": "#EDE5DB", "accent": "#EDB27A", "red": "#EE8A7A", "green": "#A9C48A", "yellow": "#E8CB74", "blue": "#93B4D6", "magenta": "#D3A0BE", "cyan": "#8DC4B8" },
+  { "name": "plum", "ground": "#1E1825", "ink": "#EBE3F0", "accent": "#EE9FC2", "red": "#F58B8B", "green": "#98CFA3", "yellow": "#E6C47F", "blue": "#94B2F0", "magenta": "#CFA4F0", "cyan": "#86CCD4" },
+  { "name": "graphite", "ground": "#151617", "ink": "#E8E9EA", "accent": "#FFFFFF", "red": "#F28B82", "green": "#93CC9C", "yellow": "#E2C37B", "blue": "#8FB5E8", "magenta": "#C6A6DD", "cyan": "#84C9C9" },
+  { "name": "nacre", "ground": "#FBFCFB", "ink": "#1B2726", "accent": "#17659C", "red": "#B3372F", "green": "#23743F", "yellow": "#855A00", "blue": "#2A5FA8", "magenta": "#7D3F9B", "cyan": "#0B6F71" },
+  { "name": "overcast", "ground": "#EDF1F4", "ink": "#1D262D", "accent": "#A8402A", "red": "#AB2B3A", "green": "#20693D", "yellow": "#785200", "blue": "#24599E", "magenta": "#733A91", "cyan": "#0A6669" }
+]

@@ -1,0 +1,201 @@
+//! Pulls the sequences Seesaw acts on out of a terminal byte stream, wherever the chunks break.
+//! Everything else passes through untouched, in order, for libghostty.
+
+/// A sequence Seesaw reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Rex's own message (`ESC _ rex1;<nonce>;<json> ESC \`), JSON body. Only with the stream's nonce.
+    Rex,
+    /// Ours: `OSC 7337 ; key=value:… ST`, from `see` and adapters.
+    See,
+    /// Shell integration, `OSC 133 ; A|B|C|D… ST`.
+    Prompt,
+    /// Program status, `OSC 7501 ; key=value:… ST` (Rex reports it too; the local backend reads it here).
+    Status,
+}
+
+/// Whether libghostty also gets the sequence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Route {
+    /// Only Seesaw reads it.
+    Own,
+    /// Seesaw reads it and libghostty gets it as well (it keeps its own prompt marks).
+    Tee,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Intro {
+    Osc,
+    Apc,
+}
+
+/// Every sequence we read is a row here: introducer, the prefix that names it, what to do. Add a row, not a branch.
+const ROUTES: &[(Intro, &[u8], Kind, Route)] = &[
+    (Intro::Apc, b"rex1;", Kind::Rex, Route::Own),
+    (Intro::Osc, b"7337;", Kind::See, Route::Own),
+    (Intro::Osc, b"133;", Kind::Prompt, Route::Tee),
+    (Intro::Osc, b"7501;", Kind::Status, Route::Tee),
+];
+
+/// The most a body may hold before we give up on it and pass it through instead.
+const MAX_BODY: usize = 1 << 20;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Piece {
+    Bytes(Vec<u8>),
+    Signal { kind: Kind, body: Vec<u8> },
+}
+
+#[derive(Debug)]
+enum State {
+    Ground,
+    /// Saw ESC.
+    Esc,
+    /// Inside `ESC ]` or `ESC _`, still reading the name.
+    Head { intro: Intro, name: Vec<u8> },
+    /// Reading the body of a sequence we read; `esc` is a pending ESC that may start ST.
+    Body { intro: Intro, row: usize, body: Vec<u8>, esc: bool },
+}
+
+#[derive(Debug)]
+pub struct Scanner {
+    state: State,
+    /// The data connection's nonce; `None` drops every Rex message (a program printed it).
+    pub nonce: Option<u64>,
+}
+
+const ESC: u8 = 0x1b;
+const BEL: u8 = 0x07;
+
+fn intro_byte(intro: Intro) -> u8 {
+    match intro {
+        Intro::Osc => b']',
+        Intro::Apc => b'_',
+    }
+}
+
+impl Scanner {
+    pub fn new(nonce: Option<u64>) -> Self {
+        Self { state: State::Ground, nonce }
+    }
+
+    /// Split `input` into pass-through bytes and signals, in stream order. State carries over to the next call.
+    pub fn push(&mut self, input: &[u8]) -> Vec<Piece> {
+        let mut out = Out(Vec::new());
+        for &b in input {
+            self.step(b, &mut out);
+        }
+        out.0
+    }
+
+    fn step(&mut self, b: u8, out: &mut Out) {
+        let state = std::mem::replace(&mut self.state, State::Ground);
+        self.state = match state {
+            State::Ground if b == ESC => State::Esc,
+            State::Ground => {
+                out.bytes(&[b]);
+                State::Ground
+            }
+            State::Esc => match b {
+                b']' => State::Head { intro: Intro::Osc, name: Vec::new() },
+                b'_' => State::Head { intro: Intro::Apc, name: Vec::new() },
+                ESC => {
+                    out.bytes(&[ESC]);
+                    State::Esc
+                }
+                _ => {
+                    out.bytes(&[ESC, b]);
+                    State::Ground
+                }
+            },
+            State::Head { intro, mut name } => {
+                name.push(b);
+                let candidates = ROUTES.iter().enumerate().filter(|(_, r)| r.0 == intro && r.1.starts_with(&name));
+                let mut candidates = candidates.peekable();
+                match candidates.peek() {
+                    Some((row, r)) if r.1.len() == name.len() => State::Body { intro, row: *row, body: Vec::new(), esc: false },
+                    Some(_) => State::Head { intro, name },
+                    None => {
+                        // Not ours: hand back what we held and read the breaking byte afresh.
+                        name.pop();
+                        out.bytes(&[ESC, intro_byte(intro)]);
+                        out.bytes(&name);
+                        self.state = State::Ground;
+                        return self.step(b, out);
+                    }
+                }
+            }
+            State::Body { intro, row, mut body, esc } => {
+                let end = (esc && b == b'\\') || (!esc && b == BEL);
+                if end {
+                    self.finish(intro, row, body, b == BEL, out);
+                    State::Ground
+                } else if body.len() >= MAX_BODY {
+                    out.bytes(&[ESC, intro_byte(intro)]);
+                    out.bytes(ROUTES[row].1);
+                    out.bytes(&body);
+                    self.state = State::Ground;
+                    return self.step(b, out);
+                } else if b == ESC {
+                    if esc {
+                        body.push(ESC);
+                    }
+                    State::Body { intro, row, body, esc: true }
+                } else {
+                    if esc {
+                        body.push(ESC);
+                    }
+                    body.push(b);
+                    State::Body { intro, row, body, esc: false }
+                }
+            }
+        };
+    }
+
+    fn finish(&self, intro: Intro, row: usize, body: Vec<u8>, bel: bool, out: &mut Out) {
+        let (_, name, kind, route) = ROUTES[row];
+        if route == Route::Tee {
+            out.bytes(&[ESC, intro_byte(intro)]);
+            out.bytes(name);
+            out.bytes(&body);
+            out.bytes(if bel { &[BEL] } else { b"\x1b\\" });
+        }
+        let body = match kind {
+            Kind::Rex => match self.rex_body(&body) {
+                Some(json) => json.to_vec(),
+                None => return,
+            },
+            _ => body,
+        };
+        out.0.push(Piece::Signal { kind, body });
+    }
+
+    /// `<nonce>;<json>` → the JSON, if the nonce is this stream's.
+    fn rex_body<'a>(&self, body: &'a [u8]) -> Option<&'a [u8]> {
+        let split = body.iter().position(|&c| c == b';')?;
+        let nonce: u64 = std::str::from_utf8(&body[..split]).ok()?.parse().ok()?;
+        (Some(nonce) == self.nonce).then_some(&body[split + 1..])
+    }
+}
+
+struct Out(Vec<Piece>);
+impl Out {
+    fn bytes(&mut self, b: &[u8]) {
+        if b.is_empty() {
+            return;
+        }
+        match self.0.last_mut() {
+            Some(Piece::Bytes(v)) => v.extend_from_slice(b),
+            _ => self.0.push(Piece::Bytes(b.to_vec())),
+        }
+    }
+}
+
+/// `key=value:key=value`, the field list OSC 7501 uses and OSC 7337 copies. Values never hold `:`
+/// (text is base64), so a plain split is the whole parser.
+pub fn fields(body: &[u8]) -> Vec<(String, String)> {
+    String::from_utf8_lossy(body)
+        .split(':')
+        .filter_map(|kv| kv.split_once('=').map(|(k, v)| (k.to_owned(), v.to_owned())))
+        .collect()
+}
