@@ -339,6 +339,7 @@ pub struct Ui {
     pub backdrop: Backdrop,
     pub wallpaper: Wallpaper,
     pub palette: PaletteUi,
+    pub activity: Activity,
     pub splits: Splits,
     pub notify: Notify,
     pub restore: Restore,
@@ -600,6 +601,11 @@ pub struct PaletteUi {
     pub top: f32,
     /// What the empty field says.
     pub placeholder: String,
+    /// What it says while a tab's new name is typed, and while a folder is.
+    pub rename: String,
+    pub go: String,
+    /// The command that goes to a folder; `{}` is the folder.
+    pub cd: String,
     /// How a theme's row reads; `{}` is the theme's name.
     pub theme: String,
     /// How a folder's row reads; `{}` is the folder.
@@ -608,6 +614,19 @@ pub struct PaletteUi {
     pub folders: usize,
     /// The caret's width, logical px.
     pub caret: f32,
+}
+
+/// The activity menu: how long ago each tab changed, at the right of its row.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Activity {
+    /// Under a minute.
+    pub now: String,
+    /// `{}` is the count.
+    pub minutes: String,
+    pub hours: String,
+    pub days: String,
+    /// What the filter field says.
+    pub filter: String,
 }
 
 /// Panes in a tab.
@@ -671,6 +690,35 @@ pub struct RexUi {
     pub push_theme: bool,
     /// Other machines' Rex servers, picked in the sessions menu.
     pub hosts: Vec<Host>,
+    /// The sessions menu's words.
+    pub words: RexWords,
+}
+
+/// What the sessions menu says.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RexWords {
+    /// The field on top, filtering the sessions; Enter on no match makes one by that name.
+    pub filter: String,
+    /// The field when adding a machine.
+    pub add_host: String,
+    /// The field when renaming a session or a machine.
+    pub rename: String,
+    /// A new session on a listed machine, under its name.
+    pub new_here: String,
+    /// The row that starts this machine's Rex when it is installed but not running.
+    pub start: String,
+    /// The row when Rex isn't installed.
+    pub missing: String,
+    /// The row while a machine is being reached.
+    pub reaching: String,
+    /// What a right click on a session or machine offers.
+    pub rename_row: String,
+    pub remove: String,
+    pub end: String,
+    /// Asking before ending a session, in place.
+    pub end_sure: String,
+    pub keep: String,
 }
 
 /// A machine with a Rex server.
@@ -1210,6 +1258,9 @@ pub struct InlayUi {
     pub button_radius: f32,
     /// How strong a grade's wash is at the end of its range (0..1).
     pub grade: f32,
+    /// What a shown thing says while it waits for its click, and while it comes over from a Rex host.
+    pub load: String,
+    pub fetching: String,
 }
 
 /// One row of a shown thing's menu.

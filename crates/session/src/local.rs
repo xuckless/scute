@@ -214,7 +214,7 @@ fn integrate(cmd: &mut CommandBuilder) {
 }
 
 pub fn open(
-    program: Option<&str>,
+    command: &[String],
     cwd: Option<&std::path::Path>,
     cols: u16,
     rows: u16,
@@ -227,11 +227,13 @@ pub fn open(
             pixel_height: 0,
         })
         .map_err(pty_err)?;
-    let shell = program
-        .map(str::to_owned)
+    let shell = command
+        .first()
+        .cloned()
         .or_else(|| std::env::var("SHELL").ok())
         .unwrap_or_else(|| "/bin/sh".into());
     let mut cmd = CommandBuilder::new(shell);
+    cmd.args(command.iter().skip(1));
     match cwd.filter(|d| d.is_dir()) {
         Some(dir) => cmd.cwd(dir),
         None => {

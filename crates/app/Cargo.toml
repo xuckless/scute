@@ -10,7 +10,7 @@ name = "seesaw"
 path = "src/main.rs"
 
 [dependencies]
-parallax = "0.10"
+parallax = { version = "0.10", features = ["inspector"] }
 seesaw-config = { path = "../config" }
 seesaw-session = { path = "../session" }
 seesaw-kit = { path = "../kit" }

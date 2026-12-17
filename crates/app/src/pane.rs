@@ -252,9 +252,16 @@ impl TermPane {
             }
             loop {
                 cx.background_executor().timer(period).await;
+                // Only while something blinks (a focused blinking caret, SGR 5 text): an idle pane draws nothing.
                 let alive = this.update(cx, |p, cx| {
-                    p.caret_on = !p.caret_on;
-                    cx.notify();
+                    let blinks = p.frame.as_ref().is_some_and(|f| {
+                        (p.had_focus && f.cursor.is_some_and(|c| c.blinking))
+                            || f.rows.iter().flatten().any(|r| r.look.blink)
+                    });
+                    if blinks || !p.caret_on {
+                        p.caret_on = !p.caret_on;
+                        cx.notify();
+                    }
                 });
                 if alive.is_err() {
                     break;
@@ -1163,6 +1170,7 @@ impl Render for TermPane {
         );
         let id = cx.entity_id();
         let caret_on = self.caret_on || !focused;
+        let blink_on = self.caret_on;
         let cursor_at = frame
             .as_ref()
             .and_then(|f| f.cursor)
@@ -1236,6 +1244,8 @@ impl Render for TermPane {
                 None => true,
             });
         let mut pictures = Vec::new();
+        let remote = self.pane.remote.clone();
+        let remote = remote.as_ref();
         let ground = frame.as_ref().map(|f| vt(f.bg));
         for (i, s) in self.shown.iter_mut().enumerate() {
             let runs = s
@@ -1262,6 +1272,7 @@ impl Render for TermPane {
                     corner,
                     &look,
                     &me,
+                    remote,
                     window,
                     cx,
                 )),
@@ -1459,10 +1470,16 @@ impl Render for TermPane {
                     p.key(&ev.keystroke, Stroke::Release, cx)
                 }
             }))
-            // A web page in the grid keeps the keys until Ctrl+Shift+Esc gives them back.
+            // A page in the grid keeps the keys until `keys.releaseKeys` gives them back to the grid.
             .capture_key_down(cx.listener(|p, ev: &KeyDownEvent, window, cx| {
-                let m = &ev.keystroke.modifiers;
-                if ev.keystroke.key == "escape" && m.control && m.shift {
+                let (k, m) = (&ev.keystroke, &ev.keystroke.modifiers);
+                let release = p.chords.iter().any(|(name, c)| {
+                    name == "releaseKeys"
+                        && (c.ctrl, c.shift, c.alt, c.super_)
+                            == (m.control, m.shift, m.alt, m.platform)
+                        && c.key == k.key
+                });
+                if release {
                     window.focus(&p.focus, cx);
                     cx.stop_propagation();
                 }
@@ -1577,6 +1594,7 @@ impl Render for TermPane {
                                         &metrics,
                                         focused,
                                         cursor_at,
+                                        blink_on,
                                         thumb,
                                         px(lift),
                                         window,

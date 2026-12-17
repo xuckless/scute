@@ -69,10 +69,15 @@ pub fn draw(
             Ok(s) => {
                 let pane = pane.clone();
                 s.on_event(move |e, cx| {
-                    if let WebSessionEvent::LoadingFailed(why) = e {
-                        let why = Do::Fail(why.to_string());
-                        let _ = pane.update(cx, |p, cx| p.inlay(id, why, cx));
-                    }
+                    let what = match e {
+                        WebSessionEvent::LoadingFailed(why) => Do::Fail(why.to_string()),
+                        // A followed link: the command now names where the page is.
+                        WebSessionEvent::PageStateChanged(state) if !state.is_loading => {
+                            Do::Went(state.url.to_string())
+                        }
+                        _ => return,
+                    };
+                    let _ = pane.update(cx, |p, cx| p.inlay(id, what, cx));
                 });
                 page.session = Some(s);
             }

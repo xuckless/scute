@@ -22,6 +22,7 @@ use parallax::gpui::{
 use parallax::icons::icon;
 use seesaw_config::see::{Kind, Show, Table, quote};
 use seesaw_config::{Allow, InlayUi, TrustRules};
+use seesaw_session::Remote;
 use std::path::{Path, PathBuf};
 
 /// Something shown in the scrollback, anchored to the screen row it arrived on.
@@ -45,6 +46,8 @@ pub struct Shown {
 pub enum Body {
     /// Waiting for its click (or for its first draw, which reads the trust rules).
     Waiting,
+    /// Coming over from the Rex host it is on.
+    Fetching,
     Picture,
     Media(media::Media),
     Web(web::Web),
@@ -84,6 +87,10 @@ pub enum Do {
     Fail(String),
     /// The corner film was clicked: back to where it is in the scrollback.
     Return,
+    /// A page went to another address (a link was followed).
+    Went(String),
+    /// A file from the Rex host arrived in the cache (its path), or didn't (why).
+    Fetched(Result<PathBuf, String>),
 }
 
 /// The rows of a shown thing's menu.
@@ -242,6 +249,18 @@ impl Shown {
         match what {
             Do::Load => self.load(&look.ui.inlay),
             Do::Return => return Effect::Reveal(self.row),
+            Do::Fetched(Ok(path)) => {
+                self.show.src = path.display().to_string();
+                self.body = Body::Waiting;
+            }
+            Do::Fetched(Err(why)) => self.body = Body::Broken(why),
+            Do::Went(url) => {
+                let here = format!("file://{}", self.show.src);
+                if url != self.show.src && url != here {
+                    self.show.argv = seesaw_config::see::with_source(&self.show.argv, &url);
+                    self.show.src = url;
+                }
+            }
             Do::Close => self.hand = Hand::Idle,
             Do::Menu(at) => self.hand = Hand::Menu(at),
             Do::Size(at) => {
@@ -354,6 +373,43 @@ impl Shown {
     }
 }
 
+/// Keeps `bytes` in the cache folder (`$XDG_CACHE_HOME/seesaw/inlay`) under their content hash and `ending`, first
+/// dropping the oldest files there until the folder stays under `limit` bytes. Gives the path.
+fn keep(bytes: &[u8], ending: &str, limit: u64) -> std::io::Result<PathBuf> {
+    use std::hash::{Hash as _, Hasher as _};
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+        .ok_or_else(|| std::io::Error::other("no cache folder"))?;
+    let dir = base.join("seesaw/inlay");
+    std::fs::create_dir_all(&dir)?;
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hash);
+    let path = dir.join(format!("{:016x}.{ending}", hash.finish()));
+    if path.exists() {
+        return Ok(path);
+    }
+    let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = std::fs::read_dir(&dir)?
+        .flatten()
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            Some((m.modified().ok()?, m.len(), e.path()))
+        })
+        .collect();
+    files.sort();
+    let mut total: u64 = files.iter().map(|f| f.1).sum::<u64>() + bytes.len() as u64;
+    for (_, len, old) in files {
+        if total <= limit {
+            break;
+        }
+        if std::fs::remove_file(&old).is_ok() {
+            total -= len;
+        }
+    }
+    std::fs::write(&path, bytes)?;
+    Ok(path)
+}
+
 /// A click that tells the pane, for every control a shown thing has.
 pub fn tell(
     pane: &WeakEntity<TermPane>,
@@ -405,12 +461,39 @@ pub fn draw(
     corner: Option<(Pixels, Pixels)>,
     look: &Look,
     pane: &WeakEntity<TermPane>,
+    remote: Option<&Remote>,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let r = &look.roles;
     let ui = &look.ui.inlay;
     let id = s.id;
+    // A file that isn't on this computer comes over from the Rex host, once, into the cache.
+    if let (Body::Waiting, Some(remote), false) = (&s.body, remote, s.remote())
+        && !Path::new(&s.show.src).exists()
+    {
+        s.body = Body::Fetching;
+        let (remote, src, limit, pane) = (
+            remote.clone(),
+            s.show.src.clone(),
+            ui.cache_bytes,
+            pane.clone(),
+        );
+        cx.spawn(async move |cx| {
+            let got = remote
+                .download(&src)
+                .await
+                .map_err(|e| format!("{e:?}"))
+                .and_then(|bytes| {
+                    let ending = Path::new(&src)
+                        .extension()
+                        .map_or(String::new(), |e| e.to_string_lossy().into_owned());
+                    keep(&bytes, &ending, limit).map_err(|e| e.to_string())
+                });
+            let _ = pane.update(cx, |p, cx| p.inlay(id, Do::Fetched(got), cx));
+        })
+        .detach();
+    }
     if matches!(s.body, Body::Waiting) {
         let (rule, allow) = s.rule(&live::design(cx).trust.rules_for(&s.trust_host()));
         match allow {
@@ -438,7 +521,8 @@ pub fn draw(
     };
     let size = (px(w), px(h));
     let body = match &mut s.body {
-        Body::Waiting => placeholder(s, look, pane, "Click to load", true),
+        Body::Waiting => placeholder(s, look, pane, &ui.load, true),
+        Body::Fetching => placeholder(s, look, pane, &ui.fetching, false),
         Body::Broken(why) if why.is_empty() => return div().into_any_element(),
         Body::Broken(why) => {
             let why = why.clone();
