@@ -1,14 +1,21 @@
 //! Headless check of the whole spine: open a pane (Rex if it runs, else local), type a command, print the screen
-//! as libghostty sees it. `cargo run -p seesaw-session --example probe -- [local]`
-use seesaw_session::{Answers, Backend, Input, Output, default_socket, open, open_best};
+//! as libghostty sees it; on Rex also download a file, list a directory, read program status and the sessions, then
+//! end the session it made. `cargo run -p seesaw-session --example probe -- [local] [label]`
+//! (the label defaults to `lane-rex-probe`; use only a session of your own).
+use seesaw_session::{Answers, Backend, Input, Output, Tuning, default_socket, open, open_best};
 use seesaw_vt::{Replies, Term};
 use std::time::{Duration, Instant};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (cols, rows) = (100u16, 30u16);
-    let pane = match std::env::args().nth(1).as_deref() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let label = args
+        .iter()
+        .find(|a| *a != "local")
+        .map_or("lane-rex-probe", String::as_str);
+    let pane = match args.first().map(String::as_str) {
         Some("local") => open(&Backend::Local { program: None }, cols, rows)?,
-        _ => open_best(default_socket(), "seesaw-probe", cols, rows)?,
+        _ => open_best(default_socket(), label, &Tuning::default(), cols, rows)?,
     };
     let replies = if pane.answers == Answers::Us {
         Replies::Send
@@ -17,7 +24,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let mut term = Term::new(cols, rows, 1000, replies)?;
     pane.input.send_blocking(Input::Bytes(
-        b"printf '\\033]7337;kind=probe:ok=1\\007'; echo hello-from-seesaw; uname -sr\r".to_vec(),
+        b"printf '\\033]7337;kind=probe:ok=1\\007'; echo hello-from-seesaw; uname -sr; printf probe-file > /tmp/lane-rex-probe.txt\r".to_vec(),
     ))?;
     let end = Instant::now() + Duration::from_millis(2500);
     let (mut bytes, mut events) = (0usize, Vec::new());
@@ -50,12 +57,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             String::from_utf8_lossy(&s.body)
         );
     }
-    let total = (0..2000).take_while(|&r| r < 2000).collect::<Vec<u32>>();
-    for r in total {
+    for r in 0..rows as u32 {
         let t = term.row_text(r);
         if !t.is_empty() {
             println!("{r:>3}| {t}");
         }
     }
+    let Some(remote) = &pane.remote else {
+        return Ok(());
+    };
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(async {
+        let got = remote.download("/tmp/lane-rex-probe.txt").await;
+        println!(
+            "download: {:?}",
+            got.map(|b| String::from_utf8_lossy(&b).into_owned())
+        );
+        let dir = remote.list_dir("/tmp", false).await;
+        println!("list_dir: {:?}", dir.map(|l| (l.status, l.entries.len())));
+        println!("program_status: {:?}", remote.program_status().await);
+        println!("pwd: {:?}", remote.pwd().await);
+        let ours = remote.link.sessions().await.map(|s| {
+            s.into_iter()
+                .filter(|s| s.label.starts_with("lane-rex-"))
+                .count()
+        });
+        println!("lane-rex sessions: {ours:?}");
+        if label.starts_with("lane-rex-") {
+            println!(
+                "ended {label}: {:?}",
+                remote.link.end(&remote.at.session).await
+            );
+        }
+    });
+    let _ = std::fs::remove_file("/tmp/lane-rex-probe.txt");
     Ok(())
 }

@@ -23,7 +23,7 @@ use parallax_style::aliases::{LoopExt as _, PING};
 use parallax_style::layout_id::LayoutIdExt as _;
 use parallax_style::transition::{Props, TransitionExt as _};
 use seesaw_config::{Chord, Platform, Rgb, Side, mix};
-use seesaw_session::{default_socket, install_zsh, open_best};
+use seesaw_session::{Tuning, default_socket, install_zsh, open_best};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -400,7 +400,7 @@ impl Seesaw {
             format!("seesaw-{}", self.made + 1)
         };
         self.made += 1;
-        let pane = open_best(default_socket(), &label, 80, 24)
+        let pane = open_best(default_socket(), &label, &Tuning::default(), 80, 24)
             .inspect_err(|e| log::error!("no session: {e}"))
             .ok()?;
         let (look, chords) = (self.look.clone(), self.chords.clone());

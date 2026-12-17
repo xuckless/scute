@@ -2,18 +2,68 @@
 //! Either way a pane is two channels: bytes and size changes in, program output and events out.
 
 mod local;
+mod remote;
 mod rex;
+mod wire;
 
 pub use local::install_zsh;
-pub use rex::default_socket;
+pub use remote::{Colours, Entry, Listing, Remote, SessionRow, Status};
+pub use rex::{Block, Link, Notice, default_socket};
 use std::path::PathBuf;
+
+/// How the Rex client paces itself. The app fills it from `ui.json` `rex`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tuning {
+    /// Waits before each reconnect attempt, ms; the last one repeats.
+    pub backoff_ms: Vec<u64>,
+    /// Attempts before a pane gives up and shows it is gone.
+    pub attempts: u32,
+    /// How long sizes gather before one resize goes to Rex, ms.
+    pub resize_batch_ms: u64,
+    /// How often we ping the server, ms (the server pings every 120 s).
+    pub ping_ms: u64,
+    /// Silence after which the control connection counts as dropped, ms.
+    pub silence_ms: u64,
+    /// How long the first connection may take before we use a local shell, ms.
+    pub connect_ms: u64,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Tuning {
+            backoff_ms: vec![100, 250, 500, 1000, 2000, 5000],
+            attempts: 60,
+            resize_batch_ms: 25,
+            ping_ms: 120_000,
+            silence_ms: 400_000,
+            connect_ms: 3000,
+        }
+    }
+}
+
+/// How a pane's connection to where its program runs is doing. A local PTY is always connected.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkState {
+    Connected,
+    /// Lost; trying again (attempt counts from 1).
+    Reconnecting {
+        attempt: u32,
+    },
+    /// Given up, with why.
+    Gone(String),
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Backend {
     /// A shell on this machine (`$SHELL`, or the given program).
     Local { program: Option<String> },
-    /// A Rex server at a Unix socket. The pane is the first block of the session with `label`, made if missing.
-    Rex { socket: PathBuf, label: String },
+    /// A Rex server at a Unix socket. The pane is the focused block of the session with `label` (or that id), made
+    /// if missing.
+    Rex {
+        socket: PathBuf,
+        label: String,
+        tuning: Tuning,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,6 +90,8 @@ pub enum Output {
         name: String,
         payload: serde_json::Value,
     },
+    /// The connection to where the program runs changed: dropped, back, or gone for good.
+    Link(LinkState),
     Exited(Option<i32>),
     /// The pane is gone; no more output follows.
     Closed(String),
@@ -58,6 +110,8 @@ pub struct Pane {
     pub answers: Answers,
     /// Where it runs, for the tab: `local`, or the Rex session's label.
     pub place: String,
+    /// The Rex block behind the pane, for files, status and the rest; `None` for a local shell.
+    pub remote: Option<Remote>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -70,6 +124,9 @@ pub enum Error {
     Rex { code: String, message: String },
     #[error("Rex protocol: {0}")]
     Protocol(String),
+    /// A data handshake REJECT, with its reason byte.
+    #[error("Rex refused the data connection (reason {0})")]
+    Refused(u8),
     #[error("PTY: {0}")]
     Pty(String),
 }
@@ -78,7 +135,11 @@ pub enum Error {
 pub fn open(backend: &Backend, cols: u16, rows: u16) -> Result<Pane, Error> {
     match backend {
         Backend::Local { program } => local::open(program.as_deref(), cols, rows),
-        Backend::Rex { socket, label } => rex::open(socket, label, cols, rows),
+        Backend::Rex {
+            socket,
+            label,
+            tuning,
+        } => rex::open(socket, label, cols, rows, tuning),
     }
 }
 
@@ -86,6 +147,7 @@ pub fn open(backend: &Backend, cols: u16, rows: u16) -> Result<Pane, Error> {
 pub fn open_best(
     socket: Option<PathBuf>,
     label: &str,
+    tuning: &Tuning,
     cols: u16,
     rows: u16,
 ) -> Result<Pane, Error> {
@@ -94,12 +156,13 @@ pub fn open_best(
             &Backend::Rex {
                 socket,
                 label: label.to_owned(),
+                tuning: tuning.clone(),
             },
             cols,
             rows,
         ) {
             Ok(p) => return Ok(p),
-            Err(e) => eprintln!("seesaw: Rex unavailable ({e}); using a local shell"),
+            Err(e) => log::warn!("Rex unavailable ({e}); using a local shell"),
         }
     }
     open(&Backend::Local { program: None }, cols, rows)
