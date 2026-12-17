@@ -26,7 +26,7 @@ use seesaw_config::{Chord, Platform, Rgb, Side, mix};
 use seesaw_session::{SessionRow, Tuning, default_socket, install_zsh, open_best, reach};
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -733,37 +733,77 @@ impl Seesaw {
         }
     }
 
-    /// Lets Rex drive this window: our actions by name for its CLI and keymap (`client_perform_requested`). Rex's
-    /// prompts get `not_supported` until there is a panel for them, so other apps keep showing them.
+    /// Lets Rex drive this window: our actions as `seesaw.<name>` for its CLI and keymap, and `client.url.open`
+    /// (`rex open`, and `$BROWSER` in Rex terminals): a web page opens in the browser, a file on the terminal's
+    /// machine comes over through its block first. Rex's prompts get `not_supported` until there is a panel for
+    /// them, so other apps keep showing them.
     fn serve_rex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        const OPEN: &str = "client.url.open";
         let link = (self.tabs.iter().flat_map(|t| t.root.panes()))
             .find_map(|p| p.read(cx).remote().map(|r| r.link.clone()));
         let Some(link) = link else { return };
         cx.spawn_in(window, async move |this, cx| {
-            let ours: Vec<(&str, &str)> = ACTIONS.iter().map(|(n, l, ..)| (*n, *l)).collect();
-            if let Err(e) = link.declare(&ours).await {
+            let names: Vec<(String, &str)> = (ACTIONS.iter())
+                .map(|(n, l, ..)| (format!("seesaw.{n}"), *l))
+                .chain([(OPEN.to_owned(), "Open")])
+                .collect();
+            let declared: Vec<(&str, &str)> = names.iter().map(|(n, l)| (n.as_str(), *l)).collect();
+            if let Err(e) = link.declare(&declared).await {
                 log::warn!("Rex actions: {e}");
             }
             let notices = link.notices();
             while let Ok(n) = notices.recv().await {
-                let call = n.payload["call_id"].as_str().unwrap_or_default().to_owned();
-                let answer = match n.name.as_str() {
-                    "client_perform_requested" => {
-                        let asked = n.payload["action"].as_str().unwrap_or_default();
-                        let known = ACTIONS.iter().find(|(name, ..)| *name == asked);
-                        match known {
-                            Some((name, ..)) => {
-                                let done =
-                                    this.update_in(cx, |s, window, cx| s.act(name, window, cx));
-                                if done.is_err() {
-                                    break;
+                let p = &n.payload;
+                let call = p["call_id"].as_str().unwrap_or_default().to_owned();
+                let asked = p["action"].as_str().unwrap_or_default();
+                let ours = (asked.strip_prefix("seesaw."))
+                    .and_then(|a| ACTIONS.iter().find(|(name, ..)| *name == a));
+                let answer = match (n.name.as_str(), ours) {
+                    ("client_perform_requested", Some((name, ..))) => {
+                        let done = this.update_in(cx, |s, window, cx| s.act(name, window, cx));
+                        if done.is_err() {
+                            break;
+                        }
+                        Ok(serde_json::Value::Null)
+                    }
+                    ("client_perform_requested", None) if asked == OPEN => {
+                        let url = p["args"]["url"].as_str().unwrap_or_default().to_owned();
+                        let block = p["block_id"].as_str().unwrap_or_default().to_owned();
+                        let remote = this.update(cx, |s, cx| {
+                            (s.tabs.iter().flat_map(|t| t.root.panes())).find_map(|p| {
+                                p.read(cx).remote().filter(|r| r.at.block == block).cloned()
+                            })
+                        });
+                        let local = match (url.strip_prefix("file://"), remote.ok().flatten()) {
+                            (Some(path), Some(remote)) => {
+                                let name = Path::new(path).file_name().map(|n| n.to_os_string());
+                                let to = std::env::temp_dir().join("seesaw-open");
+                                match (remote.download(path).await, name) {
+                                    (Ok(bytes), Some(name)) => std::fs::create_dir_all(&to)
+                                        .and_then(|_| std::fs::write(to.join(&name), bytes))
+                                        .map(|_| format!("file://{}", to.join(name).display()))
+                                        .map_err(|e| e.to_string()),
+                                    (Err(e), _) => Err(e.to_string()),
+                                    (_, None) => Err(format!("{path} is not a file")),
                                 }
+                            }
+                            _ => Ok(url),
+                        };
+                        match local {
+                            Ok(url) => {
+                                let _ = this.update(cx, |_, cx| cx.open_url(&url));
                                 Ok(serde_json::Value::Null)
                             }
-                            None => Err(("not_supported", "Seesaw has no such action")),
+                            Err(e) => {
+                                log::warn!("rex open: {e}");
+                                Err(("internal", "Seesaw couldn't fetch the file"))
+                            }
                         }
                     }
-                    "client_prompt_requested" => {
+                    ("client_perform_requested", None) => {
+                        Err(("not_supported", "Seesaw has no such action"))
+                    }
+                    ("client_prompt_requested", _) => {
                         Err(("not_supported", "Seesaw shows no prompts yet"))
                     }
                     _ => continue,

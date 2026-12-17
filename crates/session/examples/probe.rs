@@ -85,6 +85,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .count()
         });
         println!("lane-rex sessions: {ours:?}");
+        // Rex asks the app that owns the block to open things (`rex open`); see what it sends, and decline.
+        let notices = remote.link.notices();
+        pane.input
+            .send(Input::Bytes(b"rex open /tmp/lane-rex-probe.txt\r".to_vec()))
+            .await
+            .ok();
+        while let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(3), notices.recv()).await {
+            let Some(call) = n.payload["call_id"].as_str() else {
+                continue;
+            };
+            println!("notice: {} {}", n.name, n.payload);
+            let no = remote
+                .link
+                .reply(call, Err(("not_supported", "probe")))
+                .await;
+            println!("declined: {no:?}");
+            break;
+        }
         if label.starts_with("lane-rex-") {
             println!(
                 "ended {label}: {:?}",
