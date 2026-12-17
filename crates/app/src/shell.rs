@@ -25,7 +25,8 @@ use parallax_style::layout_id::LayoutIdExt as _;
 use parallax_style::transition::{Props, TransitionExt as _};
 use seesaw_config::{Chord, Platform, Rgb, Side, mix};
 use seesaw_session::{
-    Layout, Link, SessionRow, Tuning, default_socket, install_zsh, open_best, reach, windows,
+    Layout, Link, SessionRow, Tuning, Window as RexWindow, default_socket, install_zsh, open_best,
+    reach, windows,
 };
 use seesaw_vt::Scroll;
 use std::cell::Cell;
@@ -133,6 +134,8 @@ pub struct Seesaw {
     rex: Vec<SessionRow>,
     /// A question from a Rex action (`rex.ui` pick) on show: its link, call id and prompt.
     prompt: Option<(Link, String, serde_json::Value)>,
+    /// The windows of each Rex session opened whole, as last shown, to follow changes made elsewhere.
+    followed: HashMap<String, Vec<RexWindow>>,
     /// The frame's material, once registered, and the source it was registered from (`Look::frame_shader`);
     /// `None` draws the frame colour.
     frame_shader: Option<ShaderId>,
@@ -445,6 +448,7 @@ impl Seesaw {
             made: 0,
             rex: Vec::new(),
             prompt: None,
+            followed: HashMap::new(),
             frame_shader: cx
                 .register_material_shader(&frame_source)
                 .inspect_err(|e| log::warn!("frame shader: {e}"))
@@ -967,6 +971,12 @@ impl Seesaw {
                         });
                         continue;
                     }
+                    ("session_view", _) => {
+                        let session = n.session.clone().unwrap_or_default();
+                        let _ =
+                            this.update_in(cx, |s, window, cx| s.follow(&session, p, window, cx));
+                        continue;
+                    }
                     ("client_prompt_ended", _) => {
                         let _ = this.update(cx, |s, cx| {
                             if s.prompt.as_ref().is_some_and(|(_, c, _)| *c == call) {
@@ -1011,27 +1021,9 @@ impl Seesaw {
                 .unwrap_or_default();
             let _ = this.update_in(cx, |s, window, cx| {
                 let first = s.tabs.len();
-                for w in wins {
-                    let Some(root) = w.layout.and_then(|l| s.grow(&socket, &id, &l, window, cx))
-                    else {
-                        continue;
-                    };
-                    let panes = root.panes();
-                    let focused = (panes.iter())
-                        .find(|p| {
-                            let at = p.read(cx).remote().map(|r| r.at.block.clone());
-                            at.is_some() && at == w.focused
-                        })
-                        .or(panes.first())
-                        .cloned();
-                    if let Some(focused) = focused {
-                        s.tabs.push(Tab {
-                            root,
-                            focused,
-                            zoomed: false,
-                        });
-                    }
-                }
+                s.followed.insert(id.clone(), wins.clone());
+                let tabs = s.tabs_of(&socket, &id, wins, &mut HashMap::new(), window, cx);
+                s.tabs.extend(tabs);
                 match s.tabs.len() > first {
                     true => s.select(first, window, cx),
                     false => s.new_tab(Some((socket, id, None)), window, cx),
@@ -1041,17 +1033,99 @@ impl Seesaw {
         .detach();
     }
 
-    /// A Rex layout as our splits, a pane on each block; runs along one axis merge, as ours do.
+    /// A tab for each Rex window, with its splits; a block already shown in `keep` keeps its pane.
+    fn tabs_of(
+        &mut self,
+        socket: &Path,
+        id: &str,
+        wins: Vec<RexWindow>,
+        keep: &mut HashMap<String, Entity<TermPane>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Tab> {
+        let mut tabs = Vec::new();
+        for w in wins {
+            let Some(root) =
+                (w.layout.as_ref()).and_then(|l| self.grow(socket, id, l, keep, window, cx))
+            else {
+                continue;
+            };
+            let panes = root.panes();
+            let focused = (panes.iter())
+                .find(|p| {
+                    let at = p.read(cx).remote().map(|r| r.at.block.clone());
+                    at.is_some() && at == w.focused
+                })
+                .or(panes.first())
+                .cloned();
+            if let Some(focused) = focused {
+                tabs.push(Tab {
+                    root,
+                    focused,
+                    zoomed: false,
+                });
+            }
+        }
+        tabs
+    }
+
+    /// Follows a Rex session opened whole when its windows or splits change elsewhere: its tabs are laid out again
+    /// where they were, keeping the panes of blocks still there.
+    fn follow(
+        &mut self,
+        session: &str,
+        view: &serde_json::Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let wins = windows(view);
+        if self.followed.get(session).is_none_or(|w| *w == wins) {
+            return;
+        }
+        self.followed.insert(session.to_owned(), wins.clone());
+        let of_session = |t: &Tab, cx: &App| {
+            (t.root.panes().iter())
+                .all(|p| p.read(cx).remote().is_some_and(|r| r.at.session == session))
+        };
+        let Some(first) = self.tabs.iter().position(|t| of_session(t, cx)) else {
+            return;
+        };
+        let socket =
+            (self.tabs[first].focused.read(cx).remote()).map(|r| r.link.socket().to_owned());
+        let Some(socket) = socket else { return };
+        let (old, rest): (Vec<Tab>, Vec<Tab>) = std::mem::take(&mut self.tabs)
+            .into_iter()
+            .partition(|t| of_session(t, cx));
+        self.tabs = rest;
+        let mut keep: HashMap<String, Entity<TermPane>> = (old.iter())
+            .flat_map(|t| t.root.panes())
+            .filter_map(|p| Some((p.read(cx).remote()?.at.block.clone(), p.clone())))
+            .collect();
+        let tabs = self.tabs_of(&socket, session, wins, &mut keep, window, cx);
+        let at = first.min(self.tabs.len());
+        self.tabs.splice(at..at, tabs);
+        if !self.tabs.is_empty() {
+            self.select(self.active.min(self.tabs.len() - 1), window, cx);
+        }
+        cx.notify();
+    }
+
+    /// A Rex layout as our splits, a pane on each block (the one in `keep` if shown already); runs along one axis
+    /// merge, as ours do.
     fn grow(
         &mut self,
         socket: &Path,
         session: &str,
         layout: &Layout,
+        keep: &mut HashMap<String, Entity<TermPane>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Split> {
         match layout {
             Layout::Block(b) => {
+                if let Some(p) = keep.remove(b) {
+                    return Some(Split::Pane(p));
+                }
                 let at = (socket.to_owned(), session.to_owned(), Some(b.clone()));
                 self.open_pane(Some(at), window, cx).map(Split::Pane)
             }
@@ -1063,7 +1137,7 @@ impl Seesaw {
                 let axis = if *across { Axis::Across } else { Axis::Down };
                 let mut kids: Vec<Split> = [before, after]
                     .into_iter()
-                    .filter_map(|k| self.grow(socket, session, k, window, cx))
+                    .filter_map(|k| self.grow(socket, session, k, keep, window, cx))
                     .flat_map(|k| match k {
                         Split::Run(a, inner) if a == axis => inner,
                         k => vec![k],
