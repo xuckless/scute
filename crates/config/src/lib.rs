@@ -652,7 +652,7 @@ pub struct Programs {
     pub tile_contrast: f64,
     /// A mark's size in its tile, a menu row or a header (grid).
     pub mark_size: f32,
-    /// The light a mark wears on its tile when it reads better than the theme's ground.
+    /// The light a mark may wear on its tile; it wears whichever of this, the ground and the ink reads best.
     pub mark_light: Rgb,
 }
 

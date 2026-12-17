@@ -71,7 +71,7 @@ pub fn tile(
         },
     );
     let ink = match (state, brand) {
-        (None, Some(_)) => [programs.mark_light, r.ground]
+        (None, Some(_)) => [programs.mark_light, r.ground, r.ink]
             .into_iter()
             .max_by(|a, b| contrast(*a, fill).total_cmp(&contrast(*b, fill)))
             .unwrap_or(r.ground),
