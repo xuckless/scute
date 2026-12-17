@@ -1,6 +1,7 @@
 //! The window: our frame, the tabs (along the top or down the side, `ui.json` `tabs.side`) and the sheets the active
 //! tab's panes sit on. Every app key is an action named in `ui.json`; `ACTIONS` maps each name to what it does.
 
+use crate::field::{Field, FieldEvent};
 use crate::live::{self, Live};
 use crate::look::{Look, caps, hsla};
 use crate::menu::{Place, Row};
@@ -134,6 +135,8 @@ pub struct Seesaw {
     rex: Vec<SessionRow>,
     /// A question from a Rex action (`rex.ui` pick) on show: its link, call id and prompt.
     prompt: Option<(Link, String, serde_json::Value)>,
+    /// The field a text question is answered in, while one shows.
+    prompt_field: Option<(Entity<Field>, Subscription)>,
     /// The windows of each Rex session opened whole, as last shown, to follow changes made elsewhere.
     followed: HashMap<String, Vec<RexWindow>>,
     /// The frame's material, once registered, and the source it was registered from (`Look::frame_shader`);
@@ -448,6 +451,7 @@ impl Seesaw {
             made: 0,
             rex: Vec::new(),
             prompt: None,
+            prompt_field: None,
             followed: HashMap::new(),
             frame_shader: cx
                 .register_material_shader(&frame_source)
@@ -814,8 +818,10 @@ impl Seesaw {
                     on: false,
                     pick: Pick::Answer(i),
                 });
+                let field = (self.prompt_field.as_ref()).map(|(f, _)| Row::Field(f.clone().into()));
                 [Row::Head(text(&p["title"]).into())]
                     .into_iter()
+                    .chain(field)
                     .chain(rows)
                     .collect()
             }
@@ -824,6 +830,7 @@ impl Seesaw {
 
     /// Answers Rex's question on show, if one is: `{"ids": [...]}`, or `{"cancelled": true}` when it is closed.
     fn answer(&mut self, result: serde_json::Value, cx: &mut Context<Self>) {
+        self.prompt_field = None;
         if let Some((link, call, _)) = self.prompt.take() {
             cx.background_executor()
                 .spawn(async move {
@@ -959,13 +966,39 @@ impl Seesaw {
                     ("client_perform_requested", None) => {
                         Err(("not_supported", "Seesaw has no such action"))
                     }
-                    // A pick of one item shows as a menu, answered when picked or closed; the rest we can't show yet.
+                    // A pick of one item shows as a menu, answered when picked or closed; a line of text in a field
+                    // on the same menu, answered with Enter; the rest we can't show yet.
                     ("client_prompt_requested", _)
-                        if p["prompt"]["kind"] == "pick" && p["prompt"]["multiple"] != true =>
+                        if (p["prompt"]["kind"] == "pick" && p["prompt"]["multiple"] != true)
+                            || p["prompt"]["kind"] == "input" =>
                     {
                         let ask = (link.clone(), call, p["prompt"].clone());
-                        let _ = this.update(cx, |s, cx| {
+                        let _ = this.update_in(cx, |s, window, cx| {
                             s.answer(serde_json::json!({ "cancelled": true }), cx);
+                            if ask.2["kind"] == "input" {
+                                let text =
+                                    |k: &str| ask.2[k].as_str().unwrap_or_default().to_owned();
+                                let look = s.look.clone();
+                                let field = cx.new(|cx| {
+                                    Field::new(&text("value"), &text("placeholder"), look, cx)
+                                });
+                                let events = cx.subscribe(&field, |s, field, ev, cx| {
+                                    let answer = match ev {
+                                        FieldEvent::Submit => {
+                                            serde_json::json!({ "text": field.read(cx).text() })
+                                        }
+                                        FieldEvent::Cancel => {
+                                            serde_json::json!({ "cancelled": true })
+                                        }
+                                        FieldEvent::Change => return,
+                                    };
+                                    s.menu = None;
+                                    s.answer(answer, cx);
+                                    cx.notify()
+                                });
+                                window.focus(&field.read(cx).focus.clone(), cx);
+                                s.prompt_field = Some((field, events));
+                            }
                             (s.prompt, s.menu) = (Some(ask), Some(Menu::Prompt));
                             cx.notify()
                         });
@@ -980,7 +1013,7 @@ impl Seesaw {
                     ("client_prompt_ended", _) => {
                         let _ = this.update(cx, |s, cx| {
                             if s.prompt.as_ref().is_some_and(|(_, c, _)| *c == call) {
-                                s.prompt = None;
+                                (s.prompt, s.prompt_field) = (None, None);
                                 s.menu = s.menu.filter(|m| *m != Menu::Prompt);
                                 cx.notify()
                             }
