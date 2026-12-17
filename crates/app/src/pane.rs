@@ -632,6 +632,7 @@ impl Render for TermPane {
                         label: (*label).into(),
                         keys: caps(&self.chords, action).join(" "),
                         on: false,
+                        lit: false,
                         pick: *action,
                     },
                 })

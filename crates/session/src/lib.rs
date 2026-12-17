@@ -11,7 +11,11 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Backend {
     /// A shell on this machine (`$SHELL`, or the given program).
-    Local { program: Option<String> },
+    /// `cwd` is where it starts (home when `None`).
+    Local {
+        program: Option<String>,
+        cwd: Option<PathBuf>,
+    },
     /// A Rex server at a Unix socket. The pane is the first block of the session with `label`, made if missing.
     Rex { socket: PathBuf, label: String },
 }
@@ -77,14 +81,17 @@ pub enum Error {
 /// Start a pane of `cols` × `rows`. Returns once the program runs and output can flow.
 pub fn open(backend: &Backend, cols: u16, rows: u16) -> Result<Pane, Error> {
     match backend {
-        Backend::Local { program } => local::open(program.as_deref(), cols, rows),
+        Backend::Local { program, cwd } => {
+            local::open(program.as_deref(), cwd.as_deref(), cols, rows)
+        },
         Backend::Rex { socket, label } => rex::open(socket, label, cols, rows),
     }
 }
 
-/// Rex if its server answers at `socket`, else a local shell. This is the fallback the app starts with.
+/// Rex if its server answers at `socket`, else a local shell in `cwd`. This is the fallback the app starts with.
 pub fn open_best(
     socket: Option<PathBuf>,
+    cwd: Option<PathBuf>,
     label: &str,
     cols: u16,
     rows: u16,
@@ -102,5 +109,5 @@ pub fn open_best(
             Err(e) => eprintln!("seesaw: Rex unavailable ({e}); using a local shell"),
         }
     }
-    open(&Backend::Local { program: None }, cols, rows)
+    open(&Backend::Local { program: None, cwd }, cols, rows)
 }

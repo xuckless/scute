@@ -18,6 +18,12 @@ pub enum Row<T> {
     Head(SharedString),
     /// A hairline between groups.
     Line,
+    /// A line being typed (the palette's query): its text with the caret after it, or the placeholder when empty.
+    Field {
+        text: SharedString,
+        placeholder: SharedString,
+        caret: Pixels,
+    },
     /// A row to pick: its icon (none when empty), its words, its keys, and whether it's the current choice (a check
     /// where the keys go).
     Item {
@@ -25,6 +31,8 @@ pub enum Row<T> {
         label: SharedString,
         keys: String,
         on: bool,
+        /// Lit as under the pointer (the palette's row Enter picks).
+        lit: bool,
         pick: T,
     },
 }
@@ -73,11 +81,40 @@ pub fn panel<T: Clone + 'static>(
             .h(px(1.))
             .bg(wash(0.1))
             .into_any_element(),
+        Row::Field {
+            text,
+            placeholder,
+            caret,
+        } => div()
+            .h(g(7.))
+            .px(g(2.))
+            .flex()
+            .items_center()
+            .gap(g(2.))
+            .child(
+                div()
+                    .flex_none()
+                    .size(g(4.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon("search").color(hsla(r.ink2))),
+            )
+            .when(text.is_empty(), |d| {
+                d.child(div().flex_none().w(caret).h(g(4.)).bg(hsla(r.accent)))
+                    .child(div().truncate().text_color(hsla(r.ink3)).child(placeholder))
+            })
+            .when(!text.is_empty(), |d| {
+                d.child(div().truncate().text_color(hsla(r.ink)).child(text))
+                    .child(div().flex_none().w(caret).h(g(4.)).bg(hsla(r.accent)))
+            })
+            .into_any_element(),
         Row::Item {
             icon: glyph,
             label,
             keys,
             on,
+            lit,
             pick: value,
         } => {
             let pick = pick.clone();
@@ -91,6 +128,7 @@ pub fn panel<T: Clone + 'static>(
                 .rounded(g(2.))
                 .corner_shape(squircle)
                 .cursor_pointer()
+                .when(lit, |d| d.bg(wash(0.08)))
                 .hover(|d| d.bg(wash(0.08)))
                 .active(|d| d.bg(wash(0.14)))
                 .role(Role::MenuItem)

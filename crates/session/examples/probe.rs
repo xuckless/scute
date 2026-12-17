@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (cols, rows) = (100u16, 30u16);
     let pane = match std::env::args().nth(1).as_deref() {
-        Some("local") => open(&Backend::Local { program: None }, cols, rows)?,
-        _ => open_best(default_socket(), "seesaw-probe", cols, rows)?,
+        Some("local") => open(&Backend::Local { program: None, cwd: None }, cols, rows)?,
+        _ => open_best(default_socket(), None, "seesaw-probe", cols, rows)?,
     };
     let replies = if pane.answers == Answers::Us {
         Replies::Send

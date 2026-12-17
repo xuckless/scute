@@ -248,7 +248,71 @@ pub struct Ui {
     pub inlay: InlayUi,
     pub motion: Motion,
     pub backdrop: Backdrop,
+    pub palette: PaletteUi,
+    pub splits: Splits,
+    pub notify: Notify,
+    pub restore: Restore,
     pub keys: BTreeMap<String, String>,
+}
+
+/// The command palette (`palette`): one field over ranked rows of actions, tabs, themes, commands and folders.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaletteUi {
+    /// Rows shown at most.
+    pub rows: usize,
+    /// How far down the window it hangs, as a share of the window's height.
+    pub top: f32,
+    /// What the empty field says.
+    pub placeholder: String,
+    /// How a theme's row reads; `{}` is the theme's name.
+    pub theme: String,
+    /// How a folder's row reads; `{}` is the folder.
+    pub folder: String,
+    /// Folders remembered for the palette.
+    pub folders: usize,
+}
+
+/// Panes in a tab.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Splits {
+    /// How much a key press grows or shrinks a pane, as a share of its run.
+    pub step: f32,
+    /// The smallest share of its run a pane may be dragged or keyed down to.
+    pub least: f32,
+    /// How wide the gap between panes is where it can be dragged, logical px.
+    pub grab: f32,
+}
+
+/// What the window tells you when you aren't looking.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Notify {
+    /// Desktop notifications at all.
+    pub desktop: bool,
+    /// A bell asks the desktop to point at the window (urgency).
+    pub attention: bool,
+    /// A bell makes a sound.
+    pub sound: bool,
+    /// A command that ran at least this many seconds tells you it finished; 0 never does.
+    pub finished_after: f32,
+    /// What that notification says; `{}` is the seconds it took.
+    pub finished: String,
+    /// What a waiting agent's notification is titled.
+    pub waiting: String,
+    /// How many of the screen's last rows are read for an agent's numbered choices.
+    pub choice_rows: usize,
+}
+
+/// What comes back on start, from the state file (not the settings).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Restore {
+    /// The window's size.
+    pub window: bool,
+    /// The tabs, their names, folders and splits.
+    pub tabs: bool,
 }
 
 /// The frame's living background (`shaders/frame.wgsl`): a cloud field, dithered where thin and ASCII where dense.
@@ -299,6 +363,12 @@ pub struct Tabs {
     pub cols: u16,
     pub last_line: bool,
     pub answer_here: bool,
+    /// Closing a tab or window while a program (not a bare shell) runs asks first.
+    pub confirm_close: bool,
+    /// How many closed tabs `reopenTab` can bring back.
+    pub reopen: usize,
+    /// How far the pointer moves a tab before it is dragged, logical px.
+    pub drag: f32,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

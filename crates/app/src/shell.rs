@@ -37,22 +37,22 @@ enum Axis {
     Down,
 }
 
-/// A tab's panes: one, or a run of splits along an axis, each of them a split again.
+/// A tab's panes: one, or a run of splits along an axis, each with its weight (its share of the run) and a split again.
 enum Split {
     Pane(Entity<TermPane>),
-    Run(Axis, Vec<Split>),
+    Run(Axis, Vec<(f32, Split)>),
 }
 
 impl Split {
     fn panes(&self) -> Vec<Entity<TermPane>> {
         match self {
             Split::Pane(p) => vec![p.clone()],
-            Split::Run(_, kids) => kids.iter().flat_map(Split::panes).collect(),
+            Split::Run(_, kids) => kids.iter().flat_map(|(_, k)| k.panes()).collect(),
         }
     }
 
-    /// Puts `new` after the pane `at` along `axis`: into the run `at` is in when that run goes the same way, else
-    /// into a new run of the two. Gives `new` back when `at` isn't here.
+    /// Puts `new` after the pane `at` along `axis`: into the run `at` is in when that run goes the same way (taking
+    /// half of `at`'s share), else into a new run of the two. Gives `new` back when `at` isn't here.
     fn split(
         &mut self,
         at: EntityId,
@@ -61,18 +61,23 @@ impl Split {
     ) -> Option<Entity<TermPane>> {
         match self {
             Split::Pane(p) if p.entity_id() == at => {
-                *self = Split::Run(axis, vec![Split::Pane(p.clone()), Split::Pane(new)]);
+                *self = Split::Run(
+                    axis,
+                    vec![(1., Split::Pane(p.clone())), (1., Split::Pane(new))],
+                );
                 None
             }
             Split::Pane(_) => Some(new),
             Split::Run(along, kids) => {
                 let mut new = new;
                 for i in 0..kids.len() {
-                    if *along == axis && matches!(&kids[i], Split::Pane(p) if p.entity_id() == at) {
-                        kids.insert(i + 1, Split::Pane(new));
+                    if *along == axis && matches!(&kids[i].1, Split::Pane(p) if p.entity_id() == at) {
+                        kids[i].0 /= 2.;
+                        let half = kids[i].0;
+                        kids.insert(i + 1, (half, Split::Pane(new)));
                         return None;
                     }
-                    new = kids[i].split(at, axis, new)?;
+                    new = kids[i].1.split(at, axis, new)?;
                 }
                 Some(new)
             }
@@ -84,11 +89,11 @@ impl Split {
         match self {
             Split::Pane(p) => p.entity_id() == at,
             Split::Run(_, kids) => {
-                kids.retain_mut(|k| !k.remove(at));
+                kids.retain_mut(|(_, k)| !k.remove(at));
                 match kids.len() {
                     0 => true,
                     1 => {
-                        if let Some(only) = kids.pop() {
+                        if let Some((_, only)) = kids.pop() {
                             *self = only;
                         }
                         false
@@ -96,6 +101,48 @@ impl Split {
                     _ => false,
                 }
             }
+        }
+    }
+
+    /// The run at `path` (child indices from here), if it is one.
+    fn run_at(&mut self, path: &[usize]) -> Option<(Axis, &mut Vec<(f32, Split)>)> {
+        match (self, path.split_first()) {
+            (Split::Run(axis, kids), None) => Some((*axis, kids)),
+            (Split::Run(_, kids), Some((i, rest))) => kids.get_mut(*i)?.1.run_at(rest),
+            (Split::Pane(_), _) => None,
+        }
+    }
+
+    /// The child indices down to the pane `at`.
+    fn path_to(&self, at: EntityId) -> Option<Vec<usize>> {
+        match self {
+            Split::Pane(p) => (p.entity_id() == at).then(Vec::new),
+            Split::Run(_, kids) => kids.iter().enumerate().find_map(|(i, (_, k))| {
+                k.path_to(at).map(|mut p| {
+                    p.insert(0, i);
+                    p
+                })
+            }),
+        }
+    }
+
+    /// Every run's panes back to even shares.
+    fn equalize(&mut self) {
+        if let Split::Run(_, kids) = self {
+            for (w, k) in kids {
+                *w = 1.;
+                k.equalize();
+            }
+        }
+    }
+
+    /// Trades the places of panes `a` and `b`.
+    fn swap(&mut self, a: &Entity<TermPane>, b: &Entity<TermPane>) {
+        match self {
+            Split::Pane(p) if p == a => *p = b.clone(),
+            Split::Pane(p) if p == b => *p = a.clone(),
+            Split::Pane(_) => {}
+            Split::Run(_, kids) => kids.iter_mut().for_each(|(_, k)| k.swap(a, b)),
         }
     }
 }
