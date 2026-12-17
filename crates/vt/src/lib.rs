@@ -380,9 +380,11 @@ impl Term {
         Ok(term)
     }
 
-    /// The Rex data connection's nonce, from its WELCOME. Rex messages with any other nonce are dropped.
+    /// The Rex data connection's nonce, from its WELCOME. Rex messages with any other nonce are dropped. It marks a
+    /// new stream, which opens with a snapshot again (as after a reconnect Rex couldn't resume).
     pub fn set_nonce(&mut self, nonce: u64) {
         self.scanner.nonce = Some(nonce);
+        self.stage = Stage::Opening(Vec::new());
     }
 
     /// Parse program output. Returns the signals in it, each placed where the cursor was when it came.
