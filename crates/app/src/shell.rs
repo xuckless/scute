@@ -27,6 +27,7 @@ use seesaw_config::{Chord, Platform, Rgb, Side, mix};
 use seesaw_session::{
     Layout, Link, SessionRow, Tuning, default_socket, install_zsh, open_best, reach, windows,
 };
+use seesaw_vt::Scroll;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -151,6 +152,64 @@ type Action = fn(&mut Seesaw, &mut Window, &mut Context<Seesaw>);
 /// Every app action by its name in `ui.json`'s `keys`: (name, what the command menu calls it, its icon, what it does).
 /// Add a row and a key binding to add one; it shows in the command menu by itself.
 const ACTIONS: &[(&str, &str, &str, Action)] = &[
+    ("find", "Find", "search", |s, w, cx| {
+        s.with_pane(w, cx, |p, cx| p.open_find(cx))
+    }),
+    ("findNext", "Find older", "chevron-up", |s, w, cx| {
+        s.with_pane(w, cx, |p, cx| p.find_step(true, cx))
+    }),
+    ("findPrev", "Find newer", "chevron-down", |s, w, cx| {
+        s.with_pane(w, cx, |p, cx| p.find_step(false, cx))
+    }),
+    ("findClose", "Close find", "x", |s, w, cx| {
+        s.with_pane(w, cx, |p, cx| p.close_find(cx))
+    }),
+    ("promptPrev", "Previous prompt", "chevron-up", |s, w, cx| {
+        s.with_pane(w, cx, |p, cx| p.view(Scroll::Prompts(-1), cx))
+    }),
+    ("promptNext", "Next prompt", "chevron-down", |s, w, cx| {
+        s.with_pane(w, cx, |p, cx| p.view(Scroll::Prompts(1), cx))
+    }),
+    ("scrollTop", "Scroll to top", "", |s, w, cx| {
+        s.with_pane(w, cx, |p, cx| p.view(Scroll::Top, cx))
+    }),
+    ("scrollBottom", "Scroll to bottom", "", |s, w, cx| {
+        s.with_pane(w, cx, |p, cx| p.view(Scroll::Bottom, cx))
+    }),
+    ("pageUp", "Page up", "", |s, w, cx| {
+        s.with_pane(w, cx, |p, cx| {
+            p.view(Scroll::Rows(-isize::from(p.grid.1 as i16)), cx)
+        })
+    }),
+    ("pageDown", "Page down", "", |s, w, cx| {
+        s.with_pane(w, cx, |p, cx| {
+            p.view(Scroll::Rows(isize::from(p.grid.1 as i16)), cx)
+        })
+    }),
+    ("selectAll", "Select all", "", |s, w, cx| {
+        s.with_pane(w, cx, |p, cx| p.select_all(cx))
+    }),
+    ("copyOutput", "Copy last output", "copy", |s, w, cx| {
+        s.with_pane(w, cx, |p, cx| p.copy_output(cx))
+    }),
+    ("clear", "Clear", "", |s, w, cx| {
+        s.with_pane(w, cx, |p, cx| p.clear(cx))
+    }),
+    ("reset", "Reset terminal", "", |s, w, cx| {
+        s.with_pane(w, cx, |p, cx| p.reset(cx))
+    }),
+    ("openLink", "Open link", "globe", |s, w, cx| {
+        s.with_pane(w, cx, |p, cx| p.open_link(cx))
+    }),
+    ("copyLink", "Copy link", "copy", |s, w, cx| {
+        s.with_pane(w, cx, |p, cx| p.copy_link(false, cx))
+    }),
+    ("copyPath", "Copy path", "copy", |s, w, cx| {
+        s.with_pane(w, cx, |p, cx| p.copy_link(true, cx))
+    }),
+    ("showHere", "Show here", "eye", |s, w, cx| {
+        s.with_pane(w, cx, |p, cx| p.show_here(cx))
+    }),
     ("newTab", "New tab", "plus", |s, w, cx| {
         s.new_tab(None, w, cx)
     }),
@@ -467,6 +526,7 @@ impl Seesaw {
         cx.observe(&pane, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&pane, window, |s, _, ev: &PaneEvent, window, cx| match ev {
             PaneEvent::Action(name) => s.act(name, window, cx),
+            PaneEvent::Bell | PaneEvent::Notify { .. } | PaneEvent::Progress(_) => cx.notify(),
         })
         .detach();
         Some(pane)
