@@ -99,21 +99,16 @@ pub enum Pick {
     Remove,
 }
 
-/// The menu: (label, icon, pick, which kinds have it; empty is every kind). Add a row to add an item.
-const MENU: &[(&str, &str, Pick, &[Kind])] = &[
-    ("Copy command", "copy", Pick::CopyCommand, &[]),
-    ("Run again", "again", Pick::RunAgain, &[]),
-    ("Put at prompt", "prompt", Pick::PutAtPrompt, &[]),
-    ("Save a copy", "save", Pick::SaveCopy, &[]),
-    ("Copy picture", "picture", Pick::CopyPicture, &[Kind::Image]),
-    ("Open with the system", "open", Pick::OpenWithSystem, &[]),
-    (
-        "Always for this host",
-        "shield",
-        Pick::Always,
-        &[Kind::Web, Kind::Film, Kind::Audio, Kind::Image],
-    ),
-    ("Remove", "trash", Pick::Remove, &[]),
+/// Each pick's name in `ui.json` `inlay.menu`. Add a row (and a `Pick`) to teach the menu a new thing to do.
+const PICKS: &[(&str, Pick)] = &[
+    ("copyCommand", Pick::CopyCommand),
+    ("runAgain", Pick::RunAgain),
+    ("putAtPrompt", Pick::PutAtPrompt),
+    ("saveCopy", Pick::SaveCopy),
+    ("copyPicture", Pick::CopyPicture),
+    ("openWithSystem", Pick::OpenWithSystem),
+    ("always", Pick::Always),
+    ("remove", Pick::Remove),
 ];
 
 /// What the pane does after a change: type a line at the prompt, with Enter or without.
@@ -389,7 +384,7 @@ pub fn button(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(10.))
+        .rounded(px(look.ui.inlay.button_radius))
         .corner_shape(CornerShape::Continuous)
         .cursor_pointer()
         .hover(|d| d.bg(wash(0.08)))
@@ -576,14 +571,14 @@ fn placeholder(
         .flex()
         .items_center()
         .justify_center()
-        .gap(px(8.))
-        .px(px(12.))
+        .gap(px(look.ui.inlay.gap))
+        .px(px(look.ui.inlay.pad))
         .backdrop(look.milk(look.ui.inlay.frost))
         .text_size(px(look.ui.kind.size))
         .font_family(SharedString::from(look.ui.kind.text.clone()))
         .when(click, |d| {
             d.cursor_pointer()
-                .hover(|d| d.bg(hsla(r.ink).opacity(0.06)))
+                .hover(|d| d.bg(hsla(r.ink).opacity(look.ui.inlay.hover)))
                 .on_click(tell(pane, s.id, Do::Load))
         })
         .child(icon(if click { "eye" } else { "shield" }).color(hsla(r.ink3)))
@@ -605,15 +600,22 @@ fn placeholder(
 
 /// The right-click menu of a shown thing, in our menu.
 fn menu(s: &Shown, at: Point<Pixels>, look: &Look, pane: &WeakEntity<TermPane>) -> AnyElement {
-    let rows = MENU
+    let kind = s.show.kind.name();
+    let rows = look
+        .ui
+        .inlay
+        .menu
         .iter()
-        .filter(|(.., kinds)| kinds.is_empty() || kinds.contains(&s.show.kind))
-        .map(|(label, glyph, pick, _)| Row::Item {
-            icon: glyph,
-            label: (*label).into(),
-            keys: String::new(),
-            on: false,
-            pick: *pick,
+        .filter(|row| row.kinds.is_empty() || row.kinds.iter().any(|k| k == kind))
+        .filter_map(|row| {
+            let pick = PICKS.iter().find(|(n, _)| *n == row.does)?.1;
+            Some(Row::Item {
+                icon: row.icon.clone().into(),
+                label: row.label.clone().into(),
+                keys: String::new(),
+                on: false,
+                pick,
+            })
         })
         .collect();
     let id = s.id;

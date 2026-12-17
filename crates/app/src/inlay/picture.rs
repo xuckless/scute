@@ -39,7 +39,7 @@ pub fn draw(show: &Show, look: &Look) -> AnyElement {
             div()
                 .absolute()
                 .inset_0()
-                .bg(hsla(colour).opacity(a.abs().min(1.) * 0.5))
+                .bg(hsla(colour).opacity(a.abs().min(1.) * look.ui.inlay.grade))
         })
     });
     div()

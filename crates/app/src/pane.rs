@@ -716,7 +716,7 @@ impl Render for TermPane {
                 .map(|(label, action, glyph)| match *label {
                     "" => Row::Line,
                     _ => Row::Item {
-                        icon: glyph,
+                        icon: (*glyph).into(),
                         label: (*label).into(),
                         keys: caps(&self.chords, action).join(" "),
                         on: false,

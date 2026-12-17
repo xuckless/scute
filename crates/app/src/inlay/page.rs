@@ -40,7 +40,7 @@ pub fn draw(lines: &[String], kind: Kind, look: &Look) -> AnyElement {
         .id("inlay-page")
         .size_full()
         .overflow_y_scroll()
-        .px(px(look.ui.kind.size * 0.6))
+        .px(px(look.ui.inlay.pad))
         .font(look.mono(FontWeight::NORMAL, FontStyle::Normal))
         .text_size(px(look.ui.kind.size))
         .children(rows)

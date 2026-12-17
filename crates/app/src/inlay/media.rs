@@ -192,21 +192,21 @@ pub fn draw(
             .items_center()
             .cursor_pointer()
             .on_click(tell(pane, id, Do::Seek(t * m.length)))
-            .child(div().w_full().h(px(3.)).bg(
+            .child(div().w_full().h(px(ui.scrub)).bg(
                 hsla(if t < done { r.accent } else { r.ink3 }).opacity(if t < done {
                     1.
                 } else {
-                    0.4
+                    ui.unplayed
                 }),
             ))
     });
     let bar = div()
         .h(px(ui.bar))
         .flex_none()
-        .px(px(2.))
+        .px(px(ui.gap / 3.))
         .flex()
         .items_center()
-        .gap(px(6.))
+        .gap(px(ui.gap))
         .text_size(px(look.ui.kind.size - 1.))
         .font_family(SharedString::from(look.ui.kind.text.clone()))
         .backdrop(look.milk(ui.frost))
