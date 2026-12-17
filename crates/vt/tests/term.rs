@@ -565,3 +565,115 @@ fn selection_drag_autoscrolls() {
         assert!(!t.wants_autoscroll(), "{name}: released");
     }
 }
+
+/// Every libghostty effect we use, one row each: what a program sends, what it hears back, and what the app is told.
+#[test]
+fn effects_answer_and_report() {
+    use seesaw_vt::{ClipboardWrites, News, Progress};
+    type Row = (
+        &'static str,
+        &'static [u8],
+        ClipboardWrites,
+        &'static str,
+        Vec<News>,
+    );
+    let rows: Vec<Row> = vec![
+        (
+            "size in cells",
+            b"\x1b[18t",
+            ClipboardWrites::Deny,
+            "\x1b[8;5;20t",
+            vec![],
+        ),
+        (
+            "version",
+            b"\x1b[>q",
+            ClipboardWrites::Deny,
+            "Seesaw",
+            vec![],
+        ),
+        (
+            "colour scheme",
+            b"\x1b[?996n",
+            ClipboardWrites::Deny,
+            "\x1b[?997;1n",
+            vec![],
+        ),
+        (
+            "title",
+            b"\x1b]2;hi\x07",
+            ClipboardWrites::Deny,
+            "",
+            vec![News::Named],
+        ),
+        ("bell", b"\x07", ClipboardWrites::Deny, "", vec![News::Bell]),
+        (
+            "notification",
+            b"\x1b]777;notify;Build;done\x07",
+            ClipboardWrites::Deny,
+            "",
+            vec![News::Notify {
+                title: "Build".into(),
+                body: "done".into(),
+            }],
+        ),
+        (
+            "progress",
+            b"\x1b]9;4;1;40\x07",
+            ClipboardWrites::Deny,
+            "",
+            vec![News::Progress(Progress::Busy(Some(40)))],
+        ),
+        (
+            "progress gone",
+            b"\x1b]9;4;0\x07",
+            ClipboardWrites::Deny,
+            "",
+            vec![News::Progress(Progress::Done)],
+        ),
+        (
+            "clipboard denied",
+            b"\x1b]52;c;aGk=\x07",
+            ClipboardWrites::Deny,
+            "",
+            vec![],
+        ),
+        (
+            "clipboard allowed",
+            b"\x1b]52;c;aGk=\x07",
+            ClipboardWrites::Allow,
+            "",
+            vec![News::Copy {
+                text: "hi".into(),
+                primary: false,
+            }],
+        ),
+    ];
+    for (name, input, clipboard, reply, news) in rows {
+        let mut t = Term::new(20, 5, 100, Replies::Send).unwrap();
+        t.resize(20, 5, 8, 16).unwrap();
+        t.set_clipboard(clipboard);
+        t.take_news();
+        t.feed(input);
+        let got = String::from_utf8_lossy(&t.take_replies()).into_owned();
+        assert!(
+            got.contains(reply) && (reply.is_empty() == got.is_empty()),
+            "{name}: replied {got:?}"
+        );
+        assert_eq!(t.take_news(), news, "{name}");
+    }
+}
+
+/// A program holding the screen (mode 2026) keeps the last whole frame up until it lets go.
+#[test]
+fn render_hold_keeps_the_last_frame() {
+    let mut t = Term::new(20, 5, 100, Replies::Drop).unwrap();
+    t.feed(b"before");
+    assert!(t.frame().unwrap().is_some(), "first frame");
+    t.feed(b"\x1b[?2026h half");
+    assert!(t.frame().unwrap().is_none(), "held");
+    t.feed(b" done\x1b[?2026l");
+    let f = t.frame().unwrap().expect("released");
+    let text: String = f.rows[0].iter().map(|r| r.text.as_str()).collect();
+    assert!(text.starts_with("before half done"), "{text:?}");
+}

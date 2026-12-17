@@ -10,6 +10,7 @@ use parallax::gpui::{
     ParentElement, Pixels, Render, Role, ShaderId, SharedString, StatefulInteractiveElement,
     Styled, Subscription, Task, Window, WindowBounds, WindowOptions, canvas, div, px, size,
 };
+use parallax::gpui::{Image, ImageFormat, ObjectFit, img, transparent_black};
 use parallax::icons::icon;
 use parallax::motion::chain::AnimateExt as _;
 use parallax::motion::curves::Cubic;
@@ -22,7 +23,10 @@ use parallax_style::transition::{Props, TransitionExt as _};
 use seesaw_config::{Chord, Design, Platform, Rgb, Roles, Side, mix};
 use seesaw_session::{default_socket, install_zsh, open_best};
 use std::cell::Cell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// How a run of splits lays its panes: side by side, or one above the other.
@@ -115,6 +119,8 @@ pub struct Seesaw {
     tabs_open: bool,
     /// The side rail's width, and whether its edge is being dragged.
     rail_w: Pixels,
+    /// Each program's own icon, looked up once by name (`app_icon`); `None` when it has none and wears our glyph.
+    app_icons: HashMap<String, Option<Arc<Image>>>,
     resizing: bool,
     /// The bar menu that's open, if one is.
     menu: Option<Menu>,
@@ -326,6 +332,7 @@ impl Seesaw {
             side,
             tabs_open: true,
             rail_w: g(58.),
+            app_icons: HashMap::new(),
             resizing: false,
             menu: None,
             made: 0,
@@ -652,9 +659,7 @@ impl Seesaw {
                 let ui = &self.look.ui;
                 let on = pane.entity_id() == focused;
                 let id = pane.entity_id().as_u64();
-                let p = pane.read(cx);
-                let (name, _) = p.names();
-                let program = program(&name);
+                let motion = cx.theme().motion.clone();
                 let hover = cx.theme().motion.hover.clone();
                 let wash = |a: f32| tint(r.ink, if self.look.light { a * 1.6 } else { a });
                 let utilities = UTILITIES.iter().map(|(glyph, action, label)| {
@@ -679,42 +684,43 @@ impl Seesaw {
                         .child(icon(*glyph).color(hsla(r.ink3)))
                         .transition(Props::COLORS, hover.clone())
                 });
+                // The pane's tools float in its top-right corner on a little frost, shown while the pointer is
+                // over the pane: they take no rows, so the whole sheet stays the terminal. They take their own
+                // clicks (the terminal below never sees them).
+                let group = SharedString::from(format!("sheet-{id}"));
                 let header = div()
-                    .flex_none()
+                    .id(("tools", id))
+                    .absolute()
+                    .top(g(2.))
+                    .right(g(2.))
                     .flex()
                     .items_center()
-                    .gap(g(2.))
-                    .h(g(9.))
-                    .pl(g(3.))
-                    .pr(g(1.))
-                    .child(icon(program.1).color(hsla(r.ink3)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(hsla(if on { r.ink } else { r.ink2 }))
-                            .child(name),
-                    )
-                    .child(div().flex().items_center().gap(px(2.)).children(utilities));
+                    .gap(px(2.))
+                    .p(px(2.))
+                    .rounded(g(2.5))
+                    .corner_shape(CornerShape::Continuous)
+                    .backdrop(self.look.milk(0.6))
+                    .occlude()
+                    .opacity(0.)
+                    .group_hover(group.clone(), |d| d.opacity(1.))
+                    .children(utilities)
+                    .transition(Props::OPACITY, hover.clone());
                 let me = pane.clone();
-                div()
+                let sheet = div()
                     .id(("sheet", id))
                     .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
+                    .size_full()
                     .flex()
                     .flex_col()
                     .rounded(px(ui.pane.radius))
                     .corner_shape(CornerShape::Continuous)
                     .bg(hsla(r.ground))
                     .overflow_hidden()
+                    .group(group)
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |s, _, window, cx| s.focus_pane(me.clone(), window, cx)),
                     )
-                    .when(ui.pane.header, |d| d.child(header))
                     .child(
                         div()
                             .relative()
@@ -723,6 +729,21 @@ impl Seesaw {
                             .flex()
                             .child(pane.clone()),
                     )
+                    .when(ui.pane.header, |d| d.child(header))
+                    // A pane resting out of focus dims a little, as a tiler does (ui.json `pane.restDim`).
+                    .opacity(if on || !ui.pane.rest_dim { 1. } else { 0.86 })
+                    // A new pane pops in from a little smaller, as Hyprland's windows do; the others glide to their
+                    // new places and sizes (one layout id per pane, so a split that moves it to a new parent glides).
+                    .transition(Props::OPACITY | Props::SCALE, motion.open.clone())
+                    .starting_style(|s| s.opacity(0.).scale(0.9));
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .child(sheet)
+                    .layout_id(SharedString::from(format!("sheet-{id}")))
+                    .with_transition(motion.fast_spatial)
                     .into_any_element()
             }
         }
@@ -760,17 +781,103 @@ const PROGRAMS: &[(&str, &str, fn(&Roles) -> Rgb)] = &[
 ];
 const SHELL: (&str, &str, fn(&Roles) -> Rgb) = ("", "terminal", |r| r.raised_hover);
 
-fn program(title: &str) -> (&'static str, &'static str, fn(&Roles) -> Rgb) {
-    let first = title
+/// What a tab title runs: its first word, as the programs table and the app icons name it.
+fn first_word(title: &str) -> String {
+    title
         .split_whitespace()
         .next()
         .unwrap_or_default()
-        .to_ascii_lowercase();
+        .to_ascii_lowercase()
+}
+
+fn program(title: &str) -> (&'static str, &'static str, fn(&Roles) -> Rgb) {
+    let first = first_word(title);
     PROGRAMS
         .iter()
         .find(|(n, ..)| *n == first)
         .copied()
         .unwrap_or(SHELL)
+}
+
+/// The icons we ship for programs that have their own (the owner's skink). Add a row with its file in `data/apps`.
+const APP_ICONS: &[(&str, &[u8])] = &[("skink", include_bytes!("../../../data/apps/skink.svg"))];
+
+/// A program's own icon, the way a dock finds it: the person's own file first (`~/.config/seesaw/apps/<name>.svg`
+/// or `.png`), then one we ship, then the one its desktop entry names in the icon theme. `None`: it wears our glyph.
+fn app_icon(name: &str) -> Option<Arc<Image>> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let xdg = |var: &str, fallback: &str| {
+        std::env::var_os(var).map_or_else(|| home.join(fallback), PathBuf::from)
+    };
+    let (config, data) = (
+        xdg("XDG_CONFIG_HOME", ".config"),
+        xdg("XDG_DATA_HOME", ".local/share"),
+    );
+    let load = |path: &Path| {
+        let format = match path.extension()?.to_str()? {
+            "svg" => ImageFormat::Svg,
+            "png" => ImageFormat::Png,
+            _ => return None,
+        };
+        Some(Arc::new(Image::from_bytes(
+            format,
+            std::fs::read(path).ok()?,
+        )))
+    };
+    let own = ["svg", "png"]
+        .iter()
+        .find_map(|ext| load(&config.join(format!("seesaw/apps/{name}.{ext}"))));
+    let shipped = || {
+        APP_ICONS
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, bytes)| Arc::new(Image::from_bytes(ImageFormat::Svg, bytes.to_vec())))
+    };
+    // The desktop entry whose `Exec` runs this program names its icon; the theme (hicolor, then pixmaps) has the file.
+    let shares = [
+        data.clone(),
+        data.join("flatpak/exports/share"),
+        "/var/lib/flatpak/exports/share".into(),
+        "/usr/share".into(),
+    ];
+    let themed = || {
+        let icon = shares.iter().find_map(|share| {
+            std::fs::read_dir(share.join("applications"))
+                .ok()?
+                .flatten()
+                .find_map(|entry| {
+                    let text = std::fs::read_to_string(entry.path()).ok()?;
+                    let field = |key: &str| {
+                        text.lines()
+                            .find_map(|l| l.strip_prefix(key))
+                            .map(str::trim)
+                    };
+                    let exec = field("Exec=")?.split_whitespace().next()?;
+                    (Path::new(exec).file_name()? == name)
+                        .then(|| field("Icon=").map(str::to_owned))?
+                })
+        })?;
+        if Path::new(&icon).is_absolute() {
+            return load(Path::new(&icon));
+        }
+        let icon = icon.as_str();
+        let sizes = [
+            "scalable", "512x512", "256x256", "128x128", "64x64", "48x48",
+        ];
+        shares
+            .iter()
+            .flat_map(|share| {
+                sizes.iter().flat_map(move |size| {
+                    ["svg", "png"]
+                        .map(|ext| share.join(format!("icons/hicolor/{size}/apps/{icon}.{ext}")))
+                })
+            })
+            .chain(
+                ["svg", "png"].map(|ext| PathBuf::from(format!("/usr/share/pixmaps/{icon}.{ext}"))),
+            )
+            .find_map(|path| load(&path))
+    };
+    own.or_else(shipped).or_else(themed)
 }
 
 fn tint(c: Rgb, a: f32) -> Hsla {
@@ -847,6 +954,12 @@ impl Render for Seesaw {
 
         // The tabs. Along the top: a row in a frosted well, each a coloured tile and the title, short. Down the side:
         // a list straight on the field. Either way the active one wears the milky pill, which slides between them.
+        for t in &self.tabs {
+            let first = first_word(&t.focused.read(cx).names().0);
+            self.app_icons
+                .entry(first)
+                .or_insert_with_key(|name| app_icon(name));
+        }
         let mut tabs: Vec<AnyElement> = Vec::new();
         for (i, t) in self.tabs.iter().enumerate() {
             let p = t.focused.read(cx);
@@ -883,6 +996,13 @@ impl Render for Seesaw {
                     .into_any_element(),
                 None => icon(program_icon).color(hsla(mark)).into_any_element(),
             };
+            // A program with its own icon wears it, unless it has a state to show.
+            let own = self
+                .app_icons
+                .get(&first_word(&name))
+                .cloned()
+                .flatten()
+                .filter(|_| state.is_none());
             let tile = div()
                 .relative()
                 .flex_none()
@@ -893,7 +1013,12 @@ impl Render for Seesaw {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(glyph);
+                .map(|d| match own {
+                    Some(image) => d
+                        .bg(transparent_black())
+                        .child(img(image).size_full().object_fit(ObjectFit::Contain)),
+                    None => d.child(glyph),
+                });
             let close_tab = cx.listener(move |s, _, window, cx| {
                 cx.stop_propagation();
                 s.close_tab(i, window, cx)

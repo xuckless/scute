@@ -5,7 +5,12 @@ pub mod keys;
 pub mod scan;
 
 use libghostty_vt::color::{Palette, Rgb as GhosttyRgb};
-use libghostty_vt::effect::OnPtyWrite;
+use libghostty_vt::effect::{
+    ClipboardLocation, ClipboardWrite, ClipboardWriteError, DesktopNotification, OnBell,
+    OnClipboardWrite, OnColorScheme, OnDesktopNotification, OnProgressReport, OnPtyWrite,
+    OnPwdChanged, OnRenderHold, OnSize, OnTitleChanged, OnXtversion, ProgressReport, ProgressState,
+    Replied,
+};
 use libghostty_vt::fmt::{Format, Formatter};
 use libghostty_vt::focus::Event as FocusEvent;
 use libghostty_vt::key::{Action, Encoder, Event, Mods as GhosttyMods};
@@ -16,6 +21,7 @@ use libghostty_vt::mouse::{
 };
 use libghostty_vt::point::{Coordinate, Point};
 use libghostty_vt::render::{CellIterator, Dirty, RowIterator};
+use libghostty_vt::report::{ColorScheme, SizeReportSize};
 use libghostty_vt::screen::{CellWide, Screen};
 use libghostty_vt::selection::gesture::{
     Autoscroll, AutoscrollTickEvent, DragEvent, Geometry, Gesture, PressEvent, ReleaseEvent,
@@ -131,14 +137,157 @@ pub struct Frame {
     pub selected: Vec<Option<(u16, u16)>>,
 }
 
-/// What libghostty hands back while it parses. Registered as its effect handler.
-#[derive(Default)]
-struct Effects {
-    replies: Vec<u8>,
+/// Something the program asked for that the app acts on: drained with `Term::take_news` after each feed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum News {
+    /// The title or the working directory changed (OSC 0/2, OSC 7).
+    Named,
+    /// BEL.
+    Bell,
+    /// A desktop notification (OSC 9, OSC 777).
+    Notify { title: String, body: String },
+    /// Progress (OSC 9;4): a percentage, `None` for busy without one; `Done` when it's gone; `Failed`, `Paused`.
+    Progress(Progress),
+    /// Text a program put on the clipboard (OSC 52 and kin), with trust's leave: `primary` for the selection one.
+    Copy { text: String, primary: bool },
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Progress {
+    Busy(Option<u8>),
+    Failed(Option<u8>),
+    Paused(Option<u8>),
+    Done,
+}
+
+/// What a program may do with the clipboard (trust.json `clipboard_write`), set by the app.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ClipboardWrites {
+    Allow,
+    #[default]
+    Deny,
+}
+
+/// What libghostty hands back while it parses: our one effect handler, every effect we use registered on it.
+struct Effects {
+    /// Bytes for the program (query answers, paste). Kept only with `Replies::Send`: a Rex server answers its own.
+    replies: Vec<u8>,
+    keep_replies: bool,
+    /// Since when the program has held the screen (mode 2026); drawing waits for it, a second at most.
+    held: Option<std::time::Instant>,
+    size: SizeReportSize,
+    dark: bool,
+    clipboard: ClipboardWrites,
+    news: Vec<News>,
+}
+
+impl Effects {
+    fn new(keep_replies: bool) -> Self {
+        Self {
+            replies: Vec::new(),
+            keep_replies,
+            held: None,
+            size: SizeReportSize {
+                rows: 0,
+                columns: 0,
+                cell_width: 0,
+                cell_height: 0,
+            },
+            dark: true,
+            clipboard: ClipboardWrites::Deny,
+            news: Vec::new(),
+        }
+    }
+}
+
 impl OnPtyWrite for Effects {
     fn on_pty_write<'t>(&mut self, _: &'t Terminal<'_>, data: &'t [u8]) {
-        self.replies.extend_from_slice(data);
+        if self.keep_replies {
+            self.replies.extend_from_slice(data);
+        }
+    }
+}
+impl OnRenderHold for Effects {
+    fn on_render_hold(&mut self, _: &Terminal<'_>, held: bool) {
+        self.held = held.then(std::time::Instant::now);
+    }
+}
+impl OnSize for Effects {
+    fn on_size(&mut self, _: &Terminal<'_>) -> Option<SizeReportSize> {
+        (self.size.columns > 0).then_some(self.size)
+    }
+}
+impl OnColorScheme for Effects {
+    fn on_color_scheme(&mut self, _: &Terminal<'_>) -> Option<ColorScheme> {
+        Some(if self.dark {
+            ColorScheme::Dark
+        } else {
+            ColorScheme::Light
+        })
+    }
+}
+impl OnXtversion for Effects {
+    fn on_xtversion<'t>(&mut self, _: &'t Terminal<'_>) -> Option<&'t [u8]> {
+        Some(concat!("Seesaw ", env!("CARGO_PKG_VERSION")).as_bytes())
+    }
+}
+impl OnTitleChanged for Effects {
+    fn on_title_changed(&mut self, _: &Terminal<'_>) {
+        self.news.push(News::Named);
+    }
+}
+impl OnPwdChanged for Effects {
+    fn on_pwd_changed(&mut self, _: &Terminal<'_>) {
+        self.news.push(News::Named);
+    }
+}
+impl OnBell for Effects {
+    fn on_bell(&mut self, _: &Terminal<'_>) {
+        self.news.push(News::Bell);
+    }
+}
+impl OnDesktopNotification for Effects {
+    fn on_desktop_notification<'t>(&mut self, _: &'t Terminal<'_>, n: DesktopNotification<'t>) {
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        self.news.push(News::Notify {
+            title: text(n.title()),
+            body: text(n.body()),
+        });
+    }
+}
+impl OnProgressReport for Effects {
+    fn on_progress_report<'t>(&mut self, _: &'t Terminal<'_>, r: ProgressReport<'t>) {
+        let pct = r.progress();
+        let progress = match r.state() {
+            Ok(ProgressState::Remove) => Progress::Done,
+            Ok(ProgressState::Set) => Progress::Busy(pct),
+            Ok(ProgressState::Indeterminate) => Progress::Busy(None),
+            Ok(ProgressState::Error) => Progress::Failed(pct),
+            Ok(ProgressState::Pause) => Progress::Paused(pct),
+            _ => return,
+        };
+        self.news.push(News::Progress(progress));
+    }
+}
+impl OnClipboardWrite for Effects {
+    fn on_clipboard_write<'t>(
+        &mut self,
+        _: &'t Terminal<'_>,
+        write: ClipboardWrite<'t>,
+    ) -> Replied {
+        if self.clipboard == ClipboardWrites::Deny {
+            return write.reply(Err(ClipboardWriteError::Denied)).finish();
+        }
+        let text = write
+            .contents()
+            .find(|c| c.mime.starts_with(b"text/plain"))
+            .map(|c| String::from_utf8_lossy(c.data).into_owned());
+        let Some(text) = text else {
+            return write.reply(Err(ClipboardWriteError::Unsupported)).finish();
+        };
+        let primary = write.location() != ClipboardLocation::Standard;
+        self.news.push(News::Copy { text, primary });
+        write.reply(Ok(())).finish()
     }
 }
 
@@ -215,10 +364,19 @@ impl Term {
         replies: Replies,
     ) -> Result<Terminal<'static>> {
         term.set_scrollback_max_lines(Some(scrollback))?;
-        let effects = term.register_effects(Effects::default())?;
-        if replies == Replies::Send {
-            effects.with_on_pty_write()?;
-        }
+        term.set_terminfo_name("xterm-256color")?;
+        term.register_effects(Effects::new(replies == Replies::Send))?
+            .with_on_pty_write()?
+            .with_on_render_hold()?
+            .with_on_size()?
+            .with_on_color_scheme()?
+            .with_on_xtversion()?
+            .with_on_title_changed()?
+            .with_on_pwd_changed()?
+            .with_on_bell()?
+            .with_on_desktop_notification()?
+            .with_on_progress_report()?
+            .with_on_clipboard_write()?;
         Ok(term)
     }
 
@@ -289,7 +447,7 @@ impl Term {
                         );
                         if cols > 0 && rows > 0 {
                             let cell = |k: &str| u32::try_from(n(k)).unwrap_or(0);
-                            let _ = self.term.resize(
+                            let _ = self.resize(
                                 cols,
                                 rows,
                                 cell("cell_width_px"),
@@ -319,14 +477,58 @@ impl Term {
 
     /// Bytes the terminal wants to send back to the program (answers to queries). Empty with `Replies::Drop`.
     pub fn take_replies(&mut self) -> Vec<u8> {
-        self.term
-            .effect_handler_mut::<Effects>()
+        self.effects()
             .map(|e| std::mem::take(&mut e.replies))
             .unwrap_or_default()
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16, cell_w: u32, cell_h: u32) -> Result<()> {
+        if let Some(e) = self.effects() {
+            e.size = SizeReportSize {
+                rows,
+                columns: cols,
+                cell_width: cell_w,
+                cell_height: cell_h,
+            };
+        }
         self.term.resize(cols, rows, cell_w, cell_h)
+    }
+
+    fn effects(&mut self) -> Option<&mut Effects> {
+        self.term.effect_handler_mut::<Effects>().ok()
+    }
+
+    /// What happened that the app acts on, since the last call.
+    pub fn take_news(&mut self) -> Vec<News> {
+        self.effects()
+            .map(|e| std::mem::take(&mut e.news))
+            .unwrap_or_default()
+    }
+
+    /// Light or dark, for programs that ask (CSI ? 996 n). One that subscribed (mode 2031) is told of a change at
+    /// once: the bytes to send it.
+    pub fn set_dark(&mut self, dark: bool) -> Result<Vec<u8>> {
+        let changed = self
+            .effects()
+            .is_some_and(|e| std::mem::replace(&mut e.dark, dark) != dark);
+        if !changed || !self.term.mode(Mode::COLOR_SCHEME_REPORT)? {
+            return Ok(Vec::new());
+        }
+        let mut buf = [0u8; 16];
+        let scheme = if dark {
+            ColorScheme::Dark
+        } else {
+            ColorScheme::Light
+        };
+        let n = scheme.encode(&mut buf)?;
+        Ok(buf[..n].to_vec())
+    }
+
+    /// Whether programs may put text on the clipboard (trust.json `clipboard_write`).
+    pub fn set_clipboard(&mut self, writes: ClipboardWrites) {
+        if let Some(e) = self.effects() {
+            e.clipboard = writes;
+        }
     }
 
     pub fn size(&self) -> (u16, u16) {
@@ -690,6 +892,19 @@ impl Term {
 
     /// What to draw now, or `None` when nothing changed since the last frame.
     pub fn frame(&mut self) -> Result<Option<Frame>> {
+        // While the program holds the screen (mode 2026) the last whole frame stays up; a hold past a second is
+        // let go, as Ghostty does, so a program that never ends one can't freeze the pane.
+        let held = self.effects().and_then(|e| e.held);
+        match held {
+            Some(since) if since.elapsed() < std::time::Duration::from_secs(1) => return Ok(None),
+            Some(_) => {
+                self.term.set_mode(Mode::SYNC_OUTPUT, false)?;
+                if let Some(e) = self.effects() {
+                    e.held = None;
+                }
+            }
+            None => {}
+        }
         let snap = self.render.update(&self.term)?;
         if snap.dirty()? == Dirty::Clean {
             return Ok(None);
