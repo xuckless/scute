@@ -5567,6 +5567,7 @@ dependencies = [
  "async-channel",
  "base64",
  "futures-util",
+ "log",
  "portable-pty",
  "seesaw-vt",
  "serde_json",

@@ -407,3 +407,30 @@ fn rex_resize_applies_in_stream() {
         assert_eq!(t.size(), *want, "{name}");
     }
 }
+
+/// zsh's end-of-line mark (PROMPT_SP): output that ends without a newline ("sdaf"), then `%`, a line's width less one
+/// of spaces (so the line soft-wraps when the output didn't end at the left edge) and `\r \r`; the prompt follows on
+/// the wrapped row. Widening the terminal must leave the prompt at the left of its own row when
+/// the shell marks it (OSC 133, data/shell/seesaw.zsh), where an unmarked prompt rewraps onto the `%` row.
+#[test]
+fn marked_prompts_survive_a_resize() {
+    let rows: &[(&str, &[u8], &str)] =
+        &[("marked", b"\x1b]133;A\x07", ">"), ("unmarked", b"", ">")];
+    for (name, mark, row1) in rows {
+        let mut t = Term::new(20, 5, 100, Replies::Drop).unwrap();
+        let mut bytes = b"sdaf%".to_vec();
+        bytes.extend(std::iter::repeat_n(b' ', 19));
+        bytes.extend(b"\r \r");
+        bytes.extend(*mark);
+        bytes.extend(b"> ");
+        t.feed(&bytes);
+        t.resize(40, 5, 8, 16).unwrap();
+        let top = t.viewport_top();
+        let text: Vec<String> = (0..2)
+            .map(|r| t.row_text(top + r).trim_end().to_owned())
+            .collect();
+        // Marked: the prompt keeps its own row. Unmarked: it rides the wrapped `%` row, after the spaces.
+        let own_row = text[1] == *row1;
+        assert_eq!(own_row, *name == "marked", "{name}: {text:?}");
+    }
+}

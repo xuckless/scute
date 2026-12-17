@@ -8,6 +8,46 @@ fn pty_err(e: impl std::fmt::Display) -> Error {
     Error::Pty(e.to_string())
 }
 
+/// The file name of the program a command runs.
+fn shell_name(argv: &[std::ffi::OsString]) -> Option<&str> {
+    std::path::Path::new(argv.first()?).file_name()?.to_str()
+}
+
+/// Our zsh integration (data/shell): zsh starts with ZDOTDIR on our directory, whose .zshenv puts the owner's own
+/// ZDOTDIR back, reads their files and adds the OSC 133 prompt marks. No file of theirs is touched. Without a place
+/// to write it, zsh starts plain.
+fn mark_zsh_prompts(cmd: &mut CommandBuilder) {
+    const FILES: [(&str, &str); 2] = [
+        (".zshenv", include_str!("../../../data/shell/.zshenv")),
+        ("seesaw.zsh", include_str!("../../../data/shell/seesaw.zsh")),
+    ];
+    let Some(dir) = dirs_data().map(|d| d.join("seesaw/shell/zsh")) else {
+        return;
+    };
+    let written = std::fs::create_dir_all(&dir).and_then(|_| {
+        FILES
+            .iter()
+            .try_for_each(|(name, text)| std::fs::write(dir.join(name), text))
+    });
+    if let Err(e) = written {
+        log::warn!("zsh integration not written to {}: {e}", dir.display());
+        return;
+    }
+    if let Ok(own) = std::env::var("ZDOTDIR") {
+        cmd.env("SEESAW_ZDOTDIR", own);
+    }
+    cmd.env("ZDOTDIR", dir);
+}
+
+/// `$XDG_DATA_HOME`, else `~/.local/share`.
+fn dirs_data() -> Option<std::path::PathBuf> {
+    std::env::var_os("XDG_DATA_HOME")
+        .map(Into::into)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share"))
+        })
+}
+
 pub fn open(program: Option<&str>, cols: u16, rows: u16) -> Result<Pane, Error> {
     let pair = native_pty_system()
         .openpty(PtySize {
@@ -28,6 +68,9 @@ pub fn open(program: Option<&str>, cols: u16, rows: u16) -> Result<Pane, Error> 
     cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
     if let Ok(home) = std::env::var("HOME") {
         cmd.cwd(home);
+    }
+    if shell_name(cmd.get_argv()) == Some("zsh") {
+        mark_zsh_prompts(&mut cmd);
     }
     let mut child = pair.slave.spawn_command(cmd).map_err(pty_err)?;
     drop(pair.slave);
