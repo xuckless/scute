@@ -58,11 +58,24 @@ fn scanner_splits_streams() {
             &[(Kind::Status, b"state=working")],
         ),
         (
-            "iterm 1337 passes",
+            "iterm file is ours",
             b"\x1b]1337;File=x\x07",
-            b"\x1b]1337;File=x\x07",
+            b"",
+            &[(Kind::Iterm, b"x")],
+        ),
+        (
+            "other iterm 1337 passes",
+            b"\x1b]1337;SetMark\x07",
+            b"\x1b]1337;SetMark\x07",
             &[],
         ),
+        (
+            "sixel, parameters dropped",
+            b"\x1bP0;1q#0~\x1b\\",
+            b"",
+            &[(Kind::Sixel, b"#0~")],
+        ),
+        ("decrqss passes", b"\x1bP$qm\x1b\\", b"\x1bP$qm\x1b\\", &[]),
         (
             "title osc passes",
             b"\x1b]0;title\x07",
