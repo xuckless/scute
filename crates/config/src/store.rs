@@ -64,17 +64,70 @@ pub struct Store {
     pub design: Design,
 }
 
+/// A variable's value as a folder; unset and empty are the same.
+fn var(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The person's home folder: `$HOME`, or `%USERPROFILE%` on Windows.
+pub fn home_dir() -> Option<PathBuf> {
+    var(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+}
+
+/// Where each kind of file goes: (XDG variable, folder under home when it isn't set, Windows variable). One row per
+/// kind; the app's own folder is `seesaw` inside it.
+const FOLDERS: [(&str, &str, &str); 4] = [
+    ("XDG_CONFIG_HOME", ".config", "APPDATA"),
+    ("XDG_DATA_HOME", ".local/share", "LOCALAPPDATA"),
+    ("XDG_STATE_HOME", ".local/state", "LOCALAPPDATA"),
+    ("XDG_CACHE_HOME", ".cache", "LOCALAPPDATA"),
+];
+
+fn folder(row: usize) -> Option<PathBuf> {
+    let (xdg, under_home, windows) = FOLDERS[row];
+    let base = if cfg!(windows) {
+        var(windows)
+    } else {
+        var(xdg).or_else(|| home_dir().map(|h| h.join(under_home)))
+    };
+    base.map(|d| d.join("seesaw"))
+}
+
 /// The app's config folder: `$XDG_CONFIG_HOME/seesaw`, `~/.config/seesaw`, or `%APPDATA%\seesaw`.
 pub fn config_dir() -> Option<PathBuf> {
-    let var = |v: &str| {
-        std::env::var_os(v)
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-    };
-    var("XDG_CONFIG_HOME")
-        .or_else(|| var("HOME").map(|h| h.join(".config")))
-        .or_else(|| var("APPDATA"))
-        .map(|d| d.join("seesaw"))
+    folder(0)
+}
+
+/// `$XDG_DATA_HOME/seesaw`, `~/.local/share/seesaw`, or `%LOCALAPPDATA%\seesaw`.
+pub fn data_dir() -> Option<PathBuf> {
+    folder(1)
+}
+
+/// `$XDG_STATE_HOME/seesaw`, `~/.local/state/seesaw`, or `%LOCALAPPDATA%\seesaw`.
+pub fn state_dir() -> Option<PathBuf> {
+    folder(2)
+}
+
+/// `$XDG_CACHE_HOME/seesaw`, `~/.cache/seesaw`, or `%LOCALAPPDATA%\seesaw`.
+pub fn cache_dir() -> Option<PathBuf> {
+    folder(3)
+}
+
+/// The program a new pane runs: `$SHELL`, else PowerShell on Windows and `/bin/sh` elsewhere.
+pub fn default_shell() -> String {
+    std::env::var("SHELL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            if cfg!(windows) {
+                "powershell.exe"
+            } else {
+                "/bin/sh"
+            }
+            .into()
+        })
 }
 
 fn build(values: &[Value; FILES.len()]) -> Result<Design, serde_json::Error> {

@@ -180,9 +180,10 @@ pub fn response(v: &Value) -> (String, Result<Value, Error>) {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Layout {
     Block(String),
-    /// `across` puts `before` left of `after`; otherwise above it.
+    /// `across` puts `before` left of `after`; otherwise above it. `ratio` is `before`'s share, 0 to 1.
     Split {
         across: bool,
+        ratio: f32,
         before: Box<Layout>,
         after: Box<Layout>,
     },
@@ -206,6 +207,8 @@ fn layout(v: &Value) -> Option<Layout> {
     Some(Layout::Split {
         // A direction we don't know draws as horizontal, as the API asks.
         across: s["direction"] != "vertical",
+        // Without a ratio the two halves are even.
+        ratio: s["ratio"].as_f64().unwrap_or(0.5) as f32,
         before: Box::new(layout(&s["before"])?),
         after: Box::new(layout(&s["after"])?),
     })
@@ -301,14 +304,15 @@ mod tests {
     #[test]
     fn views() {
         let leaf = |b: &str| json!({"rect": [0, 0, 1, 1], "block_id": b});
-        let split = |d: &str, a: Value, b: Value| json!({"rect": [0, 0, 1, 1], "split": {"split_id": "s", "direction": d, "ratio": 0.5, "before": a, "after": b}});
+        let split = |d: &str, r: f32, a: Value, b: Value| json!({"rect": [0, 0, 1, 1], "split": {"split_id": "s", "direction": d, "ratio": r, "before": a, "after": b}});
         let win = |id: &str, layout: Value| {
             json!({"window_id": id, "label": id, "focused_block_id": "b1",
             "layers": [{"layer_id": "l", "kind": "tiled", "bounds": [0, 0, 1, 1], "layout": layout, "blocks": []}]})
         };
         let b = |id: &str| Layout::Block(id.into());
-        let s = |across, x, y| Layout::Split {
+        let s = |across, ratio, x, y| Layout::Split {
             across,
+            ratio,
             before: Box::new(x),
             after: Box::new(y),
         };
@@ -319,15 +323,16 @@ mod tests {
                     "w2",
                     split(
                         "horizontal",
+                        0.25,
                         leaf("b1"),
-                        split("vertical", leaf("b2"), leaf("b3")),
+                        split("vertical", 0.5, leaf("b2"), leaf("b3")),
                     ),
                 ),
-                Some(s(true, b("b1"), s(false, b("b2"), b("b3")))),
+                Some(s(true, 0.25, b("b1"), s(false, 0.5, b("b2"), b("b3")))),
             ),
             (
-                win("w3", split("diagonal", leaf("b1"), leaf("b2"))),
-                Some(s(true, b("b1"), b("b2"))),
+                win("w3", split("diagonal", 0.5, leaf("b1"), leaf("b2"))),
+                Some(s(true, 0.5, b("b1"), b("b2"))),
             ),
             (win("w4", Value::Null), None),
         ];

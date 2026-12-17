@@ -10,7 +10,7 @@ name = "seesaw"
 path = "src/main.rs"
 
 [dependencies]
-parallax = "0.10"
+parallax = { version = "0.10", features = ["inspector"] }
 seesaw-config = { path = "../config" }
 seesaw-session = { path = "../session" }
 seesaw-kit = { path = "../kit" }
@@ -29,6 +29,8 @@ parallax-inlay-web-view = "0.10"
 parallax-inlay-pdf = "0.10"
 parallax-charts = "0.10"
 parallax-notifications = "0.10"
+parallax-system = "0.10"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 
 [lints]
 workspace = true

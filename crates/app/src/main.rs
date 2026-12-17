@@ -70,7 +70,9 @@ fn main() -> Result<(), parallax::platform::Error> {
         }
     };
     // The window opens after this, on the same thread, so the global is set before anything reads it.
-    let _ = args::LAUNCH.set(launch);
+    if let Ok(mut l) = args::LAUNCH.lock() {
+        *l = launch;
+    }
 
     let mut logger = env_logger::Builder::from_env(
         env_logger::Env::default().default_filter_or("warn,seesaw=info"),

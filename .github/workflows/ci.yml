@@ -54,6 +54,10 @@ jobs:
       - name: Cache
         uses: Swatinem/rust-cache@v2
 
+      - name: README keys table
+        if: matrix.name == 'linux'
+        run: python3 scripts/keys-table.py --check
+
       - name: Format
         run: cargo fmt --all --check
 
@@ -65,3 +69,11 @@ jobs:
 
       - name: Release build
         run: cargo build --release --locked -p seesaw -p see
+
+  licences:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check licenses sources

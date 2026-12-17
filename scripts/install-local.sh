@@ -20,7 +20,7 @@ refresh() {
 
 if [ "${1:-}" = "--uninstall" ]; then
   rm -f "$bin/seesaw" "$bin/see" "$data/applications/$id.desktop" "$data/metainfo/$id.metainfo.xml" \
-    "$data/icons/hicolor/scalable/apps/$id.svg"
+    "$data/icons/hicolor/scalable/apps/$id.svg" "$data/icons/hicolor/scalable/apps/skink.svg"
   for s in $sizes; do rm -f "$data/icons/hicolor/${s}x${s}/apps/$id.png"; done
   refresh
   echo "seesaw removed from $prefix"
@@ -35,7 +35,7 @@ install -m 755 "$src/seesaw" "$src/see" "$bin/"
 # The launcher starts the installed copy even when ~/.local/bin is not on the desktop's PATH.
 sed "s|^Exec=seesaw|Exec=$bin/seesaw|" "$pk/$id.desktop" > "$data/applications/$id.desktop"
 install -m 644 "$pk/$id.metainfo.xml" "$data/metainfo/"
-install -m 644 "$pk/icons/$id.svg" "$data/icons/hicolor/scalable/apps/"
+install -m 644 "$pk/icons/$id.svg" "$here/data/apps/skink.svg" "$data/icons/hicolor/scalable/apps/"
 for s in $sizes; do
   install -d "$data/icons/hicolor/${s}x${s}/apps"
   install -m 644 "$pk/icons/${s}x${s}/$id.png" "$data/icons/hicolor/${s}x${s}/apps/"

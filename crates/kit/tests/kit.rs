@@ -210,7 +210,14 @@ fn installs_the_pinned_tools_for_real() {
     )
     .expect("install");
     assert_eq!(state(&data), State::On);
-    for tool in ["starship", "sheldon"] {
+    let skink = design
+        .shell
+        .tools
+        .iter()
+        .find(|t| t.name == "skink")
+        .expect("skink");
+    install_tool(skink, &data).expect("skink");
+    for tool in ["starship", "sheldon", "skink"] {
         let out = std::process::Command::new(data.join("kit/bin").join(tool))
             .arg("--version")
             .output()
@@ -247,4 +254,47 @@ fn an_oh_my_zsh_theme_picks_its_twin() {
     assert!(preset(&kit, "ZSH_THEME=robbyrussell").is_none());
     kit.preset = "seesaw".into();
     assert!(preset(&kit, zshrc).is_none());
+}
+
+#[test]
+fn a_tool_on_path_is_theirs_and_ours_comes_and_goes() {
+    let design = Design::defaults().expect("design");
+    let skink = design
+        .shell
+        .tools
+        .iter()
+        .find(|t| t.name == "skink")
+        .expect("skink is pinned");
+    let data = scratch("tools");
+    // Not on PATH, not ours: missing.
+    let path = std::env::var_os("PATH");
+    if which_in(&path, "skink") {
+        assert!(
+            matches!(have(skink, &data), Have::Theirs { .. }),
+            "one from elsewhere is theirs"
+        );
+        assert!(
+            !install_plan(&design.shell, &data)
+                .iter()
+                .any(|(w, _)| w.starts_with("skink")),
+            "and never downloaded"
+        );
+    }
+    let bin = data.join("kit/bin");
+    std::fs::create_dir_all(&bin).expect("bin");
+    std::fs::write(bin.join("skink"), "").expect("ours");
+    std::fs::write(bin.join("skink.version"), "1.0.0").expect("version");
+    assert_eq!(
+        have(skink, &data),
+        Have::Ours {
+            version: "1.0.0".into()
+        }
+    );
+    remove_tool(skink, &data).expect("remove");
+    assert!(!bin.join("skink").exists() && !bin.join("skink.version").exists());
+}
+
+fn which_in(path: &Option<std::ffi::OsString>, name: &str) -> bool {
+    path.as_ref()
+        .is_some_and(|p| std::env::split_paths(p).any(|d| d.join(name).is_file()))
 }

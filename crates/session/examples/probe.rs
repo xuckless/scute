@@ -17,7 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pane = match args.first().map(String::as_str) {
         Some("local") => open(
             &Backend::Local {
-                program: None,
+                command: Vec::new(),
                 cwd: None,
             },
             cols,

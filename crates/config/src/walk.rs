@@ -38,6 +38,8 @@ pub struct Meta {
     pub max: Option<f64>,
     pub step: Option<f64>,
     pub choices: Vec<String>,
+    /// What each choice is called, when its value isn't plain words (`click` is "After a click").
+    pub labels: std::collections::BTreeMap<String, String>,
     pub unit: Option<String>,
     /// A number with a shuffle glyph that picks a random value.
     pub shuffle: bool,
@@ -58,6 +60,9 @@ pub struct Section {
     pub path: String,
     pub name: String,
     pub icon: String,
+    /// More paths shown in it, each under a quiet heading of its own (an advanced section gathering several).
+    #[serde(default)]
+    pub also: Vec<String>,
 }
 
 /// `settings.json`.
@@ -105,13 +110,23 @@ impl Settings {
         serde_json::from_value(out).unwrap_or_default()
     }
 
-    /// The section a path is in: the longest section path it starts with, else its file.
-    pub fn section<'a>(&'a self, path: &'a str) -> &'a str {
+    /// The section a path is in, and the prefix that put it there: the longest section path (or `also` path) it
+    /// starts with, else its file.
+    pub fn section<'a>(&'a self, path: &'a str) -> (&'a str, &'a str) {
+        let under = |p: &str| path == p || path.starts_with(&format!("{p}/"));
         self.sections
             .iter()
-            .filter(|s| path == s.path || path.starts_with(&format!("{}/", s.path)))
-            .max_by_key(|s| s.path.len())
-            .map_or_else(|| path.split('/').next().unwrap_or(path), |s| &s.path)
+            .flat_map(|s| {
+                std::iter::once(&s.path)
+                    .chain(&s.also)
+                    .map(move |p| (s.path.as_str(), p.as_str()))
+            })
+            .filter(|(_, p)| under(p))
+            .max_by_key(|(_, p)| p.len())
+            .unwrap_or_else(|| {
+                let file = path.split('/').next().unwrap_or(path);
+                (file, file)
+            })
     }
 
     /// Every row under `path`, whose value is `value`.
@@ -273,6 +288,22 @@ mod tests {
                             || r.meta.map
                             || !r.meta.offer.is_empty()),
                     "{path} has no control"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_row_is_in_a_section_of_the_rail() {
+        let s = Settings::parse(DEFAULT_SETTINGS).unwrap();
+        for (file, text) in FILES {
+            let value: Value = serde_json::from_str(text).unwrap();
+            for row in s.walk(file, &value) {
+                let (section, _) = s.section(&row.path);
+                assert!(
+                    s.sections.iter().any(|x| x.path == section),
+                    "{} is in no section",
+                    row.path
                 );
             }
         }

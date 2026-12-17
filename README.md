@@ -11,7 +11,7 @@ Linux and macOS are the targets from the start. Windows builds in CI, but nobody
 
 ## Install
 
-Packages for each release are on the releases page: a `.deb`, an AppImage and an Arch package on Linux, a `.dmg` on
+Packages for each release are on the releases page: a `.deb`, an AppImage and an Arch package (a tar and its PKGBUILD) on Linux, a `.dmg` on
 macOS, an installer on Windows. Each ships `see` next to `seesaw`.
 
 From a build you made yourself, on Linux:
@@ -59,8 +59,10 @@ need a Wayland session; on X11 they stay placeholders. Fedora leaves H.264 to th
 
 ## Packages
 
-`cargo parallax package` (from `crates/app`) makes the installers; `scripts/package.sh` runs it for Linux and puts `see`
-in the package. The files go to `target/release/packages`.
+`scripts/package.sh [deb] [appimage] [pacman]` makes the Linux packages with `see` next to `seesaw`, the launcher entry,
+icons and licences (it needs `cargo install cargo-packager --locked`; the AppImage also needs libfuse2 and `file`).
+The files go to `target/release`. `cargo parallax package windows|macos`, run in `crates/app`, makes the others; it
+reads `crates/app/parallax.toml`.
 
 ## see
 
@@ -100,27 +102,83 @@ stays. Delete a file to go back to the defaults.
 ## Keys
 
 App shortcuts are Ctrl+Shift on Linux and Windows and Cmd on macOS. Plain Ctrl always goes to the program in the
-terminal. The table is `keys` in `ui.json`, so every shortcut can be changed; `mod` stands for the pair above.
+terminal. The table is `keys` in `ui.json`, so every shortcut can be changed; `mod` stands for the pair above. The
+table below is made by `scripts/keys-table.py` from that file.
 
+<!-- keys:start -->
 | Key | Does |
 |---|---|
-| mod+k | Command palette |
-| mod+t | New tab |
-| mod+w | Close tab |
-| mod+tab, mod+shift+tab | Next and previous tab |
+| mod+k | Find a command |
+| mod+b | Show or hide tabs |
+| mod+shift+b | Move the tabs |
+| mod+e | Settings |
 | mod+d | Split right |
 | mod+shift+d | Split down |
 | mod+] | Next pane |
 | mod+backspace | Close pane |
-| mod+shift+enter | Zoom pane |
-| mod+n | New window |
-| mod+b | Show or hide tabs |
-| mod+shift+b | Move the tabs |
-| mod+e | Edit the interface |
-| mod+j | Answer an agent |
+| mod+j | Next agent waiting |
+| mod+t | New tab |
+| mod+w | Close tab |
+| mod+tab | Next tab |
+| mod+shift+tab | Previous tab |
+| mod+c | Copy |
+| mod+v | Paste |
+| mod+= | Bigger text |
+| mod+- | Smaller text |
+| mod+0 | Actual text size |
 | mod+y | Next theme |
-| mod+c, mod+v | Copy and paste |
-| mod+=, mod+-, mod+0 | Bigger, smaller and actual text size |
+| mod+n | New window |
+| mod+shift+enter | Zoom pane |
+| mod+shift+y | New background |
+| mod+f | Find |
+| mod+g | Find older |
+| mod+shift+g | Find newer |
+| mod+shift+f | Close find |
+| mod+up | Previous prompt |
+| mod+down | Next prompt |
+| mod+home | Scroll to top |
+| mod+end | Scroll to bottom |
+| shift+pageup | Page up |
+| shift+pagedown | Page down |
+| mod+a | Select all |
+| mod+o | Copy last output |
+| mod+l | Clear |
+| mod+r | Reset terminal |
+| mod+, | Keyboard shortcuts |
+| mod+i | Inspect layout |
+| ctrl+shift+escape | releaseKeys |
+| mod+shift+t | Reopen closed tab |
+| mod+shift+r | Rename tab |
+| mod+1 | Tab 1 |
+| mod+2 | Tab 2 |
+| mod+3 | Tab 3 |
+| mod+4 | Tab 4 |
+| mod+5 | Tab 5 |
+| mod+6 | Tab 6 |
+| mod+7 | Tab 7 |
+| mod+8 | Tab 8 |
+| mod+9 | Last tab |
+| mod+shift+left | Pane on the left |
+| mod+shift+right | Pane on the right |
+| mod+shift+up | Pane above |
+| mod+shift+down | Pane below |
+| mod+shift+h | Widen pane to the left |
+| mod+shift+l | Widen pane to the right |
+| mod+shift+k | Grow pane upward |
+| mod+shift+j | Grow pane downward |
+| mod+shift+0 | Even out panes |
+| mod+shift+s | Swap panes |
+| f11 | Full screen |
+| down | Next row |
+| up | Previous row |
+| enter | Pick the row |
+| escape | Close the menu |
+| backspace | Erase a letter |
+| mod+shift+o | Go to folder |
+| mod+shift+pageup | Move tab left |
+| mod+shift+pagedown | Move tab right |
+| mod+shift+u | Mark as unread |
+<!-- keys:end -->
 
 ## Trust
 

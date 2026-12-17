@@ -21,3 +21,4 @@ pub mod restore;
 pub mod settings;
 pub mod shell;
 pub mod sprites;
+pub mod wallpaper;

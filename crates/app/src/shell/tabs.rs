@@ -7,7 +7,7 @@ use crate::live;
 use crate::look::caps;
 use crate::menu::{Place, Row};
 use crate::notify::{choices, tell};
-use crate::palette::{Typing, rank, type_into};
+use crate::palette::{Step, Typing, rank, type_into};
 use crate::pane::{PaneEvent, TermPane};
 use crate::programs::glyph;
 use crate::restore::{Saved, SavedTab, State, real};
@@ -50,16 +50,71 @@ impl Seesaw {
             },
             move |window, cx| {
                 let _ = close.update(cx, |s, cx| {
-                    (s.menu, s.typing) = (None, None);
                     s.answer(serde_json::json!({ "cancelled": true }), cx);
-                    s.refocus(window, cx)
+                    s.shut_menu(window, cx)
                 });
             },
         )
     }
 
-    /// Every row the palette can show, before ranking: (what it reads, (icon, keys, pick)).
-    pub(super) fn palette_rows(&self, cx: &App) -> Vec<(String, (SharedString, String, Pick))> {
+    /// Opens the palette at `step` with `query` typed, or moves it there in the same panel.
+    pub(super) fn palette(
+        &mut self,
+        step: Step,
+        query: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_typing(
+            Typing::Palette {
+                step,
+                query,
+                lit: 0,
+            },
+            window,
+            cx,
+        )
+    }
+
+    /// The folders the palette offers: the shown panes', then the recent ones.
+    pub(super) fn known_folders(&self, cx: &App) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        (self.tabs.iter().flat_map(|t| t.root.panes()))
+            .map(|p| Self::folder(&p, cx))
+            .chain(self.folders.iter().cloned())
+            .filter(|f| !f.is_empty() && seen.insert(f.clone()))
+            .collect()
+    }
+
+    /// Changes the active pane's folder, typed as a command at its prompt.
+    pub(super) fn cd(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let line = self
+            .look
+            .ui
+            .palette
+            .cd
+            .replace("{}", &folder.replace('\'', "'\\''"));
+        if let Some(p) = self.focused(window, cx) {
+            p.read(cx).put(&line);
+        }
+    }
+
+    /// Every row the palette can show at `step`, before ranking: (what it reads, (icon, keys, pick)).
+    pub(super) fn palette_rows(
+        &self,
+        step: Step,
+        cx: &App,
+    ) -> Vec<(String, (SharedString, String, Pick))> {
+        match step {
+            Step::Commands => self.command_rows(cx),
+            Step::Rename(_) => Vec::new(),
+            Step::Folder => (self.known_folders(cx).into_iter().enumerate())
+                .map(|(i, f)| (f, ("terminal".into(), String::new(), Pick::Cd(i))))
+                .collect(),
+        }
+    }
+
+    fn command_rows(&self, cx: &App) -> Vec<(String, (SharedString, String, Pick))> {
         let design = live::design(cx);
         let p = &self.look.ui.palette;
         let actions = ACTIONS
@@ -108,11 +163,24 @@ impl Seesaw {
     }
 
     /// The palette's rows for its query, the lit one marked.
-    pub(super) fn palette_menu(&self, query: &str, lit: usize, cx: &App) -> Vec<Row<Pick>> {
-        let ranked = rank(query, self.palette_rows(cx), self.look.ui.palette.rows);
+    pub(super) fn palette_menu(
+        &self,
+        step: Step,
+        query: &str,
+        lit: usize,
+        cx: &App,
+    ) -> Vec<Row<Pick>> {
+        let p = &self.look.ui.palette;
+        let ranked = rank(query, self.palette_rows(step, cx), p.rows);
+        let placeholder = match step {
+            Step::Commands => &p.placeholder,
+            Step::Rename(_) => &p.rename,
+            Step::Folder => &p.go,
+        };
         let field = Row::Typed {
+            icon: "search".into(),
             text: SharedString::from(query.to_owned()),
-            placeholder: self.look.ui.palette.placeholder.clone().into(),
+            placeholder: placeholder.clone().into(),
             caret: parallax::gpui::px(self.look.ui.palette.caret),
         };
         let lit = lit.min(ranked.len().saturating_sub(1));
@@ -168,11 +236,37 @@ impl Seesaw {
     /// The typing table's `paletteRun`: picks the lit row, or names the tab.
     pub(super) fn run_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.typing.take() {
-            Some(Typing::Palette { query, lit }) => {
-                let rows = rank(&query, self.palette_rows(cx), self.look.ui.palette.rows);
+            Some(Typing::Palette {
+                step: Step::Rename(tab),
+                query,
+                ..
+            }) => {
+                if let Some(t) = self.tabs.get_mut(tab) {
+                    t.name = Some(query.trim().to_owned()).filter(|n| !n.is_empty());
+                }
+            }
+            Some(Typing::Palette { step, query, lit }) => {
+                let rows = rank(
+                    &query,
+                    self.palette_rows(step, cx),
+                    self.look.ui.palette.rows,
+                );
                 let at = lit.min(rows.len().saturating_sub(1));
-                if let Some((_, (.., pick))) = rows.into_iter().nth(at) {
-                    self.pick(pick, window, cx);
+                match rows.into_iter().nth(at) {
+                    Some((_, (.., pick))) => return self.pick(pick, window, cx),
+                    // A folder typed in full that isn't known yet.
+                    None if step == Step::Folder && !query.trim().is_empty() => {
+                        self.cd(query.trim(), window, cx)
+                    }
+                    None => {}
+                }
+            }
+            Some(Typing::Filter { query }) => {
+                let first = (self.tabs.iter())
+                    .position(|t| crate::palette::score(&query, &self.tab_name(t, cx)).is_some());
+                self.menu = None;
+                if let Some(i) = first {
+                    self.select(i, window, cx)
                 }
             }
             Some(Typing::Rename { tab, text }) => {
@@ -186,6 +280,13 @@ impl Seesaw {
     }
 
     /// The keys back to the active pane.
+    /// Closes any menu with what was typed or asked in it, and gives the keys back to the terminal.
+    pub(super) fn shut_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        (self.menu, self.typing, self.asking, self.ask_error) = (None, None, None, None);
+        self.refocus(window, cx);
+        cx.notify()
+    }
+
     pub(super) fn refocus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(t) = self.tabs.get(self.active) {
             let pane = t.focused.clone();
@@ -354,6 +455,7 @@ impl Seesaw {
             focused,
             zoomed: false,
             name: saved.name.clone(),
+            muted: false,
         });
         self.select(self.tabs.len() - 1, window, cx);
     }
@@ -525,6 +627,22 @@ impl Seesaw {
         cx.notify();
     }
 
+    /// How long ago tab `i`'s state changed, short ("now", "46m", "2h", "3d" as `activity.ago` words it).
+    pub(super) fn ago(&self, i: usize) -> String {
+        let since = (self.tabs.get(i))
+            .and_then(|t| self.states.get(&t.focused.entity_id()))
+            .map_or(0, |(_, at)| at.elapsed().as_secs());
+        let a = &self.look.ui.activity;
+        // (seconds in the unit, its word), largest first; under a minute is `now`.
+        let units = [(86_400, &a.days), (3_600, &a.hours), (60, &a.minutes)];
+        units
+            .into_iter()
+            .find(|(n, _)| since >= *n)
+            .map_or(a.now.clone(), |(n, w)| {
+                w.replace("{}", &(since / n).to_string())
+            })
+    }
+
     /// An agent's choices in tab `i`: from what it said about itself, else from the screen's last rows.
     pub(super) fn choices(&self, i: usize, cx: &App) -> Vec<(String, String)> {
         let Some(t) = self.tabs.get(i) else {
@@ -548,6 +666,9 @@ impl Seesaw {
         if let Some(i) = next {
             self.select(i, window, cx);
             self.menu = Some(Menu::Activity);
+            self.typing = Some(Typing::Filter {
+                query: String::new(),
+            });
         }
     }
 
@@ -559,15 +680,25 @@ impl Seesaw {
         cx: &mut Context<Self>,
     ) {
         let p = pane.read(cx);
-        let (state, message) = (p.status.state.clone(), p.status.message.clone());
-        let was = self.states.insert(pane.entity_id(), state.clone());
+        let (state, message) = (state_of(p).to_owned(), p.status.message.clone());
+        // When it last changed, for the activity menu's "46m".
+        let was = match self.states.get(&pane.entity_id()) {
+            Some((w, _)) if *w == state => Some(state.clone()),
+            other => {
+                let was = other.map(|(w, _)| w.clone());
+                (self.states).insert(pane.entity_id(), (state.clone(), std::time::Instant::now()));
+                was
+            }
+        };
         let shown = window.is_window_active()
             && self
                 .tabs
                 .get(self.active)
                 .is_some_and(|t| t.root.panes().contains(pane));
         let n = &self.look.ui.notify;
-        if state == "blocked" && was.as_deref() != Some("blocked") && !shown && n.desktop {
+        let muted = (self.tabs.iter()).any(|t| t.muted && t.root.panes().contains(pane));
+        if !muted && state == "blocked" && was.as_deref() != Some("blocked") && !shown && n.desktop
+        {
             let name = p.names().0;
             let body = if message.is_empty() { name } else { message };
             let reply = n.reply.clone();
@@ -598,6 +729,10 @@ impl Seesaw {
                 .tabs
                 .get(self.active)
                 .is_some_and(|t| t.root.panes().contains(pane));
+        let muted = (self.tabs.iter()).any(|t| t.muted && t.root.panes().contains(pane));
+        if muted {
+            return cx.notify();
+        }
         let n = self.look.ui.notify.clone();
         let id = format!("tab-{}", pane.entity_id().as_u64());
         let name = pane.read(cx).names().0;
@@ -684,6 +819,7 @@ impl Seesaw {
                 focused: pane,
                 zoomed: false,
                 name: None,
+                muted: false,
             });
             self.select(self.tabs.len() - 1, window, cx);
         }

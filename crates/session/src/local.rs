@@ -2,6 +2,7 @@
 
 use crate::{Answers, Error, Input, Output, Pane};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use seesaw_config::store::data_dir;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -93,15 +94,6 @@ const KIT_ENV: [(&str, &str); 3] = [
 const SEE: &str = if cfg!(windows) { "see.exe" } else { "see" };
 /// XDG_DATA_DIRS when unset, per the XDG base directory spec.
 const XDG_DEFAULT: &str = "/usr/local/share:/usr/share";
-
-/// `$XDG_DATA_HOME/seesaw`, else `~/.local/share/seesaw`.
-fn data_dir() -> Option<PathBuf> {
-    std::env::var_os("XDG_DATA_HOME")
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-        .map(|d| d.join("seesaw"))
-}
 
 /// Writes every shell integration under `<data>/seesaw/shell` (where a shell Seesaw doesn't start, such as Rex's or
 /// one over ssh, sources it from: `see --init <shell>`) and gives that folder; `None` when it can't be written.
@@ -214,7 +206,7 @@ fn integrate(cmd: &mut CommandBuilder) {
 }
 
 pub fn open(
-    program: Option<&str>,
+    command: &[String],
     cwd: Option<&std::path::Path>,
     cols: u16,
     rows: u16,
@@ -227,15 +219,16 @@ pub fn open(
             pixel_height: 0,
         })
         .map_err(pty_err)?;
-    let shell = program
-        .map(str::to_owned)
-        .or_else(|| std::env::var("SHELL").ok())
-        .unwrap_or_else(|| "/bin/sh".into());
+    let shell = command
+        .first()
+        .cloned()
+        .unwrap_or_else(seesaw_config::store::default_shell);
     let mut cmd = CommandBuilder::new(shell);
+    cmd.args(command.iter().skip(1));
     match cwd.filter(|d| d.is_dir()) {
         Some(dir) => cmd.cwd(dir),
         None => {
-            if let Ok(home) = std::env::var("HOME") {
+            if let Some(home) = seesaw_config::store::home_dir() {
                 cmd.cwd(home);
             }
         }
