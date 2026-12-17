@@ -5,9 +5,9 @@
 use crate::look::{Look, hsla};
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
-    Anchor, AnyElement, App, CornerShape, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Point, Role, SharedString, StatefulInteractiveElement, Styled, Window,
-    anchored, deferred, div, point, px,
+    Anchor, AnyElement, AnyView, App, CornerShape, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Pixels, Point, Role, SharedString, StatefulInteractiveElement,
+    Styled, Window, anchored, deferred, div, point, px,
 };
 use parallax::icons::icon;
 use std::rc::Rc;
@@ -18,8 +18,8 @@ pub enum Row<T> {
     Head(SharedString),
     /// A hairline between groups.
     Line,
-    /// A line being typed (the palette's query): its text with the caret after it, or the placeholder when empty.
-    Field {
+    /// A line typed in place (the palette's query): its text with the caret after it, or the placeholder when empty.
+    Typed {
         text: SharedString,
         placeholder: SharedString,
         caret: Pixels,
@@ -35,6 +35,8 @@ pub enum Row<T> {
         lit: bool,
         pick: T,
     },
+    /// A text field on a row of its own (`field.rs`), such as the answer to a question.
+    Field(AnyView),
 }
 
 /// Where the panel goes.
@@ -79,20 +81,20 @@ pub fn panel<T: Clone + 'static>(
             .h(px(m.line_width))
             .bg(wash(m.line))
             .into_any_element(),
-        Row::Field {
+        Row::Typed {
             text,
             placeholder,
             caret,
         } => div()
-            .h(g(7.))
-            .px(g(2.))
+            .h(g(m.row))
+            .px(g(m.pad_x))
             .flex()
             .items_center()
-            .gap(g(2.))
+            .gap(g(m.gap))
             .child(
                 div()
                     .flex_none()
-                    .size(g(4.))
+                    .size(g(m.icon))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -100,7 +102,7 @@ pub fn panel<T: Clone + 'static>(
             )
             // The caret sits right after what's typed, or before the placeholder.
             .child({
-                let caret = div().flex_none().w(caret).h(g(4.)).bg(hsla(r.accent));
+                let caret = div().flex_none().w(caret).h(g(m.icon)).bg(hsla(r.accent));
                 let words = div().truncate();
                 div().flex().items_center().min_w_0().map(|d| {
                     if text.is_empty() {
@@ -112,6 +114,13 @@ pub fn panel<T: Clone + 'static>(
                     }
                 })
             })
+            .into_any_element(),
+        Row::Field(field) => div()
+            .h(g(m.row))
+            .px(g(m.pad_x))
+            .flex()
+            .items_center()
+            .child(field)
             .into_any_element(),
         Row::Item {
             icon: glyph,

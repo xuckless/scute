@@ -110,7 +110,7 @@ impl Seesaw {
     /// The palette's rows for its query, the lit one marked.
     pub(super) fn palette_menu(&self, query: &str, lit: usize, cx: &App) -> Vec<Row<Pick>> {
         let ranked = rank(query, self.palette_rows(cx), self.look.ui.palette.rows);
-        let field = Row::Field {
+        let field = Row::Typed {
             text: SharedString::from(query.to_owned()),
             placeholder: self.look.ui.palette.placeholder.clone().into(),
             caret: parallax::gpui::px(self.look.ui.palette.caret),

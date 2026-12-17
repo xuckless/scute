@@ -517,6 +517,19 @@ impl TermPane {
             }
             Output::Event { .. } => {}
             Output::Link(link) => {
+                // A lost link shows as the tab's state (`ui.json` `programs` rows `reconnecting` and `gone`).
+                let state = match &link {
+                    LinkState::Connected => None,
+                    LinkState::Reconnecting { .. } => Some("reconnecting"),
+                    LinkState::Gone(_) => Some("gone"),
+                };
+                match state {
+                    Some(s) => self.status.state = s.into(),
+                    None if matches!(self.status.state.as_str(), "reconnecting" | "gone") => {
+                        self.status = Status::default()
+                    }
+                    None => {}
+                }
                 self.life = match (link, &self.life) {
                     (LinkState::Connected, Life::Reconnecting(_)) => Life::Running,
                     (

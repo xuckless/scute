@@ -1,5 +1,5 @@
 //! The command palette's pure parts: what is being typed (one enum for every field the window has), how a row ranks
-//! against the query, and how a key edits the text. The panel itself is `menu::panel` with a `Row::Field` on top.
+//! against the query, and how a key edits the text. The panel itself is `menu::panel` with a `Row::Typed` on top.
 
 use parallax::gpui::Keystroke;
 

@@ -137,6 +137,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             for w in view.map(|v| seesaw_session::windows(&v)).unwrap_or_default() {
                 println!("window {}: {:?}", w.label, w.layout);
             }
+            // Ours go to Rex: a split, a new window, then the split closed again.
+            let view = remote.link.attach(&id).await.unwrap_or_default();
+            let wins = seesaw_session::windows(&view);
+            if let Some(b) = wins.first().and_then(|w| w.focused.clone()) {
+                let r = seesaw_session::Remote { link: remote.link.clone(), at: seesaw_session::Block { session: id.clone(), block: b } };
+                println!("split: {:?}, new window: {:?}", r.split(false).await, r.new_window().await);
+                let after = remote.link.call("session.view", json!({"session_id": id})).await.unwrap_or_default();
+                for w in seesaw_session::windows(&after) {
+                    println!("after: {:?}", w.layout);
+                }
+                println!("close: {:?}", r.close().await);
+            }
             println!("ended lane-rex-layout: {:?}", remote.link.end(&id).await);
         }
         if label.starts_with("lane-rex-") {

@@ -664,7 +664,8 @@ pub struct RexUi {
     pub silence_ms: u64,
     /// How long the first connection may take before a local shell opens instead, ms.
     pub connect_ms: u64,
-    /// Whether the terminal colours go to Rex too, so programs that ask see ours.
+    /// Whether the terminal colours go to Rex too, so programs that ask see ours (other clients of the session see
+    /// them as well).
     pub push_theme: bool,
     /// Other machines' Rex servers, picked in the sessions menu.
     pub hosts: Vec<Host>,

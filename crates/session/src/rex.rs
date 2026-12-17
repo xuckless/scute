@@ -114,6 +114,8 @@ struct Shared {
     blocks: Mutex<HashMap<String, async_channel::Sender<Output>>>,
     /// Sessions we attached, attached again when the server forgot our client.
     sessions: Mutex<HashSet<String>>,
+    /// The newest view revision we hold of each attached session.
+    revisions: Mutex<HashMap<String, u64>>,
     notices: (
         async_channel::Sender<Notice>,
         async_channel::Receiver<Notice>,
@@ -153,6 +155,7 @@ impl Link {
             next: AtomicU64::new(0),
             blocks: Mutex::default(),
             sessions: Mutex::default(),
+            revisions: Mutex::default(),
             notices: async_channel::unbounded(),
             state: watch::channel(LinkState::Reconnecting { attempt: 0 }).0,
         }));
@@ -166,6 +169,11 @@ impl Link {
         })?;
         lock(links).insert(socket.to_owned(), link.clone());
         Ok(link)
+    }
+
+    /// The server's socket.
+    pub fn socket(&self) -> &Path {
+        &self.0.socket
     }
 
     /// The app's end of Rex's notices. Every clone shares one queue.
@@ -240,7 +248,19 @@ impl Link {
             .call("session.attach", json!({"session_id": session}))
             .await?;
         lock(&self.0.sessions).insert(session.to_owned());
+        self.hold(session, &a["view"]);
         Ok(a["view"].clone())
+    }
+
+    /// Keeps `view` if it is newer than the one held of `session`; true when it was.
+    fn hold(&self, session: &str, view: &Value) -> bool {
+        let got = view["revision"].as_u64().unwrap_or(0);
+        let mut held = lock(&self.0.revisions);
+        let newer = held.get(session).is_none_or(|h| got > *h);
+        if newer {
+            held.insert(session.to_owned(), got);
+        }
+        newer
     }
 
     fn set(&self, s: LinkState) {
@@ -379,6 +399,37 @@ impl Link {
                 if let Err(e) = self.ask("client.reply", no) {
                     log::warn!("Rex: {e}");
                 }
+            }
+            // A change to a session's windows or splits: read the view again only when the event's revision is newer
+            // than the one we hold (events can come out of revision order, and a view already has what it saw), and
+            // hand the app the new view as a `session_view` notice.
+            Route::App {
+                name,
+                session: Some(session),
+                payload,
+            } if name == "session_view_changed" => {
+                let got = payload["revision"].as_u64().unwrap_or(0);
+                let held = lock(&self.0.revisions).get(&session).copied();
+                if held.is_some_and(|h| got <= h) {
+                    return;
+                }
+                let link = self.clone();
+                tokio::spawn(async move {
+                    let view = link
+                        .call("session.view", json!({"session_id": session}))
+                        .await;
+                    match view {
+                        Ok(view) if link.hold(&session, &view) => {
+                            let _ = link.0.notices.0.try_send(Notice {
+                                name: "session_view".into(),
+                                session: Some(session),
+                                payload: view,
+                            });
+                        }
+                        Ok(_) => {}
+                        Err(e) => log::warn!("Rex view: {e}"),
+                    }
+                });
             }
             Route::App {
                 name,

@@ -123,8 +123,9 @@ async fn control(
         ("session.create", json!({"session_id": "session:1"})),
         (
             "session.attach",
-            json!({"view": {"active_window_id": "w", "windows": [{"window_id": "w", "focused_block_id": "block:1"}]}}),
+            json!({"view": {"revision": 1, "active_window_id": "w", "windows": [{"window_id": "w", "focused_block_id": "block:1"}]}}),
         ),
+        ("session.view", json!({"revision": 3, "windows": []})),
         (
             "data.connect",
             json!({"ticket": "AAECAwQFBgcICQoLDA0ODw", "expires_in_ms": 60000}),
@@ -140,8 +141,19 @@ async fn control(
         if ws.send(Message::text(res.to_string())).await.is_err() {
             return;
         }
+        // Attached to `session:views`: view changes, out of revision order and repeated.
+        if req["method"] == "session.attach" && req["payload"]["session_id"] == "session:views" {
+            for (seq, revision) in (1..).zip(VIEW_EVENTS) {
+                let ev = json!({"type": "event", "seq": seq, "payload": {"type": "session_event", "payload": {
+                    "session_id": "session:views", "event": {"type": "session_view_changed", "payload": {"revision": revision}}}}});
+                let _ = ws.send(Message::text(ev.to_string())).await;
+            }
+        }
     }
 }
+
+/// The view revisions the fake announces after an attach at revision 1; its `session.view` answers revision 3.
+const VIEW_EVENTS: [u64; 5] = [1, 0, 3, 2, 3];
 
 /// First data connection: welcome, `abc`, then a drop. A resume: welcome, `def`, then the stream ends (1000).
 async fn data(mut ws: WebSocketStream<UnixStream>, seen: Arc<Mutex<Seen>>) {
@@ -243,5 +255,28 @@ fn data_stream_resumes_by_byte_count() {
     let resume: Vec<u8> = [&[0x02][..], &TOKEN_A, &3u64.to_le_bytes()].concat();
     assert_eq!((data[0][0], data[0].len()), (0x01, 17));
     assert_eq!(data[1], resume);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn view_changes_read_once_per_newer_revision() {
+    let path = socket("views");
+    serve(path.clone(), false);
+    let link = Link::get(&path, &tuning()).expect("link");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let views: Vec<(String, Option<u64>)> = rt.block_on(async {
+        link.attach("session:views").await.expect("attach");
+        let notices = link.notices();
+        let mut got = Vec::new();
+        while let Ok(Ok(n)) = tokio::time::timeout(Duration::from_millis(300), notices.recv()).await
+        {
+            got.push((n.name, n.payload["revision"].as_u64()));
+        }
+        got
+    });
+    assert_eq!(views, vec![("session_view".to_owned(), Some(3))]);
     let _ = std::fs::remove_file(path);
 }

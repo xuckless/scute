@@ -9,6 +9,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
+const SHELL: &str = "com.superlogical.terminal.shell";
+
 /// A pane's block on a Rex server.
 #[derive(Clone)]
 pub struct Remote {
@@ -81,6 +83,41 @@ impl Remote {
                 args,
             )
             .await
+    }
+
+    /// Splits this block in Rex with a new shell after it, side by side (`across`) or below, and focuses it.
+    pub async fn split(&self, across: bool) -> Result<(), Error> {
+        let direction = if across { "horizontal" } else { "vertical" };
+        self.link
+            .call(
+                "session.new_split",
+                json!({"session_id": self.at.session, "anchor_id": self.at.block, "direction": direction,
+                    "side": "after", "layout": {"block": {"flavor": SHELL}}, "focus": true}),
+            )
+            .await
+            .map(drop)
+    }
+
+    /// A new Rex window (our tab) with one shell in this block's session.
+    pub async fn new_window(&self) -> Result<(), Error> {
+        self.link
+            .call(
+                "session.new_window",
+                json!({"session_id": self.at.session, "layout": {"block": {"flavor": SHELL}}}),
+            )
+            .await
+            .map(drop)
+    }
+
+    /// Closes this block in Rex, as a person would (Rex can bring it back for a minute).
+    pub async fn close(&self) -> Result<(), Error> {
+        self.link
+            .call(
+                "block.close",
+                json!({"session_id": self.at.session, "block_id": self.at.block, "undoable": true}),
+            )
+            .await
+            .map(drop)
     }
 
     /// A file on the terminal's machine, whole. A relative path is from the foreground program's directory.
@@ -223,7 +260,7 @@ impl Link {
         let v = self
             .call(
                 "session.create",
-                json!({"label": label, "initial_windows": [{"layout": {"block": {"flavor": "com.superlogical.terminal.shell"}}}]}),
+                json!({"label": label, "initial_windows": [{"layout": {"block": {"flavor": SHELL}}}]}),
             )
             .await?;
         text(&v, "session_id")
