@@ -96,6 +96,8 @@ pub struct TermPane {
     command: String,
     /// When we last asked which program is in front.
     looked: Option<Instant>,
+    /// The look owed for output that came before the last one's wait was over.
+    look_later: Option<Task<()>>,
     pub life: Life,
     pub place: String,
     shown: Vec<Shown>,
@@ -230,6 +232,7 @@ impl TermPane {
             ran: None,
             command: String::new(),
             looked: None,
+            look_later: None,
             find: None,
             _find_events: None,
             hand_keys: None,
@@ -462,10 +465,20 @@ impl TermPane {
     /// Asks which program is in front: on output at most every `programs.lookMs`, at once on a prompt mark.
     fn look(&mut self, now: bool, cx: &mut Context<Self>) {
         let wait = Duration::from_millis(self.look.ui.programs.look_ms);
-        if !now && self.looked.is_some_and(|t| t.elapsed() < wait) {
+        let since = self.looked.map_or(wait, |t| t.elapsed());
+        if !now && since < wait {
+            // One look when the wait is over: a program that draws once and then sits still is seen too.
+            if self.look_later.is_none() {
+                self.look_later = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(wait - since).await;
+                    let _ = this.update(cx, |p, cx| p.look(true, cx));
+                }));
+            }
             return;
         }
         self.looked = Some(Instant::now());
+        // Dropping the task that is calling us is fine: it has nothing left to do.
+        self.look_later = None;
         let Some(remote) = self.remote().cloned() else {
             return self.send(Input::Look);
         };

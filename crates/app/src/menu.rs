@@ -207,7 +207,7 @@ pub fn panel<T: Clone + 'static>(
                                 .items_center()
                                 .justify_center()
                                 .when(!glyph.is_empty(), |d| {
-                                    d.child(icon(glyph).color(hsla(r.ink2)))
+                                    d.child(sign(look, &glyph, hsla(r.ink2)))
                                 }),
                         )
                     })

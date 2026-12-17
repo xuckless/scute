@@ -6,7 +6,7 @@ use crate::look::{Look, hsla};
 use crate::pane::TermPane;
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
-    AnyElement, App, Corners, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
+    AnyElement, App, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
     StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
 };
 use parallax_inlay::{Inlay, NativeObject};
