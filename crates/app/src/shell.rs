@@ -1071,6 +1071,7 @@ impl Seesaw {
             Split::Run(axis, kids) => {
                 let down = *axis == Axis::Down;
                 let last = kids.len().saturating_sub(1);
+                let total: f32 = kids.iter().map(|(w, _)| *w).sum::<f32>().max(f32::EPSILON);
                 let mut row: Vec<AnyElement> = Vec::new();
                 for (i, (weight, kid)) in kids.iter().enumerate() {
                     let mut at = path.clone();
@@ -1078,9 +1079,8 @@ impl Seesaw {
                     row.push(
                         div()
                             .flex()
-                            .flex_grow(*weight)
                             .flex_shrink(1.)
-                            .flex_basis(px(0.))
+                            .flex_basis(parallax::gpui::relative(*weight / total))
                             .min_w_0()
                             .min_h_0()
                             .child(self.sheets(kid, at, focused, cx))
@@ -1500,7 +1500,14 @@ impl Render for Seesaw {
                 .child(
                     div()
                         .relative()
-                        .flex_1()
+                        // Named in place, the caret follows the words.
+                        .map(|d| {
+                            if caret.is_some() {
+                                d.flex_none()
+                            } else {
+                                d.flex_1()
+                            }
+                        })
                         .min_w_0()
                         .truncate()
                         .text_color(hsla(r.ink).opacity(if on { 1. } else { 0.78 }))
@@ -1535,17 +1542,9 @@ impl Render for Seesaw {
                 )
                 .transition(Props::COLORS, hover.clone())
                 .starting_style(|s| s.opacity(0.));
-            // Reordered, the tabs glide to their new places.
-            tabs.push(
-                div()
-                    .flex()
-                    .flex_col()
-                    .when(top, |d| d.flex_1().min_w_0().max_w(g(50.)))
-                    .child(tab)
-                    .layout_id(SharedString::from(format!("tab-{}", tab_id.as_u64())))
-                    .with_transition(spatial.clone())
-                    .into_any_element(),
-            );
+            // Reordered, a tab just takes its new place: a layout id here would nest the pill's own and throw it off
+            // (TODO "Parallax asks").
+            tabs.push(tab.into_any_element());
         }
 
         // The bar's buttons, our own: each on a little frost of its own, so it reads over the busy field. A press on
