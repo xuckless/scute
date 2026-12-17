@@ -605,6 +605,35 @@ pub struct RexUi {
     pub push_theme: bool,
     /// Other machines' Rex servers, picked in the sessions menu.
     pub hosts: Vec<Host>,
+    /// The sessions menu's words.
+    pub words: RexWords,
+}
+
+/// What the sessions menu says.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RexWords {
+    /// The field on top, filtering the sessions; Enter on no match makes one by that name.
+    pub filter: String,
+    /// The field when adding a machine.
+    pub add_host: String,
+    /// The field when renaming a session or a machine.
+    pub rename: String,
+    /// A new session on a listed machine, under its name.
+    pub new_here: String,
+    /// The row that starts this machine's Rex when it is installed but not running.
+    pub start: String,
+    /// The row when Rex isn't installed.
+    pub missing: String,
+    /// The row while a machine is being reached.
+    pub reaching: String,
+    /// What a right click on a session or machine offers.
+    pub rename_row: String,
+    pub remove: String,
+    pub end: String,
+    /// Asking before ending a session, in place.
+    pub end_sure: String,
+    pub keep: String,
 }
 
 /// A machine with a Rex server.

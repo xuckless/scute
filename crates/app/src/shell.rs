@@ -26,8 +26,8 @@ use parallax_style::layout_id::LayoutIdExt as _;
 use parallax_style::transition::{Props, TransitionExt as _};
 use seesaw_config::{Chord, Platform, Rgb, Side, mix};
 use seesaw_session::{
-    Layout, Link, SessionRow, Tuning, Window as RexWindow, default_socket, install_zsh, open_best,
-    reach, windows,
+    Layout, Link, SessionRow, Tuning, Window as RexWindow, default_socket, host_of, install_zsh,
+    open_best, reach, rex_installed, start_rex, windows,
 };
 use seesaw_vt::Scroll;
 use std::cell::Cell;
@@ -135,6 +135,13 @@ pub struct Seesaw {
     rex: Vec<SessionRow>,
     /// A question from a Rex action (`rex.ui` pick) on show: its link, call id and prompt.
     prompt: Option<(Link, String, serde_json::Value)>,
+    /// The sessions menu's field and what typing in it does, with why the last try failed.
+    asking: Option<(Ask, Entity<Field>, Subscription)>,
+    ask_error: Option<String>,
+    /// The session or machine a right click is about, shown at the top of the sessions menu.
+    held: Option<Held>,
+    /// Each listed machine's sessions, by its place in `ui.json` `rex.hosts`; `None` while it is being reached.
+    host_sessions: HashMap<usize, Option<Vec<SessionRow>>>,
     /// The field a text question is answered in, while one shows.
     prompt_field: Option<(Entity<Field>, Subscription)>,
     /// The windows of each Rex session opened whole, as last shown, to follow changes made elsewhere.
@@ -220,6 +227,57 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
     }),
     ("newTab", "New tab", "plus", |s, w, cx| {
         s.new_tab(None, w, cx)
+    }),
+    ("newSession", "New session", "sessions", |s, w, cx| {
+        let at = s.server(cx).map(|socket| (socket, String::new(), None));
+        s.new_tab(at, w, cx)
+    }),
+    ("changeSession", "Change session", "sessions", |s, w, cx| {
+        s.ask(Ask::Filter, "", w, cx)
+    }),
+    ("renameSession", "Rename session", "pen", |s, w, cx| {
+        let r = s.focused(w, cx).and_then(|p| p.read(cx).remote().cloned());
+        if let Some(r) = r {
+            let label = (s.rex.iter())
+                .find(|x| x.id == r.at.session)
+                .map(|x| x.label.clone());
+            s.ask(
+                Ask::RenameSession(r.at.session),
+                &label.unwrap_or_default(),
+                w,
+                cx,
+            )
+        }
+    }),
+    ("addHost", "Add remote host", "globe", |s, w, cx| {
+        s.ask(Ask::AddHost, "", w, cx)
+    }),
+    ("session1", "Session 1", "", |s, w, cx| {
+        s.go_session(0, w, cx)
+    }),
+    ("session2", "Session 2", "", |s, w, cx| {
+        s.go_session(1, w, cx)
+    }),
+    ("session3", "Session 3", "", |s, w, cx| {
+        s.go_session(2, w, cx)
+    }),
+    ("session4", "Session 4", "", |s, w, cx| {
+        s.go_session(3, w, cx)
+    }),
+    ("session5", "Session 5", "", |s, w, cx| {
+        s.go_session(4, w, cx)
+    }),
+    ("session6", "Session 6", "", |s, w, cx| {
+        s.go_session(5, w, cx)
+    }),
+    ("session7", "Session 7", "", |s, w, cx| {
+        s.go_session(6, w, cx)
+    }),
+    ("session8", "Session 8", "", |s, w, cx| {
+        s.go_session(7, w, cx)
+    }),
+    ("session9", "Session 9", "", |s, w, cx| {
+        s.go_session(8, w, cx)
     }),
     ("closeTab", "Close tab", "x", |s, w, cx| {
         s.close_tab(s.active, w, cx)
@@ -336,10 +394,40 @@ enum Pick {
     Tab(usize),
     /// A session on the Rex server, by its place in `Seesaw::rex`.
     Session(usize),
-    /// A machine from `ui.json` `rex.hosts`.
-    Host(usize),
+    /// A new session on a machine from `ui.json` `rex.hosts`, or (`Some`) one of its sessions.
+    Host(usize, Option<usize>),
+    /// Starts this machine's Rex server.
+    StartRex,
+    /// A right click on a session or machine, or a choice about it.
+    Hold(Held),
+    RenameHeld,
+    RemoveHost(usize),
+    EndSession(usize),
     /// An item of Rex's question, by its place.
     Answer(usize),
+}
+
+/// What the sessions menu's field does with Enter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Ask {
+    /// Filters the sessions; opens the first match, or makes a session by that name.
+    Filter,
+    /// Adds a machine (`user@host`), once it answers.
+    AddHost,
+    RenameSession(String),
+    /// Renames a machine, by its place in `ui.json` `rex.hosts`.
+    RenameHost(usize),
+}
+
+/// What a right click in the sessions menu is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Held {
+    /// A session of this server's, by its place in `Seesaw::rex`.
+    Session(usize),
+    /// The same, asking before it is ended.
+    End(usize),
+    /// A machine, by its place in `ui.json` `rex.hosts`.
+    Host(usize),
 }
 
 /// Rex's item pictures we draw with our own icons; the rest go without.
@@ -460,6 +548,10 @@ impl Seesaw {
             rex: Vec::new(),
             prompt: None,
             prompt_field: None,
+            asking: None,
+            ask_error: None,
+            held: None,
+            host_sessions: HashMap::new(),
             followed: HashMap::new(),
             frame_shader: cx
                 .register_material_shader(&frame_source)
@@ -526,15 +618,7 @@ impl Seesaw {
             },
             |(socket, name, block)| (Some(socket), name, block),
         );
-        let r = &self.look.ui.rex;
-        let tuning = Tuning {
-            backoff_ms: r.backoff_ms.clone(),
-            attempts: r.attempts,
-            resize_batch_ms: r.resize_batch_ms,
-            ping_ms: r.ping_ms,
-            silence_ms: r.silence_ms,
-            connect_ms: r.connect_ms,
-        };
+        let tuning = self.tuning();
         let pane = open_best(socket, &label, block.as_deref(), &tuning, 80, 24)
             .inspect_err(|e| log::error!("no session: {e}"))
             .ok()?;
@@ -802,29 +886,109 @@ impl Seesaw {
                     .flat_map(|t| t.root.panes())
                     .any(|p| p.read(cx).via() == "rex");
                 let head = if on_rex { &m.on_rex } else { &m.on_computer };
-                let open = self.open_sessions(cx);
-                let sessions = self.rex.iter().enumerate().map(|(i, s)| Row::Item {
+                let w = &self.look.ui.rex.words;
+                let open = &self.open_sessions(cx);
+                let filter = match &self.asking {
+                    Some((Ask::Filter, f, _)) => f.read(cx).text().to_lowercase(),
+                    _ => String::new(),
+                };
+                let shown = |label: &str| label.to_lowercase().contains(&filter);
+                let field = (self.asking.as_ref()).map(|(_, f, _)| Row::Field(f.clone().into()));
+                let error = (self.ask_error.clone()).map(|e| Row::Head(e.into()));
+                let row = |label: &str, on: bool, keys: String, pick: Pick| Row::Item {
                     icon: SharedString::default(),
-                    label: s.label.clone().into(),
-                    keys: String::new(),
-                    on: open.contains(&s.id),
-                    pick: Pick::Session(i),
-                });
-                let hosts = (self.look.ui.rex.hosts.iter().enumerate()).map(|(i, h)| Row::Item {
-                    icon: SharedString::default(),
-                    label: h.label.clone().into(),
-                    keys: String::new(),
-                    on: false,
-                    pick: Pick::Host(i),
-                });
-                let line = |any: bool| any.then_some(Row::Line);
-                std::iter::once(Row::Head(head.clone().into()))
+                    label: label.to_owned().into(),
+                    keys,
+                    on,
+                    pick,
+                };
+                let sessions = (self.rex.iter().enumerate())
+                    .filter(|(_, x)| shown(&x.label))
+                    .map(|(i, x)| {
+                        let keys = caps(&self.chords, &format!("session{}", i + 1)).join(" ");
+                        let r = row(&x.label, open.contains(&x.id), keys, Pick::Session(i));
+                        Row::Alt(Box::new(r), Pick::Hold(Held::Session(i)))
+                    });
+                let hosts = self
+                    .look
+                    .ui
+                    .rex
+                    .hosts
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(h, host)| {
+                        let list = self.host_sessions.get(&h);
+                        let reaching = matches!(list, Some(None))
+                            .then(|| Row::Head(w.reaching.clone().into()));
+                        let theirs = list.cloned().flatten().unwrap_or_default();
+                        let named =
+                            row(&host.label, false, String::new(), Pick::Hold(Held::Host(h)));
+                        std::iter::once(Row::Alt(Box::new(named), Pick::Hold(Held::Host(h))))
+                            .chain(reaching)
+                            .chain(
+                                (theirs.into_iter().enumerate())
+                                    .filter(|(_, x)| shown(&x.label))
+                                    .map(move |(i, x)| {
+                                        row(
+                                            &x.label,
+                                            open.contains(&x.id),
+                                            String::new(),
+                                            Pick::Host(h, Some(i)),
+                                        )
+                                    }),
+                            )
+                            .chain([row(&w.new_here, false, String::new(), Pick::Host(h, None))])
+                            .collect::<Vec<_>>()
+                    });
+                // Without Rex here: start it when it is installed, else say sessions run here.
+                let missing =
+                    (!on_rex && self.server(cx).is_none()).then(|| match rex_installed() {
+                        true => row(&w.start, false, String::new(), Pick::StartRex),
+                        false => Row::Head(w.missing.clone().into()),
+                    });
+                let label_of = |i: usize| self.rex.get(i).map_or("", |x| x.label.as_str());
+                let held: Vec<Row<Pick>> = match self.held {
+                    None => Vec::new(),
+                    Some(Held::Session(i)) => vec![
+                        Row::Head(label_of(i).to_owned().into()),
+                        row(&w.rename_row, false, String::new(), Pick::RenameHeld),
+                        row(&w.end, false, String::new(), Pick::Hold(Held::End(i))),
+                        Row::Line,
+                    ],
+                    Some(Held::End(i)) => vec![
+                        Row::Head(label_of(i).to_owned().into()),
+                        row(&w.end_sure, false, String::new(), Pick::EndSession(i)),
+                        row(&w.keep, false, String::new(), Pick::Hold(Held::Session(i))),
+                        Row::Line,
+                    ],
+                    Some(Held::Host(h)) => vec![
+                        Row::Head(
+                            self.look
+                                .ui
+                                .rex
+                                .hosts
+                                .get(h)
+                                .map_or(String::new(), |x| x.label.clone())
+                                .into(),
+                        ),
+                        row(&w.rename_row, false, String::new(), Pick::RenameHeld),
+                        row(&w.remove, false, String::new(), Pick::RemoveHost(h)),
+                        Row::Line,
+                    ],
+                };
+                field
+                    .into_iter()
+                    .chain(error)
+                    .chain(held)
+                    .chain([Row::Head(head.clone().into())])
+                    .chain(sessions)
+                    .chain(hosts)
+                    .chain([Row::Line])
+                    .chain(["newSession", "addHost"].into_iter().filter_map(&item))
+                    .chain(missing)
+                    .chain([Row::Line])
                     .chain(m.sessions.iter().filter_map(|n| item(n)))
                     .chain([Row::Line])
-                    .chain(sessions)
-                    .chain(line(!self.rex.is_empty()))
-                    .chain(hosts)
-                    .chain(line(!self.look.ui.rex.hosts.is_empty()))
                     .chain(m.places.iter().map(|place| Row::Item {
                         icon: SharedString::default(),
                         label: place.label.clone().into(),
@@ -912,8 +1076,49 @@ impl Seesaw {
     }
 
     fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
-        self.menu = None;
+        let held = std::mem::take(&mut self.held);
+        (self.menu, self.asking, self.ask_error) = (None, None, None);
         match pick {
+            Pick::Hold(h) => {
+                self.held = Some(h);
+                self.ask(Ask::Filter, "", window, cx)
+            }
+            Pick::RenameHeld => match held {
+                Some(Held::Session(i) | Held::End(i)) => {
+                    if let Some(x) = self.rex.get(i).cloned() {
+                        self.ask(Ask::RenameSession(x.id), &x.label, window, cx)
+                    }
+                }
+                Some(Held::Host(h)) => {
+                    let label = self.look.ui.rex.hosts.get(h).map(|x| x.label.clone());
+                    self.ask(Ask::RenameHost(h), &label.unwrap_or_default(), window, cx)
+                }
+                None => {}
+            },
+            Pick::RemoveHost(h) => {
+                let mut hosts = self.look.ui.rex.hosts.clone();
+                if h < hosts.len() {
+                    hosts.remove(h);
+                    let v = serde_json::to_value(hosts).unwrap_or_default();
+                    self.ask_error = live::set(cx, "ui/rex/hosts", v).err();
+                    self.host_sessions.clear();
+                }
+                self.ask(Ask::Filter, "", window, cx)
+            }
+            Pick::EndSession(i) => {
+                let link = (self.tabs.iter().flat_map(|t| t.root.panes()))
+                    .find_map(|p| p.read(cx).remote().map(|r| r.link.clone()));
+                if let (Some(link), Some(x)) = (link, self.rex.get(i).cloned()) {
+                    Self::tell_rex(
+                        async move {
+                            link.attach(&x.id).await?;
+                            link.end(&x.id).await
+                        },
+                        cx,
+                    );
+                    self.rex.remove(i);
+                }
+            }
             Pick::Act(name) => self.act(name, window, cx),
             Pick::Place(side) => {
                 (self.side, self.tabs_open) = (side, true);
@@ -942,10 +1147,28 @@ impl Seesaw {
                     (None, None) => {}
                 }
             }
-            Pick::Host(i) => {
-                let Some(host) = self.look.ui.rex.hosts.get(i).cloned() else {
+            Pick::StartRex => {
+                cx.spawn_in(window, async move |this, cx| {
+                    let started = cx.background_executor().spawn(async { start_rex() }).await;
+                    let _ = this.update_in(cx, |s, window, cx| match started {
+                        Ok(()) => {
+                            s.new_tab(s.server(cx).map(|k| (k, String::new(), None)), window, cx)
+                        }
+                        Err(e) => {
+                            s.ask_error = Some(e.to_string());
+                            s.ask(Ask::Filter, "", window, cx)
+                        }
+                    });
+                })
+                .detach();
+            }
+            Pick::Host(h, which) => {
+                let Some(host) = self.look.ui.rex.hosts.get(h).cloned() else {
                     return;
                 };
+                let name = which
+                    .and_then(|i| self.host_sessions.get(&h)?.as_ref()?.get(i))
+                    .map_or(String::new(), |x| x.id.clone());
                 let wait = self.look.ui.rex.connect_ms;
                 cx.spawn_in(window, async move |this, cx| {
                     let found = cx
@@ -954,7 +1177,7 @@ impl Seesaw {
                         .await;
                     match found {
                         Ok(socket) => {
-                            let at = Some((socket, "seesaw".to_owned(), None));
+                            let at = Some((socket, name, None));
                             let _ = this.update_in(cx, |s, window, cx| s.new_tab(at, window, cx));
                         }
                         Err(e) => log::warn!("{}: {e}", host.label),
@@ -1251,6 +1474,167 @@ impl Seesaw {
                     _ => Some(Split::Run(axis, kids)),
                 }
             }
+        }
+    }
+
+    /// The Rex server this window's panes use, else this machine's when it runs; `None` without Rex.
+    fn server(&self, cx: &App) -> Option<PathBuf> {
+        (self.tabs.iter().flat_map(|t| t.root.panes()))
+            .find_map(|p| p.read(cx).remote().map(|r| r.link.socket().to_owned()))
+            .or_else(|| default_socket().filter(|s| s.exists()))
+    }
+
+    /// Opens the sessions menu with its field doing `ask`, starting from `text`, and reads the sessions again: this
+    /// server's and each listed machine's.
+    fn ask(&mut self, ask: Ask, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let w = &self.look.ui.rex.words;
+        let hint = match ask {
+            Ask::Filter => &w.filter,
+            Ask::AddHost => &w.add_host,
+            Ask::RenameSession(_) | Ask::RenameHost(_) => &w.rename,
+        };
+        let look = self.look.clone();
+        let field = cx.new(|cx| Field::new(text, hint, look, cx));
+        let events = cx.subscribe_in(&field, window, |s, field, ev, window, cx| match ev {
+            FieldEvent::Change => cx.notify(),
+            FieldEvent::Submit => {
+                let text = field.read(cx).text().trim().to_owned();
+                s.submit(text, window, cx)
+            }
+            FieldEvent::Cancel => {
+                (s.menu, s.asking, s.ask_error) = (None, None, None);
+                cx.notify()
+            }
+        });
+        window.focus(&field.read(cx).focus.clone(), cx);
+        self.asking = Some((ask, field, events));
+        self.menu = Some(Menu::Sessions);
+        let link = (self.tabs.iter().flat_map(|t| t.root.panes()))
+            .find_map(|p| p.read(cx).remote().map(|r| r.link.clone()));
+        if let Some(link) = link {
+            cx.spawn(async move |this, cx| {
+                if let Ok(rows) = link.sessions().await {
+                    let _ = this.update(cx, |s, cx| {
+                        s.rex = rows;
+                        cx.notify()
+                    });
+                }
+            })
+            .detach();
+        }
+        let (hosts, tuning) = (self.look.ui.rex.hosts.clone(), self.tuning());
+        for (h, host) in hosts.into_iter().enumerate() {
+            self.host_sessions.entry(h).or_insert(None);
+            let tuning = tuning.clone();
+            cx.spawn(async move |this, cx| {
+                let rows = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let socket = reach(&host.endpoint, tuning.connect_ms).ok()?;
+                        let link = Link::get(&socket, &tuning).ok()?;
+                        link.sessions().await.ok()
+                    })
+                    .await;
+                let _ = this.update(cx, |s, cx| {
+                    s.host_sessions.insert(h, Some(rows.unwrap_or_default()));
+                    cx.notify()
+                });
+            })
+            .detach();
+        }
+        cx.notify()
+    }
+
+    /// Enter in the sessions menu's field, by what it is asking.
+    fn submit(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ask) = self.asking.as_ref().map(|(a, ..)| a.clone()) else {
+            return;
+        };
+        self.ask_error = None;
+        let hosts = self.look.ui.rex.hosts.clone();
+        let set_hosts = |hosts: Vec<seesaw_config::Host>, cx: &mut App| {
+            let v = serde_json::to_value(hosts).unwrap_or_default();
+            live::set(cx, "ui/rex/hosts", v)
+        };
+        match ask {
+            Ask::Filter => {
+                let hit = (self.rex.iter())
+                    .position(|x| x.label.to_lowercase().contains(&text.to_lowercase()));
+                (self.menu, self.asking) = (None, None);
+                match (hit, text.is_empty()) {
+                    (Some(i), _) => self.pick(Pick::Session(i), window, cx),
+                    (None, false) => {
+                        let at = self.server(cx).map(|k| (k, text, None));
+                        self.new_tab(at, window, cx)
+                    }
+                    (None, true) => {}
+                }
+            }
+            Ask::AddHost => {
+                let Some((endpoint, label)) = host_of(&text) else {
+                    return;
+                };
+                let wait = self.look.ui.rex.connect_ms;
+                let reaching = self.look.ui.rex.words.reaching.clone();
+                self.ask_error = Some(format!("{reaching} {label}"));
+                cx.spawn_in(window, async move |this, cx| {
+                    let e = endpoint.clone();
+                    let found = cx
+                        .background_executor()
+                        .spawn(async move { reach(&e, wait) })
+                        .await;
+                    let _ = this.update_in(cx, |s, window, cx| match found {
+                        Ok(_) => {
+                            let mut hosts = s.look.ui.rex.hosts.clone();
+                            hosts.push(seesaw_config::Host { label, endpoint });
+                            s.ask_error = set_hosts(hosts, cx).err();
+                            s.ask(Ask::Filter, "", window, cx)
+                        }
+                        Err(e) => {
+                            s.ask_error = Some(e.to_string());
+                            cx.notify()
+                        }
+                    });
+                })
+                .detach();
+            }
+            Ask::RenameSession(id) => {
+                let link = (self.tabs.iter().flat_map(|t| t.root.panes()))
+                    .find_map(|p| p.read(cx).remote().map(|r| r.link.clone()));
+                if let Some(link) = link {
+                    Self::tell_rex(async move { link.rename(&id, &text).await }, cx);
+                }
+                (self.menu, self.asking) = (None, None);
+            }
+            Ask::RenameHost(h) => {
+                let mut hosts = hosts;
+                if let Some(host) = hosts.get_mut(h) {
+                    host.label = text;
+                }
+                self.ask_error = set_hosts(hosts, cx).err();
+                self.ask(Ask::Filter, "", window, cx)
+            }
+        }
+        cx.notify()
+    }
+
+    /// Opens session `i` of this server's (`session1`..`session9`).
+    fn go_session(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if i < self.rex.len() {
+            self.pick(Pick::Session(i), window, cx)
+        }
+    }
+
+    /// The Rex client's pacing, from `ui.json` `rex`.
+    fn tuning(&self) -> Tuning {
+        let r = &self.look.ui.rex;
+        Tuning {
+            backoff_ms: r.backoff_ms.clone(),
+            attempts: r.attempts,
+            resize_batch_ms: r.resize_batch_ms,
+            ping_ms: r.ping_ms,
+            silence_ms: r.silence_ms,
+            connect_ms: r.connect_ms,
         }
     }
 
@@ -1674,7 +2058,7 @@ impl Render for Seesaw {
                         let me = me.clone();
                         move |_, cx| {
                             let _ = me.update(cx, |s, cx| {
-                                s.menu = None;
+                                (s.menu, s.asking, s.ask_error) = (None, None, None);
                                 s.answer(serde_json::json!({ "cancelled": true }), cx);
                                 cx.notify()
                             });
@@ -1708,18 +2092,8 @@ impl Render for Seesaw {
                         Press::Act(name) => s.act(name, window, cx),
                         Press::Open(m, _) => {
                             s.menu = if s.menu == Some(m) { None } else { Some(m) };
-                            let link = (s.tabs.iter().flat_map(|t| t.root.panes()))
-                                .find_map(|p| p.read(cx).remote().map(|r| r.link.clone()));
-                            if let (Some(Menu::Sessions), Some(link)) = (s.menu, link) {
-                                cx.spawn(async move |this, cx| {
-                                    if let Ok(rows) = link.sessions().await {
-                                        let _ = this.update(cx, |s, cx| {
-                                            s.rex = rows;
-                                            cx.notify()
-                                        });
-                                    }
-                                })
-                                .detach();
+                            if s.menu == Some(Menu::Sessions) {
+                                s.ask(Ask::Filter, "", window, cx);
                             }
                             cx.notify()
                         }
@@ -1915,7 +2289,7 @@ impl Render for Seesaw {
             )
             .capture_key_down(cx.listener(|s, ev: &KeyDownEvent, _, cx| {
                 if s.menu.is_some() && ev.keystroke.key == "escape" {
-                    s.menu = None;
+                    (s.menu, s.asking, s.ask_error) = (None, None, None);
                     s.answer(serde_json::json!({ "cancelled": true }), cx);
                     cx.stop_propagation();
                     cx.notify()

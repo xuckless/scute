@@ -27,6 +27,8 @@ pub enum Row<T> {
         on: bool,
         pick: T,
     },
+    /// A row whose right click picks the second value instead, such as a menu about the row's thing.
+    Alt(Box<Row<T>>, T),
     /// A text field on a row of its own (`field.rs`), such as the answer to a question.
     Field(AnyView),
 }
@@ -57,89 +59,101 @@ pub fn panel<T: Clone + 'static>(
     let wash = |a: f32| look.wash(a);
     let squircle = CornerShape::Continuous;
     let pick = Rc::new(pick);
-    let rows = rows.into_iter().enumerate().map(|(i, row)| match row {
-        Row::Head(words) => div()
-            .h(g(m.head))
-            .px(g(m.pad_x))
-            .flex()
-            .items_center()
-            .text_size(small)
-            .text_color(hsla(r.ink3))
-            .child(words)
-            .into_any_element(),
-        Row::Line => div()
-            .my(g(m.line_around[0]))
-            .mx(g(m.line_around[1]))
-            .h(px(m.line_width))
-            .bg(wash(m.line))
-            .into_any_element(),
-        Row::Field(field) => div()
-            .h(g(m.row))
-            .px(g(m.pad_x))
-            .flex()
-            .items_center()
-            .child(field)
-            .into_any_element(),
-        Row::Item {
-            icon: glyph,
-            label,
-            keys,
-            on,
-            pick: value,
-        } => {
-            let pick = pick.clone();
-            div()
-                .id((id, i))
-                .h(g(m.row))
+    let rows = rows.into_iter().enumerate().map(|(i, row)| {
+        let (row, alt) = match row {
+            Row::Alt(row, alt) => (*row, Some(alt)),
+            row => (row, None),
+        };
+        match row {
+            Row::Head(words) => div()
+                .h(g(m.head))
                 .px(g(m.pad_x))
                 .flex()
                 .items_center()
-                .gap(g(m.gap))
-                .rounded(g(m.radius))
-                .corner_shape(squircle)
-                .cursor_pointer()
-                .hover(|d| d.bg(wash(m.hover)))
-                .active(|d| d.bg(wash(m.press)))
-                .role(Role::MenuItem)
-                .aria_label(label.clone())
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    pick(value.clone(), window, cx)
-                })
-                .child(
-                    div()
-                        .flex_none()
-                        .size(g(m.icon))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(!glyph.is_empty(), |d| {
-                            d.child(icon(glyph).color(hsla(r.ink2)))
-                        }),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(hsla(r.ink))
-                        .when(on, |d| d.font_weight(FontWeight::MEDIUM))
-                        .child(label),
-                )
-                .map(|d| {
-                    if on {
-                        d.child(icon("check").color(hsla(r.accent)))
-                    } else {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .text_size(small)
-                                .text_color(hsla(r.ink3))
-                                .child(keys),
-                        )
-                    }
-                })
-                .into_any_element()
+                .text_size(small)
+                .text_color(hsla(r.ink3))
+                .child(words)
+                .into_any_element(),
+            Row::Line => div()
+                .my(g(m.line_around[0]))
+                .mx(g(m.line_around[1]))
+                .h(px(m.line_width))
+                .bg(wash(m.line))
+                .into_any_element(),
+            // Alt is unwrapped above; one inside another isn't drawn.
+            Row::Alt(..) => div().into_any_element(),
+            // The field is a row tall on its own well; it fills the panel's width.
+            Row::Field(field) => div()
+                .flex()
+                .child(div().flex_1().min_w_0().child(field))
+                .into_any_element(),
+            Row::Item {
+                icon: glyph,
+                label,
+                keys,
+                on,
+                pick: value,
+            } => {
+                let (pick, pick_alt) = (pick.clone(), pick.clone());
+                div()
+                    .when_some(alt, |d, alt| {
+                        d.on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                            cx.stop_propagation();
+                            pick_alt(alt.clone(), window, cx)
+                        })
+                    })
+                    .id((id, i))
+                    .h(g(m.row))
+                    .px(g(m.pad_x))
+                    .flex()
+                    .items_center()
+                    .gap(g(m.gap))
+                    .rounded(g(m.radius))
+                    .corner_shape(squircle)
+                    .cursor_pointer()
+                    .hover(|d| d.bg(wash(m.hover)))
+                    .active(|d| d.bg(wash(m.press)))
+                    .role(Role::MenuItem)
+                    .aria_label(label.clone())
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        pick(value.clone(), window, cx)
+                    })
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(g(m.icon))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(!glyph.is_empty(), |d| {
+                                d.child(icon(glyph).color(hsla(r.ink2)))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(hsla(r.ink))
+                            .when(on, |d| d.font_weight(FontWeight::MEDIUM))
+                            .child(label),
+                    )
+                    .map(|d| {
+                        if on {
+                            d.child(icon("check").color(hsla(r.accent)))
+                        } else {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .text_size(small)
+                                    .text_color(hsla(r.ink3))
+                                    .child(keys),
+                            )
+                        }
+                    })
+                    .into_any_element()
+            }
         }
     });
     let body = div()
