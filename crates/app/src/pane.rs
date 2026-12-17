@@ -4,13 +4,14 @@
 use crate::field::{Field, FieldEvent};
 use crate::find::Find;
 use crate::grid::paint;
-use crate::inlay::Shown;
+use crate::inlay::{Effect, Shown};
 use crate::look::{Look, caps, to_vt, vt};
 use crate::menu::{Place, Row};
+use crate::metrics::{Face, Metrics};
 use base64::Engine as _;
 use parallax::gpui::{
     AppContext as _, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler,
-    EntityInputHandler, EventEmitter, FocusHandle, FontStyle, FontWeight, HitboxBehavior, Hsla,
+    EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle, HitboxBehavior, Hsla,
     IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollEvent, Size, Styled,
     Task, UTF16Selection, Window, canvas, div, px,
@@ -19,12 +20,12 @@ use parallax::motion::{Curves, Timing};
 use parallax::prelude::*;
 use seesaw_config::see::Show;
 use seesaw_config::{Allow, Chord, Platform};
-use seesaw_session::{Answers, Input, Output, Pane};
+use seesaw_session::{Answers, Colours, Input, LinkState, Output, Pane, Remote};
 use seesaw_vt::keys::Stroke;
 use seesaw_vt::links::path_and_place;
 use seesaw_vt::scan::{Kind, fields};
 use seesaw_vt::{
-    Anchor, Frame, Leave, News, Pasted, Pointer, Press, Progress, Replies, Scroll, Surface, Term,
+    Frame, Leave, News, Pasted, Pointer, Press, Progress, Replies, Scroll, Surface, Term,
 };
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -40,6 +41,8 @@ pub struct Status {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Life {
     Running,
+    /// The link to Rex dropped; the pane comes back by itself (attempt counts from 1).
+    Reconnecting(u32),
     Exited(Option<i32>),
     Closed(String),
 }
@@ -87,12 +90,13 @@ pub struct TermPane {
     pub status: Status,
     pub life: Life,
     pub place: String,
+    shown: Vec<Shown>,
+    /// The last shown thing's id; each new one takes the next.
+    shown_ids: u64,
     /// What the program says of its progress (OSC 9;4), while it says anything.
     pub progress: Option<Progress>,
     /// The program rang or notified since the pane last had the keys.
     pub unread: bool,
-    /// Things `see` showed, each tied to its row by an anchor that follows it through reflow and trim.
-    shown: Vec<(Anchor, Shown)>,
     /// The find bar, while it's open.
     find: Option<Find>,
     _find_events: Option<parallax::gpui::Subscription>,
@@ -164,7 +168,7 @@ impl TermPane {
             log::error!("terminal: {e:?}");
             std::process::exit(1)
         });
-        Self::colour(&mut term, &look);
+        Self::colour(&mut term, &look, pane.remote.as_ref());
         let output = pane.output.clone();
         let pump = cx.spawn(async move |this, cx| {
             while let Ok(first) = output.recv().await {
@@ -212,6 +216,7 @@ impl TermPane {
             status: Status::default(),
             life: Life::Running,
             shown: Vec::new(),
+            shown_ids: 0,
             progress: None,
             unread: false,
             find: None,
@@ -297,12 +302,30 @@ impl TermPane {
             .follow_links
     }
 
-    fn colour(term: &mut Term, look: &Look) {
+    /// Wears the look's colours, and gives them to Rex too (`ui.json` `rex.pushTheme`).
+    fn colour(term: &mut Term, look: &Look, remote: Option<&Remote>) {
         let r = &look.roles;
         let ansi = look.ansi.map(to_vt);
         if let Err(e) = term.set_colors(to_vt(r.ink), to_vt(r.ground), to_vt(r.accent), ansi) {
             log::warn!("terminal colours: {e:?}");
         }
+        if let Some(remote) = remote.filter(|_| look.ui.rex.push_theme) {
+            remote.set_theme(&Colours {
+                foreground: r.ink.hex(),
+                background: r.ground.hex(),
+                cursor: r.accent.hex(),
+                palette: (0..)
+                    .zip(look.ansi)
+                    .map(|(i, c)| format!("{i}={}", c.hex()))
+                    .collect(),
+                scheme: if look.light { "light" } else { "dark" }.into(),
+            });
+        }
+    }
+
+    /// The Rex block behind this pane, for files, status and the rest; `None` for a local shell.
+    pub fn remote(&self) -> Option<&Remote> {
+        self.pane.remote.as_ref()
     }
 
     pub fn set_look(
@@ -311,7 +334,7 @@ impl TermPane {
         chords: Rc<Vec<(String, Chord)>>,
         cx: &mut Context<Self>,
     ) {
-        Self::colour(&mut self.term, &look);
+        Self::colour(&mut self.term, &look, self.pane.remote.as_ref());
         if look.ui.prompt.blink != self.look.ui.prompt.blink {
             self._blink = Self::blink(look.ui.prompt.blink, cx);
         }
@@ -422,16 +445,21 @@ impl TermPane {
                 for s in self.term.feed(&b) {
                     match s.kind {
                         Kind::See => {
-                            if let (Some(show), Some(anchor)) = (
-                                Show::decode(&fields(&s.body)),
-                                self.term.anchor(s.row, s.col),
-                            ) {
-                                let shown = Shown {
-                                    row: s.row,
-                                    col: s.col,
+                            if let Some(mut show) = Show::decode(&fields(&s.body)) {
+                                // A command that leaves its width out gets ours (`ui.json` `inlay.cols`).
+                                if show.flag("cols").is_none() {
+                                    show.cols = self.look.ui.inlay.cols;
+                                }
+                                self.shown_ids += 1;
+                                let host = self.whereabouts().0;
+                                let anchor = self.term.anchor(s.row, s.col);
+                                self.shown.push(Shown::new(
+                                    self.shown_ids,
+                                    (s.row, s.col),
+                                    anchor,
                                     show,
-                                };
-                                self.shown.push((anchor, shown));
+                                    host,
+                                ));
                             }
                         }
                         Kind::Status => self.status = status(&fields(&s.body)),
@@ -484,9 +512,35 @@ impl TermPane {
                 self.status = Status::default()
             }
             Output::Event { .. } => {}
+            Output::Link(link) => {
+                // A lost link shows as the tab's state (`ui.json` `programs` rows `reconnecting` and `gone`).
+                let state = match &link {
+                    LinkState::Connected => None,
+                    LinkState::Reconnecting { .. } => Some("reconnecting"),
+                    LinkState::Gone(_) => Some("gone"),
+                };
+                match state {
+                    Some(s) => self.status.state = s.into(),
+                    None if matches!(self.status.state.as_str(), "reconnecting" | "gone") => {
+                        self.status = Status::default()
+                    }
+                    None => {}
+                }
+                self.life = match (link, &self.life) {
+                    (LinkState::Connected, Life::Reconnecting(_)) => Life::Running,
+                    (
+                        LinkState::Reconnecting { attempt },
+                        Life::Running | Life::Reconnecting(_),
+                    ) => Life::Reconnecting(attempt),
+                    (LinkState::Gone(why), Life::Running | Life::Reconnecting(_)) => {
+                        Life::Closed(why)
+                    }
+                    _ => self.life.clone(),
+                }
+            }
             Output::Exited(code) => self.life = Life::Exited(code),
             Output::Closed(why) => {
-                if self.life == Life::Running {
+                if matches!(self.life, Life::Running | Life::Reconnecting(_)) {
                     self.life = Life::Closed(why);
                 }
             }
@@ -729,6 +783,37 @@ impl TermPane {
         }
     }
 
+    /// Types `line` at the prompt (and Enter after it when `enter`), unless a full-screen program has the screen.
+    fn type_line(&mut self, line: String, enter: bool, cx: &mut Context<Self>) {
+        if !self.term.alternate_screen() {
+            // Our own words (quoted), so no question first.
+            self.paste_text(Some(line), false, true, cx);
+            if enter {
+                self.send(Input::Bytes(b"\r".to_vec()));
+            }
+        }
+    }
+
+    /// Something the person did to a shown thing (or a film's news): it changes, and may type at the prompt.
+    pub fn inlay(&mut self, id: u64, what: crate::inlay::Do, cx: &mut Context<Self>) {
+        let look = self.look.clone();
+        let Some(s) = self.shown.iter_mut().find(|s| s.id == id) else {
+            return;
+        };
+        match s.act(what, &look, self.cell_size, cx) {
+            Effect::Type(line) => self.type_line(line, false, cx),
+            Effect::Run(line) => self.type_line(line, true, cx),
+            Effect::Reveal(row) => {
+                let by = i64::from(row) - i64::from(self.term.viewport_top());
+                if let Err(e) = self.term.scroll(by as isize) {
+                    log::warn!("inlay: {e:?}");
+                }
+            }
+            Effect::None => {}
+        }
+        cx.notify();
+    }
+
     /// Puts the selection on the clipboard.
     pub fn copy(&mut self, cx: &mut Context<Self>) {
         match self.term.selected_text() {
@@ -925,57 +1010,37 @@ impl TermPane {
         self.view(Scroll::Row(row), cx);
     }
 
-    /// Cell size for the current type and zoom.
-    fn cell(&self, window: &mut Window) -> (Pixels, Pixels, Pixels) {
+    /// The cell for the current type and zoom, from the font's own metrics, in whole device pixels.
+    fn cell(&self, window: &mut Window) -> Metrics {
         let t = &self.look.ui.kind;
-        let font_size = px(t.size * self.zoom);
-        let line = px(t.row * self.zoom);
-        let id = window
-            .text_system()
-            .resolve_font(&self.look.mono(FontWeight::NORMAL, FontStyle::Normal));
-        let width = window
-            .text_system()
-            .advance(id, font_size, 'M')
-            .map(|s| s.width)
-            .unwrap_or(font_size * 0.6);
-        // Whole device pixels per cell, so every glyph and cell edge lands on the pixel grid at any scale (1.25 too):
-        // a fractional cell smears text and leaves seams between rows.
-        let scale = window.scale_factor();
-        let snap = |v: Pixels| px((f32::from(v) * scale).round().max(1.0) / scale);
-        (font_size, snap(width), snap(line))
+        let size = px(t.size * self.zoom);
+        let text = window.text_system();
+        let id = text.resolve_font(&self.look.mono(false, false));
+        let face = Face {
+            advance: text
+                .advance(id, size, 'M')
+                .map_or(f32::from(size) * 0.6, |a| f32::from(a.width)),
+            ascent: f32::from(text.ascent(id, size)).abs(),
+            descent: f32::from(text.descent(id, size)).abs(),
+            x_height: f32::from(text.x_height(id, size)).abs(),
+        };
+        Metrics::new(face, t, self.zoom, window.scale_factor())
     }
 
     /// The pane was laid out at `bounds`: fit the grid to it and tell the session.
-    fn fit(
-        &mut self,
-        bounds: Bounds<Pixels>,
-        cell_w: Pixels,
-        line: Pixels,
-        cx: &mut Context<Self>,
-    ) {
+    fn fit(&mut self, bounds: Bounds<Pixels>, m: &Metrics, cx: &mut Context<Self>) {
         self.area = bounds.size;
         self.origin = bounds.origin;
-        let cols = (f32::from(bounds.size.width) / f32::from(cell_w))
-            .floor()
-            .max(2.0) as u16;
-        let rows = (f32::from(bounds.size.height) / f32::from(line))
-            .floor()
-            .max(1.0) as u16;
-        // The cells stretch by the leftover fraction so the grid covers the sheet edge to edge, no margin.
-        self.cell_size = (
-            bounds.size.width / f32::from(cols),
-            bounds.size.height / f32::from(rows),
-        );
+        let (cols, rows) = m.fit(f32::from(bounds.size.width), f32::from(bounds.size.height));
+        let (cell_w, line) = m.cell();
+        self.cell_size = (px(cell_w), px(line));
         if (cols, rows) == self.grid {
             return;
         }
         // The first size is the program's from the start; later ones settle.
         let first = self.grid == (0, 0);
         self.grid = (cols, rows);
-        let (w, h) = (
-            f32::from(cell_w).round() as u16,
-            f32::from(line).round() as u16,
-        );
+        let (w, h) = (cell_w.round() as u16, line.round() as u16);
         // A drag sends one resize once it settles (`scroll.settle` ms).
         let settle = Duration::from_millis(self.look.ui.scroll.settle as u64);
         if first || settle.is_zero() {
@@ -1030,7 +1095,8 @@ impl Render for TermPane {
             Ok(None) => {}
             Err(e) => log::warn!("frame: {e:?}"),
         }
-        let (font_size, cell_w, line) = self.cell(window);
+        let metrics = self.cell(window);
+        let line = px(metrics.cell().1);
         if let Some(keys) = self.hand_keys.take() {
             window.focus(&keys, cx);
         }
@@ -1038,15 +1104,6 @@ impl Render for TermPane {
         if focused {
             self.unread = false;
         }
-        // Shown things follow their anchors; one whose row is gone goes too.
-        let term = &self.term;
-        self.shown.retain_mut(|(a, s)| match term.row_of(a) {
-            Some((row, col)) => {
-                (s.row, s.col) = (u32::try_from(row).unwrap_or(0), col);
-                true
-            }
-            None => false,
-        });
         let frame = self.frame.clone();
         let look = self.look.clone();
         let this = cx.entity().downgrade();
@@ -1123,15 +1180,62 @@ impl Render for TermPane {
                     )
             });
 
-        // Pictures `see` asked for, wherever their rows are on screen now.
-        let shown = self
-            .shown
-            .iter()
-            .map(|(_, s)| s)
-            .filter(|s| s.row + u32::from(s.show.rows) > top && s.row < top + rows_on_screen);
-        let mut pictures = shown
-            .map(|s| crate::inlay::draw(s, top, self.cell_size, &look))
-            .collect::<Vec<_>>();
+        // What `see` showed, wherever its rows are on screen now; none over a full-screen program. A playing film
+        // scrolled off follows in the corner (the latest one); the rest off screen stop.
+        let me = cx.entity().downgrade();
+        let alt = self.term.alternate_screen();
+        let follow = (look.ui.inlay.follow_film && !alt)
+            .then(|| {
+                self.shown
+                    .iter()
+                    .rposition(|s| s.playing() && !s.visible(top, rows_on_screen))
+            })
+            .flatten();
+        // Each follows its anchor; one whose rows are gone (trimmed, cleared) goes too.
+        let term = &self.term;
+        self.shown
+            .retain_mut(|s| match s.anchor.as_ref().map(|a| term.row_of(a)) {
+                Some(Some((row, col))) => {
+                    (s.row, s.col) = (u32::try_from(row).unwrap_or(0), col);
+                    true
+                }
+                Some(None) => false,
+                None => true,
+            });
+        let mut pictures = Vec::new();
+        let ground = frame.as_ref().map(|f| vt(f.bg));
+        for (i, s) in self.shown.iter_mut().enumerate() {
+            let runs = s
+                .row
+                .checked_sub(top + 1)
+                .and_then(|r| frame.as_ref()?.rows.get(r as usize));
+            if let (Some(runs), Some(ground), false) = (runs, ground, alt) {
+                pictures.extend(crate::inlay::retold(
+                    s,
+                    runs,
+                    top,
+                    self.cell_size,
+                    px(metrics.size),
+                    ground,
+                    &look,
+                ));
+            }
+            let corner = (Some(i) == follow).then_some((self.area.width, self.area.height));
+            match (s.visible(top, rows_on_screen) && !alt) || corner.is_some() {
+                true => pictures.push(crate::inlay::draw(
+                    s,
+                    top,
+                    self.cell_size,
+                    corner,
+                    &look,
+                    &me,
+                    window,
+                    cx,
+                )),
+                false => s.rest(cx),
+            }
+        }
+
         pictures.extend(crate::kitty::draw(
             &mut self.term,
             &mut self.pictures,
@@ -1154,7 +1258,6 @@ impl Render for TermPane {
             }));
         }
 
-        let me = cx.entity().downgrade();
         let is_path = self
             .menu_link
             .as_deref()
@@ -1286,7 +1389,7 @@ impl Render for TermPane {
                     .bg(crate::look::hsla(look.roles.ground))
                     .text_color(crate::look::hsla(look.roles.ink))
                     .font_family(SharedString::from(look.ui.kind.mono.clone()))
-                    .text_size(font_size)
+                    .text_size(px(metrics.size))
                     .underline()
                     .child(text)
             });
@@ -1321,6 +1424,27 @@ impl Render for TermPane {
                     p.key(&ev.keystroke, Stroke::Release, cx)
                 }
             }))
+            // A web page in the grid keeps the keys until Ctrl+Shift+Esc gives them back.
+            .capture_key_down(cx.listener(|p, ev: &KeyDownEvent, window, cx| {
+                let m = &ev.keystroke.modifiers;
+                if ev.keystroke.key == "escape" && m.control && m.shift {
+                    window.focus(&p.focus, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            // Files dropped on the grid: their paths, quoted, at the prompt; with Alt, shown with `see`.
+            .on_drop(cx.listener(|p, paths: &ExternalPaths, window, cx| {
+                let words: Vec<String> = paths
+                    .paths()
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect();
+                let line = seesaw_config::see::quote(&words);
+                match window.modifiers().alt {
+                    true => p.type_line(format!("see {line}"), true, cx),
+                    false => p.type_line(format!("{line} "), false, cx),
+                }
+            }))
             .on_scroll(cx.listener(move |p, ev: &ScrollEvent, _, cx| p.wheel(ev, line, cx)))
             .on_mouse_down(
                 MouseButton::Left,
@@ -1341,7 +1465,7 @@ impl Render for TermPane {
                     .child(
                         canvas(
                             move |bounds, window, cx| {
-                                let _ = this.update(cx, |p, cx| p.fit(bounds, cell_w, line, cx));
+                                let _ = this.update(cx, |p, cx| p.fit(bounds, &metrics, cx));
                                 window.insert_hitbox(bounds, HitboxBehavior::Normal)
                             },
                             move |bounds, hitbox, window, cx| {
@@ -1415,7 +1539,7 @@ impl Render for TermPane {
                                         &frame,
                                         &look,
                                         bounds,
-                                        font_size,
+                                        &metrics,
                                         focused,
                                         cursor_at,
                                         thumb,

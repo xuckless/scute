@@ -5777,6 +5777,7 @@ dependencies = [
  "imagesize",
  "libc",
  "seesaw-config",
+ "serde_json",
 ]
 
 [[package]]
@@ -5808,6 +5809,7 @@ name = "seesaw-config"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "log",
  "serde",
  "serde_json",
 ]
@@ -5822,10 +5824,12 @@ dependencies = [
  "log",
  "portable-pty",
  "seesaw-vt",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite",
+ "uuid",
 ]
 
 [[package]]
