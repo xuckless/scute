@@ -70,7 +70,12 @@ fn dirs_data() -> Option<std::path::PathBuf> {
         })
 }
 
-pub fn open(program: Option<&str>, cols: u16, rows: u16) -> Result<Pane, Error> {
+pub fn open(
+    program: Option<&str>,
+    cwd: Option<&std::path::Path>,
+    cols: u16,
+    rows: u16,
+) -> Result<Pane, Error> {
     let pair = native_pty_system()
         .openpty(PtySize {
             rows,
@@ -88,13 +93,19 @@ pub fn open(program: Option<&str>, cols: u16, rows: u16) -> Result<Pane, Error> 
     cmd.env("COLORTERM", "truecolor");
     cmd.env("TERM_PROGRAM", "seesaw");
     cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
-    if let Ok(home) = std::env::var("HOME") {
-        cmd.cwd(home);
+    match cwd.filter(|d| d.is_dir()) {
+        Some(dir) => cmd.cwd(dir),
+        None => {
+            if let Ok(home) = std::env::var("HOME") {
+                cmd.cwd(home);
+            }
+        }
     }
     if shell_name(cmd.get_argv()) == Some("zsh") {
         mark_zsh_prompts(&mut cmd);
     }
     let mut child = pair.slave.spawn_command(cmd).map_err(pty_err)?;
+    let mut killer = child.clone_killer();
     drop(pair.slave);
 
     let (out_tx, out_rx) = async_channel::unbounded();
@@ -151,6 +162,8 @@ pub fn open(program: Option<&str>, cols: u16, rows: u16) -> Result<Pane, Error> 
                     break;
                 }
             }
+            // The pane is gone (its tab or window closed, or the app quit): end its shell with it.
+            let _ = killer.kill();
         })?;
 
     Ok(Pane {

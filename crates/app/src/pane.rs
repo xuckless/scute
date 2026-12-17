@@ -57,6 +57,8 @@ pub enum PaneEvent {
     Notify { title: String, body: String },
     /// The program's progress (OSC 9;4) changed; `Done` when it's gone.
     Progress(Progress),
+    /// A command ended, after running this long (OSC 133 marks).
+    Finished(Duration),
 }
 
 /// A link under the pointer: its viewport row, first and last column, and where it goes.
@@ -84,6 +86,8 @@ pub struct TermPane {
     cell_size: (Pixels, Pixels),
     scroll_rows: f32,
     pub status: Status,
+    /// When the running command started (OSC 133 C), if one runs.
+    ran: Option<Instant>,
     pub life: Life,
     pub place: String,
     shown: Vec<Shown>,
@@ -213,6 +217,7 @@ impl TermPane {
             shown_ids: 0,
             progress: None,
             unread: false,
+            ran: None,
             find: None,
             _find_events: None,
             hand_keys: None,
@@ -452,7 +457,17 @@ impl TermPane {
                             }
                         }
                         Kind::Status => self.status = status(&fields(&s.body)),
-                        Kind::Prompt | Kind::Rex => {}
+                        // A command starts (OSC 133 C) and ends (D): how long it ran, for "finished" notices.
+                        Kind::Prompt => match s.body.first() {
+                            Some(b'C') => self.ran = Some(Instant::now()),
+                            Some(b'D') => {
+                                if let Some(t) = self.ran.take() {
+                                    cx.emit(PaneEvent::Finished(t.elapsed()))
+                                }
+                            }
+                            _ => {}
+                        },
+                        Kind::Rex => {}
                     }
                 }
                 let reply = self.term.take_replies();
@@ -539,6 +554,24 @@ impl TermPane {
     /// Takes the terminal back from any other client of its session, at this pane's size.
     pub fn claim(&self) {
         self.send(Input::Claim);
+    }
+
+    /// Types `text` into the program, as if keyed (a palette command at the prompt, an agent's answer).
+    pub fn put(&self, text: &str) {
+        self.send(Input::Bytes(text.as_bytes().to_vec()));
+    }
+
+    /// The screen's last `n` rows as text, for an agent's choices.
+    pub fn last_lines(&self, n: usize) -> Vec<String> {
+        let rows = self
+            .frame
+            .as_ref()
+            .map(|f| f.rows.as_slice())
+            .unwrap_or_default();
+        rows[rows.len().saturating_sub(n)..]
+            .iter()
+            .map(|runs| runs.iter().map(|r| r.text.as_str()).collect())
+            .collect()
     }
 
     fn send(&self, input: Input) {
@@ -1206,6 +1239,7 @@ impl Render for TermPane {
                         label: label.into(),
                         keys: caps(&self.chords, action).join(" "),
                         on: false,
+                        lit: false,
                         pick: action,
                     },
                 })
@@ -1239,6 +1273,7 @@ impl Render for TermPane {
                     label: (*label).into(),
                     keys: String::new(),
                     on: false,
+                    lit: false,
                     pick: *yes,
                 }))
                 .collect();
