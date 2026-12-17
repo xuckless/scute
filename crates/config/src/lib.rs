@@ -338,6 +338,7 @@ pub struct Ui {
     pub motion: Motion,
     pub backdrop: Backdrop,
     pub palette: PaletteUi,
+    pub activity: Activity,
     pub splits: Splits,
     pub notify: Notify,
     pub restore: Restore,
@@ -599,6 +600,11 @@ pub struct PaletteUi {
     pub top: f32,
     /// What the empty field says.
     pub placeholder: String,
+    /// What it says while a tab's new name is typed, and while a folder is.
+    pub rename: String,
+    pub go: String,
+    /// The command that goes to a folder; `{}` is the folder.
+    pub cd: String,
     /// How a theme's row reads; `{}` is the theme's name.
     pub theme: String,
     /// How a folder's row reads; `{}` is the folder.
@@ -607,6 +613,19 @@ pub struct PaletteUi {
     pub folders: usize,
     /// The caret's width, logical px.
     pub caret: f32,
+}
+
+/// The activity menu: how long ago each tab changed, at the right of its row.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Activity {
+    /// Under a minute.
+    pub now: String,
+    /// `{}` is the count.
+    pub minutes: String,
+    pub hours: String,
+    pub days: String,
+    /// What the filter field says.
+    pub filter: String,
 }
 
 /// Panes in a tab.

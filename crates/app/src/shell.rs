@@ -9,7 +9,7 @@ use crate::field::{Field, FieldEvent};
 use crate::live::{self, Live};
 use crate::look::{Look, caps, hsla};
 use crate::menu::{Place, Row};
-use crate::palette::Typing;
+use crate::palette::{Step, Typing};
 use crate::pane::{PaneEvent, TermPane};
 use crate::programs::{app_icon, first_word};
 use crate::restore::{SavedTab, State};
@@ -169,6 +169,8 @@ struct Tab {
     zoomed: bool,
     /// The name given by hand (double click, `renameTab`); `None` follows the focused pane.
     name: Option<String>,
+    /// No bell, attention or notifications from it (`muteTab`).
+    muted: bool,
 }
 
 /// What the pointer is dragging: the rail's edge, or the gap after child `.1` of the run at path `.0`.
@@ -220,7 +222,7 @@ pub struct Seesaw {
     /// Where panes and runs landed last frame, window px (x, y, w, h).
     spots: Rc<RefCell<HashMap<Spot, [f32; 4]>>>,
     /// Each pane's last state, so a change to `blocked` is told once.
-    states: HashMap<EntityId, String>,
+    states: HashMap<EntityId, (String, std::time::Instant)>,
     /// The window title last set.
     title: String,
     made: usize,
@@ -256,14 +258,30 @@ pub(crate) type Action = fn(&mut Seesaw, &mut Window, &mut Context<Seesaw>);
 /// Add a row and a key binding to add one; it shows in the command menu by itself.
 pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
     ("palette", "Find a command", "search", |s, w, cx| {
-        s.open_typing(
-            Typing::Palette {
-                query: String::new(),
-                lit: 0,
-            },
-            w,
-            cx,
-        )
+        s.palette(Step::Commands, String::new(), w, cx)
+    }),
+    ("goToFolder", "Go to folder", "terminal", |s, w, cx| {
+        s.palette(Step::Folder, String::new(), w, cx)
+    }),
+    ("moveTabLeft", "Move tab left", "", |s, _, cx| {
+        s.reorder(s.active, s.active.saturating_sub(1), cx)
+    }),
+    ("moveTabRight", "Move tab right", "", |s, _, cx| {
+        s.reorder(s.active, s.active + 1, cx)
+    }),
+    ("muteTab", "Mute tab", "", |s, _, cx| {
+        if let Some(t) = s.tabs.get_mut(s.active) {
+            t.muted = !t.muted;
+        }
+        cx.notify()
+    }),
+    ("markUnread", "Mark as unread", "", |s, _, cx| {
+        if let Some(t) = s.tabs.get(s.active) {
+            t.focused.update(cx, |p, cx| {
+                p.unread = true;
+                cx.notify()
+            });
+        }
     }),
     ("find", "Find", "search", |s, w, cx| {
         s.with_pane(w, cx, |p, cx| p.open_find(cx))
@@ -333,19 +351,8 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
         s.reopen(w, cx)
     }),
     ("renameTab", "Rename tab", "pen", |s, w, cx| {
-        let text = s
-            .tabs
-            .get(s.active)
-            .map(|t| s.tab_name(t, cx))
-            .unwrap_or_default();
-        s.open_typing(
-            Typing::Rename {
-                tab: s.active,
-                text,
-            },
-            w,
-            cx,
-        )
+        let name = (s.tabs.get(s.active).map(|t| s.tab_name(t, cx))).unwrap_or_default();
+        s.palette(Step::Rename(s.active), name, w, cx)
     }),
     ("duplicateTab", "Duplicate tab", "copy", |s, w, cx| {
         s.duplicate(s.active, w, cx)
@@ -571,6 +578,8 @@ enum Pick {
     Shut(Shut, bool),
     /// Types choice `.1` of the agent in tab `.0`.
     Answer(usize, usize),
+    /// Goes to a known folder (`cd`) in the active pane.
+    Cd(usize),
     /// A session on the Rex server, by its place in `Seesaw::rex`.
     Session(usize),
     /// A machine from `ui.json` `rex.hosts`.
@@ -1168,6 +1177,17 @@ impl Seesaw {
             }
             Menu::Activity => {
                 let state_of = |t: &Tab| state_of(t.focused.read(cx)).to_owned();
+                let query = match &self.typing {
+                    Some(Typing::Filter { query }) => query.clone(),
+                    _ => String::new(),
+                };
+                let a = &self.look.ui.activity;
+                let filter = Row::Typed {
+                    icon: "filter".into(),
+                    text: query.clone().into(),
+                    placeholder: a.filter.clone().into(),
+                    caret: px(self.look.ui.palette.caret),
+                };
                 programs
                     .states
                     .iter()
@@ -1181,6 +1201,9 @@ impl Seesaw {
                             .filter(|(_, t)| {
                                 let s = state_of(t);
                                 s == state || (state.is_empty() && programs.state(&s).is_none())
+                            })
+                            .filter(|(_, t)| {
+                                crate::palette::score(&query, &self.tab_name(t, cx)).is_some()
                             })
                             .flat_map(|(i, t)| {
                                 let name = self.tab_name(t, cx);
@@ -1199,7 +1222,7 @@ impl Seesaw {
                                 std::iter::once(Row::Item {
                                     icon: programs.of(&first_word(&name)).icon.clone().into(),
                                     label: name.into(),
-                                    keys: String::new(),
+                                    keys: self.ago(i),
                                     on: i == self.active,
                                     lit: false,
                                     pick: Pick::Tab(i),
@@ -1210,6 +1233,7 @@ impl Seesaw {
                         let head = (!tabs.is_empty()).then(|| Row::Head(label.to_owned().into()));
                         head.into_iter().chain(tabs)
                     })
+                    .chain([Row::Line, filter])
                     .collect()
             }
             Menu::Commands if m.commands.is_empty() => ACTIONS
@@ -1342,6 +1366,12 @@ impl Seesaw {
                 self.open_typing(Typing::Rename { tab: i, text }, window, cx)
             }
             Pick::Duplicate(i) => self.duplicate(i, window, cx),
+            Pick::Cd(i) => {
+                let folder = self.known_folders(cx).into_iter().nth(i);
+                if let Some(folder) = folder {
+                    self.cd(&folder, window, cx)
+                }
+            }
             Pick::Shut(shut, ask) => self.shut(shut, ask, window, cx),
             Pick::Answer(i, c) => {
                 if let Some((keys, _)) = self.choices(i, cx).into_iter().nth(c)
@@ -1597,6 +1627,7 @@ impl Seesaw {
                     focused,
                     zoomed: false,
                     name: None,
+                    muted: false,
                 });
             }
         }
@@ -2128,7 +2159,9 @@ impl Render for Seesaw {
                         cx.stop_propagation();
                         s.select(i, window, cx);
                         if ev.click_count() == 2 {
-                            s.act("renameTab", window, cx)
+                            let text =
+                                (s.tabs.get(i).map(|t| s.tab_name(t, cx))).unwrap_or_default();
+                            s.open_typing(Typing::Rename { tab: i, text }, window, cx)
                         }
                     }),
                 )
@@ -2268,6 +2301,10 @@ impl Render for Seesaw {
                         Press::Act(name) => s.act(name, window, cx),
                         Press::Open(m, _) => {
                             s.menu = if s.menu == Some(m) { None } else { Some(m) };
+                            // The activity menu types into its filter while it's open.
+                            s.typing = (s.menu == Some(Menu::Activity)).then(|| Typing::Filter {
+                                query: String::new(),
+                            });
                             let link = (s.tabs.iter().flat_map(|t| t.root.panes()))
                                 .find_map(|p| p.read(cx).remote().map(|r| r.link.clone()));
                             if let (Some(Menu::Sessions), Some(link)) = (s.menu, link) {
@@ -2412,8 +2449,8 @@ impl Render for Seesaw {
 
         // The palette: a menu with a field on top, hung across the middle near the top of the window.
         let palette = match &self.typing {
-            Some(Typing::Palette { query, lit }) => {
-                let rows = self.palette_menu(query, *lit, cx);
+            Some(Typing::Palette { step, query, lit }) => {
+                let rows = self.palette_menu(*step, query, *lit, cx);
                 let top = window.viewport_size().height * ui.palette.top;
                 Some(div().absolute().top(top).left_1_2().child(self.menu_panel(
                     rows,
