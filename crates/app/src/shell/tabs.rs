@@ -50,7 +50,7 @@ impl Seesaw {
             },
             move |window, cx| {
                 let _ = close.update(cx, |s, cx| {
-                    (s.menu, s.typing) = (None, None);
+                    (s.menu, s.typing, s.asking, s.ask_error) = (None, None, None, None);
                     s.answer(serde_json::json!({ "cancelled": true }), cx);
                     s.refocus(window, cx)
                 });

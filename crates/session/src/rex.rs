@@ -20,7 +20,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
-use tokio::net::UnixStream;
+// The one place Rex's transport is named: a Unix socket. Windows has none, so Rex is not offered there (see
+// `default_socket`) and the local backend is used.
+#[cfg(not(unix))]
+use tokio::io::DuplexStream as Stream;
+#[cfg(unix)]
+use tokio::net::UnixStream as Stream;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, http::HeaderValue};
@@ -29,6 +34,9 @@ const SHELL_FLAVOR: &str = "com.superlogical.terminal.shell";
 
 /// Where a personal Rex server listens on this machine.
 pub fn default_socket() -> Option<PathBuf> {
+    if cfg!(not(unix)) {
+        return None;
+    }
     if let Ok(s) = std::env::var("REX_SERVER") {
         return Some(PathBuf::from(s.trim_start_matches("unix://")));
     }
@@ -67,10 +75,20 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub(crate) type Ws = WebSocketStream<UnixStream>;
+pub(crate) type Ws = WebSocketStream<Stream>;
+
+#[cfg(unix)]
+async fn dial(socket: &Path) -> std::io::Result<Stream> {
+    Stream::connect(socket).await
+}
+
+#[cfg(not(unix))]
+async fn dial(_socket: &Path) -> std::io::Result<Stream> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
 
 async fn websocket(socket: &Path, path: &str, protocol: &str) -> Result<Ws, Error> {
-    let stream = UnixStream::connect(socket).await?;
+    let stream = dial(socket).await?;
     // Over a Unix socket any host name works.
     let mut req = format!("ws://localhost{path}").into_client_request()?;
     req.headers_mut().insert(
