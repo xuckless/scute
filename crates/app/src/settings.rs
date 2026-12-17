@@ -957,7 +957,8 @@ impl Settings {
             .collect();
         for name in design.ui.keys.keys() {
             if !names.iter().any(|(n, ..)| n == name) {
-                let label = self.meta.meta(&join(SHORTCUTS, name)).name;
+                let own = design.ui.actions.get(name).map(|a| a.label.clone());
+                let label = own.or(self.meta.meta(&join(SHORTCUTS, name)).name);
                 names.push((
                     name.clone(),
                     label.unwrap_or_else(|| words(name)),
