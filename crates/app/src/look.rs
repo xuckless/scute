@@ -114,8 +114,9 @@ impl Look {
 
     /// The frame's shader (`shaders/frame.wgsl`) with its constants written from `ui.json` `backdrop`: the field
     /// the seed grows (`Field`), the shader's fixed numbers, and how see-through the sheet and the window are.
-    pub fn frame_shader(&self) -> String {
-        let b = &self.ui.backdrop;
+    /// `picture`: a wallpaper lies under the frame (`wallpaper.rs`), read through `backdrop`.
+    pub fn frame_shader(&self, picture: bool) -> String {
+        let (b, w) = (&self.ui.backdrop, &self.ui.wallpaper);
         let (s, f) = (&b.shader, Field::new(b.seed, &b.field));
         let v2 = |[x, y]: [f32; 2]| format!("vec2<f32>({x:?}, {y:?})");
         let glyphs = RAMPS[f.ramp].map(|g| format!("{g}u")).join(", ");
@@ -152,6 +153,20 @@ impl Look {
                 format!("{:?}", self.ui.window.opacity.clamp(0., 1.)),
             ),
         ];
+        // The frame's ground: its own colours, or the picture under it. Only a shader that calls `backdrop` makes the
+        // renderer capture what is behind, so the plain one doesn't name it.
+        let ground = match picture {
+            false => "fn ground(at: vec2<f32>, plain: vec3<f32>) -> vec3<f32> { return plain; }\nconst FIELD = 1.0;\n".into(),
+            true => format!(
+                "fn ground(at: vec2<f32>, plain: vec3<f32>) -> vec3<f32> {{\n    let c = backdrop(at, {:?});\n    \
+                 let grey = vec3<f32>(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)));\n    \
+                 return mix(mix(grey, c, {:?}), plain, {:?});\n}}\nconst FIELD = {:?};\n",
+                w.blur.max(0.),
+                w.saturation.max(0.),
+                w.dim.clamp(0., 1.),
+                w.field.clamp(0., 1.),
+            ),
+        };
         let source = include_str!("shaders/frame.wgsl");
         // The prelude marker stays the first line; the constants go right under it.
         let (prelude, rest) = source.split_once('\n').unwrap_or((source, ""));
@@ -159,7 +174,7 @@ impl Look {
             .iter()
             .map(|(name, value)| format!("const {name} = {value};\n"))
             .collect();
-        format!("{prelude}\n{lines}{rest}")
+        format!("{prelude}\n{lines}{ground}{rest}")
     }
 
     /// Parallax's own theme, with our roles in its colour tokens.
