@@ -1,0 +1,10 @@
+Seesaw
+Copyright 2026 the Seesaw authors. Licensed under the Apache License, Version 2.0.
+
+Bundled third-party work:
+
+| What | Where | Licence |
+|---|---|---|
+| Geist Plus (static weights cut from GeistPlus-VF) | assets/fonts/GeistPlus-*.ttf | SIL OFL 1.1, assets/fonts/GeistPlus-OFL.txt |
+| GeistMono Nerd Font Mono (Geist Mono by Vercel, patched by Nerd Fonts) | assets/fonts/GeistMonoNerdFontMono-*.otf | SIL OFL 1.1, assets/fonts/NerdFonts-GeistMono-LICENSE.txt |
+| Symbols Nerd Font Mono | assets/fonts/SymbolsNerdFontMono-Regular.ttf | MIT, assets/fonts/NerdFonts-Symbols-LICENSE.txt |

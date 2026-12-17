@@ -2,3 +2,8 @@
 [app]
 name = "Seesaw"
 id = "dev.seesaw.Seesaw"
+
+[shot]
+weston = "/home/xuckl/Dev/parallax/target/weston/build-14.0.2-1d07cae3bed7"
+size = [1180, 760]
+scale = 2

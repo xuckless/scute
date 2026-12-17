@@ -12,6 +12,7 @@ pub const DEFAULT_THEMES: &str = include_str!("../../../data/themes.json");
 pub const DEFAULT_UI: &str = include_str!("../../../data/ui.json");
 pub const DEFAULT_COMMANDS: &str = include_str!("../../../data/commands.json");
 pub const DEFAULT_TRUST: &str = include_str!("../../../data/trust.json");
+pub const DEFAULT_ICONS: &str = include_str!("../../../data/icons.json");
 
 /// A colour written as `#RRGGBB`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -243,7 +244,29 @@ pub struct Ui {
     pub entry: Entry,
     pub inlay: InlayUi,
     pub motion: Motion,
+    pub backdrop: Backdrop,
     pub keys: BTreeMap<String, String>,
+}
+
+/// The frame's living background (`shaders/frame.wgsl`): a cloud field, dithered where thin and ASCII where dense.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Backdrop {
+    /// Steps of time per second; 0 holds it still (as does reduce motion).
+    pub fps: f32,
+    /// How far the field drifts, logical px per second.
+    pub drift: f32,
+    /// One turn of the field, logical px.
+    pub size: f32,
+    /// Density where dots start, and where glyphs take over (0..1).
+    pub dots: f32,
+    pub glyphs: f32,
+    /// How strongly dots and glyphs show over the frame (0..1), and the accent in the densest glyphs.
+    pub dot_strength: f32,
+    pub glyph_strength: f32,
+    pub accent: f32,
+    /// The dots over the terminal's own ground, where glyphs would read as text: dots only, faint.
+    pub sheet_dots: f32,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -370,6 +393,13 @@ pub struct Trust {
     pub hosts: BTreeMap<String, TrustOverride>,
 }
 
+/// `icons.json`: our icons, each an SVG fragment on a square grid of `grid` units.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Icons {
+    pub grid: f32,
+    pub draw: BTreeMap<String, String>,
+}
+
 /// Everything the app reads at start.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Design {
@@ -377,23 +407,32 @@ pub struct Design {
     pub ui: Ui,
     pub commands: BTreeMap<String, Command>,
     pub trust: Trust,
+    pub icons: Icons,
 }
 
 impl Design {
     pub fn defaults() -> Result<Self, serde_json::Error> {
-        Self::parse(DEFAULT_THEMES, DEFAULT_UI, DEFAULT_COMMANDS, DEFAULT_TRUST)
+        Self::parse(
+            DEFAULT_THEMES,
+            DEFAULT_UI,
+            DEFAULT_COMMANDS,
+            DEFAULT_TRUST,
+            DEFAULT_ICONS,
+        )
     }
     pub fn parse(
         themes: &str,
         ui: &str,
         commands: &str,
         trust: &str,
+        icons: &str,
     ) -> Result<Self, serde_json::Error> {
         Ok(Self {
             themes: serde_json::from_str(themes)?,
             ui: serde_json::from_str(ui)?,
             commands: serde_json::from_str(commands)?,
             trust: serde_json::from_str(trust)?,
+            icons: serde_json::from_str(icons)?,
         })
     }
     pub fn theme(&self, name: &str) -> Option<&Theme> {

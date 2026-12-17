@@ -1,16 +1,19 @@
 //! One terminal pane: a session's bytes in, the grid out. libghostty parses; we draw each row's runs at their
 //! columns with GPUI's text system, and put shown things (pictures) over the rows `see` reserved for them.
 
-use crate::look::{Look, hsla, to_vt, vt};
+use crate::look::{Look, caps, hsla, to_vt, vt};
 use base64::Engine as _;
 use parallax::gpui::{
     App, Bounds, Context, EventEmitter, FocusHandle, FontStyle, FontWeight, Hsla, IntoElement,
     KeyDownEvent, MouseButton, ObjectFit, ParentElement, Pixels, Render, ScrollEvent, SharedString,
-    StrikethroughStyle, Styled, StyledImage, Task, TextAlign, TextRun, UnderlineStyle, Window,
-    canvas, div, fill, img, point, px, size,
+    Size, StrikethroughStyle, Styled, StyledImage, Task, TextAlign, TextRun, UnderlineStyle,
+    Window, canvas, div, fill, img, point, px, size,
 };
+use parallax::icons::icon;
+use parallax::motion::{Curves, Timing};
 use parallax::prelude::*;
-use parallax_system::{NativeContextMenuExt, NativeMenuItem};
+use parallax::widgets::Space;
+use parallax::widgets::{ContextMenu, MenuItem};
 use seesaw_config::Chord;
 use seesaw_config::see::{Kind as ShowKind, Show};
 use seesaw_session::{Answers, Input, Output, Pane};
@@ -18,6 +21,7 @@ use seesaw_vt::scan::{Kind, fields};
 use seesaw_vt::{CursorShape, Frame, Replies, Term};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 /// What an agent (or any program) last said about itself, from OSC 7501 or Rex's program status.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -55,7 +59,9 @@ pub struct TermPane {
     look: Look,
     chords: Rc<Vec<(String, Chord)>>,
     zoom: f32,
-    grid: (u16, u16),
+    pub grid: (u16, u16),
+    /// The grid's area as last laid out.
+    area: Size<Pixels>,
     scroll_rows: f32,
     pub status: Status,
     pub life: Life,
@@ -66,15 +72,16 @@ pub struct TermPane {
 
 impl EventEmitter<PaneEvent> for TermPane {}
 
-/// The pane's right-click menu: (id, label, action). Add a row to add an item.
+/// The pane's right-click menu: (label, action, icon); an empty label is a separator. Add a row to add an item; its
+/// shortcut comes from the action's binding in `ui.json`.
 const MENU: &[(&str, &str, &str)] = &[
-    ("copy", "Copy", "copy"),
-    ("paste", "Paste", "paste"),
-    ("-", "", ""),
-    ("new", "New tab", "newTab"),
-    ("close", "Close tab", "closeTab"),
-    ("-", "", ""),
-    ("theme", "Next theme", "theme"),
+    ("Copy", "copy", "copy"),
+    ("Paste", "paste", "paste"),
+    ("", "", ""),
+    ("New tab", "newTab", "plus"),
+    ("Close tab", "closeTab", "x"),
+    ("", "", ""),
+    ("Next theme", "theme", "contrast"),
 ];
 
 impl TermPane {
@@ -125,6 +132,7 @@ impl TermPane {
             chords,
             zoom: 1.0,
             grid: (0, 0),
+            area: Size::default(),
             scroll_rows: 0.0,
             status: Status::default(),
             life: Life::Running,
@@ -148,9 +156,56 @@ impl TermPane {
         cx.notify();
     }
 
-    pub fn title(&self) -> String {
-        let t = self.term.title();
-        if t.is_empty() { self.place.clone() } else { t }
+    /// Rex or this machine: who runs the program.
+    pub fn via(&self) -> &'static str {
+        if self.pane.answers == Answers::Server {
+            "rex"
+        } else {
+            "local"
+        }
+    }
+
+    /// (host, path) of the working directory from OSC 7 (`file://host/path`), home as `~`.
+    pub fn whereabouts(&self) -> (String, String) {
+        let url = self.term.pwd();
+        let rest = url.strip_prefix("file://").unwrap_or(&url);
+        let (host, path) = rest
+            .split_once('/')
+            .map_or((String::new(), rest.to_owned()), |(h, p)| {
+                (h.to_owned(), format!("/{p}"))
+            });
+        let path = path.replace("%20", " ");
+        let home = std::env::var("HOME").unwrap_or_default();
+        let path = match path.strip_prefix(&home) {
+            Some(tail) if !home.is_empty() => format!("~{tail}"),
+            _ => path,
+        };
+        (host, path)
+    }
+
+    /// What the tab is called and what is under its name. A shell's own `user@host:path` title becomes the folder,
+    /// with the host under it; a program's title stays, with the path under it.
+    pub fn names(&self) -> (String, String) {
+        let (host, path) = self.whereabouts();
+        let title = self.term.title();
+        let prompt = title.contains('@') && title.contains(':') && !title.contains(' ');
+        let folder = path
+            .rsplit('/')
+            .find(|s| !s.is_empty())
+            .unwrap_or(&path)
+            .to_owned();
+        match (prompt || title.is_empty(), folder.is_empty()) {
+            (true, false) => (
+                folder,
+                if path.len() > 1 && path.contains('/') {
+                    path
+                } else {
+                    host
+                },
+            ),
+            (true, true) => (self.place.clone(), host),
+            (false, _) => (title, path),
+        }
     }
 
     pub fn zoom(&mut self, by: f32, cx: &mut Context<Self>) {
@@ -292,11 +347,16 @@ impl TermPane {
             .advance(id, font_size, 'M')
             .map(|s| s.width)
             .unwrap_or(font_size * 0.6);
-        (font_size, width, line)
+        // Whole device pixels per cell, so every glyph and cell edge lands on the pixel grid at any scale (1.25 too):
+        // a fractional cell smears text and leaves seams between rows.
+        let scale = window.scale_factor();
+        let snap = |v: Pixels| px((f32::from(v) * scale).round().max(1.0) / scale);
+        (font_size, snap(width), snap(line))
     }
 
     /// The pane was laid out at `bounds`: fit the grid to it and tell the session.
     fn fit(&mut self, bounds: Bounds<Pixels>, cell_w: Pixels, line: Pixels) {
+        self.area = bounds.size;
         let cols = (f32::from(bounds.size.width) / f32::from(cell_w))
             .floor()
             .max(2.0) as u16;
@@ -353,7 +413,30 @@ impl Render for TermPane {
         let this = cx.entity().downgrade();
         let top = self.term.viewport_top();
         let rows_on_screen = u32::from(self.grid.1);
-        let pad = px(look.ui.pane.pad * f32::from(cell_w));
+        let pad = Space::Group.px(window, cx);
+        // The cursor glides to its new cell (`prompt.glide` ms); it jumps under reduce motion.
+        let glide = Timing::new(
+            Duration::from_millis(look.ui.prompt.glide as u64),
+            Curves::EASE_OUT,
+        );
+        let id = cx.entity_id();
+        let cursor_at = frame.as_ref().and_then(|f| f.cursor).map(|c| {
+            (
+                window.animated(
+                    ("cursor-x", id.as_u64()),
+                    f32::from(c.col),
+                    glide.clone(),
+                    cx,
+                ),
+                window.animated(
+                    ("cursor-y", id.as_u64()),
+                    f32::from(c.row),
+                    glide.clone(),
+                    cx,
+                ),
+            )
+        });
+        let span = self.term.span();
 
         // Pictures `see` asked for, wherever their rows are on screen now.
         let shown = self
@@ -400,11 +483,16 @@ impl Render for TermPane {
             .collect::<Vec<_>>();
 
         let menu_this = cx.entity().downgrade();
+        let chords = self.chords.clone();
+        let area = self.area;
         div()
             .id("pane")
             .track_focus(&self.focus)
             .key_context("Terminal")
-            .size_full()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
             .p(pad)
             .on_key_down(cx.listener(|p, ev: &KeyDownEvent, _, cx| p.key(ev, cx)))
             .on_scroll(cx.listener(move |p, ev: &ScrollEvent, _, cx| p.wheel(ev, line, cx)))
@@ -415,7 +503,8 @@ impl Render for TermPane {
             .child(
                 div()
                     .relative()
-                    .size_full()
+                    .flex_1()
+                    .min_h_0()
                     .overflow_hidden()
                     .child(
                         canvas(
@@ -426,35 +515,39 @@ impl Render for TermPane {
                                 if let Some(frame) = frame {
                                     paint(
                                         &frame, &look, bounds, font_size, cell_w, line, focused,
-                                        window, cx,
+                                        cursor_at, span, window, cx,
                                     );
                                 }
                             },
                         )
-                        .size_full(),
+                        .absolute()
+                        .inset_0(),
+                    )
+                    // The right-click region over the whole grid. Parallax's ContextMenu ignores styles on itself
+                    // (TODO.md, Parallax asks), so its child carries the size: the area measured last frame.
+                    .child(
+                        div().absolute().inset_0().child(
+                            ContextMenu::new("pane-menu")
+                                .accessibility_label("Terminal")
+                                .items(MENU.iter().map(|(label, action, glyph)| {
+                                    if label.is_empty() {
+                                        return MenuItem::separator();
+                                    }
+                                    let me = menu_this.clone();
+                                    MenuItem::new(*label)
+                                        .leading(move |_, _| icon(*glyph))
+                                        .shortcut(caps(&chords, action).join(" "))
+                                        .disabled(*action == "copy") // no selection yet
+                                        .on_select(move |_, cx| {
+                                            let _ = me.update(cx, |_, cx| {
+                                                cx.emit(PaneEvent::Action(action))
+                                            });
+                                        })
+                                }))
+                                .child(div().w(area.width).h(area.height)),
+                        ),
                     )
                     .children(pictures),
-            )
-            .native_context_menu(
-                "pane-menu",
-                |_, _| {
-                    MENU.iter()
-                        .map(|(id, label, _)| {
-                            if *id == "-" {
-                                NativeMenuItem::separator()
-                            } else {
-                                NativeMenuItem::new(*id, *label)
-                            }
-                        })
-                        .collect()
-                },
-                move |item, _, cx| {
-                    let Some((_, _, action)) = MENU.iter().find(|(id, _, _)| *id == item.as_str())
-                    else {
-                        return;
-                    };
-                    let _ = menu_this.update(cx, |_, cx| cx.emit(PaneEvent::Action(action)));
-                },
             )
     }
 }
@@ -470,11 +563,17 @@ fn paint(
     cell_w: Pixels,
     line: Pixels,
     focused: bool,
+    cursor_at: Option<(f32, f32)>,
+    span: (u64, u64, u64),
     window: &mut Window,
     cx: &mut App,
 ) {
     let default_fg = vt(frame.fg);
-    let origin = bounds.origin;
+    let scale = window.scale_factor();
+    let origin = point(
+        px((f32::from(bounds.origin.x) * scale).round() / scale),
+        px((f32::from(bounds.origin.y) * scale).round() / scale),
+    );
     let at = |col: u16, row: usize| {
         point(
             origin.x + cell_w * f32::from(col),
@@ -497,35 +596,78 @@ fn paint(
             }
         }
     }
-    if let Some(c) = frame.cursor {
+    let snap = |v: f32| px((v * scale).round() / scale);
+    if let (Some(c), Some((gx, gy))) = (frame.cursor, cursor_at) {
         let colour: Hsla = frame
             .cursor_color
             .map(vt)
             .unwrap_or(hsla(look.roles.accent));
-        let o = at(c.col, usize::from(c.row));
-        let thin = px(2.);
+        let o = point(
+            snap(f32::from(origin.x) + gx * f32::from(cell_w)),
+            snap(f32::from(origin.y) + gy * f32::from(line)),
+        );
+        let hair = px(1. / scale);
+        let bar = px((2. * scale).round() / scale);
+        let soft = px(2.);
         let shape = if focused {
             c.shape
         } else {
             CursorShape::Hollow
         };
-        let quads = match shape {
-            CursorShape::Block => vec![Bounds::new(o, size(cell_w, line))],
-            CursorShape::Bar => vec![Bounds::new(o, size(thin, line))],
-            CursorShape::Underline => vec![Bounds::new(
-                point(o.x, o.y + line - thin),
-                size(cell_w, thin),
-            )],
-            CursorShape::Hollow => vec![
-                Bounds::new(o, size(cell_w, px(1.))),
-                Bounds::new(point(o.x, o.y + line - px(1.)), size(cell_w, px(1.))),
-                Bounds::new(o, size(px(1.), line)),
-                Bounds::new(point(o.x + cell_w - px(1.), o.y), size(px(1.), line)),
-            ],
-        };
-        for q in quads {
-            window.paint_quad(fill(q, colour));
+        let quad = |b: Bounds<Pixels>| fill(b, colour).corner_radii(soft);
+        match shape {
+            CursorShape::Block => {
+                // A soft glow first, then the block: the cursor reads as lit, not stamped.
+                window.paint_drop_shadows(
+                    Bounds::new(o, size(cell_w, line)),
+                    soft.into(),
+                    parallax::gpui::CornerShape::Continuous,
+                    &[parallax::gpui::BoxShadow {
+                        color: Hsla { a: 0.35, ..colour },
+                        offset: point(px(0.), px(0.)),
+                        blur_radius: px(10.),
+                        spread_radius: px(0.),
+                        inset: false,
+                    }],
+                );
+                window.paint_quad(quad(Bounds::new(o, size(cell_w, line))));
+            }
+            CursorShape::Bar => window.paint_quad(quad(Bounds::new(o, size(bar, line)))),
+            CursorShape::Underline => window.paint_quad(quad(Bounds::new(
+                point(o.x, o.y + line - bar),
+                size(cell_w, bar),
+            ))),
+            CursorShape::Hollow => window.paint_quad(
+                fill(
+                    Bounds::new(o, size(cell_w, line)),
+                    parallax::gpui::transparent_black(),
+                )
+                .corner_radii(soft)
+                .border_widths(hair)
+                .border_color(colour),
+            ),
         }
+    }
+    // The history thumb, only while you are looking back.
+    let (offset, shown, total) = span;
+    if total > shown && offset + shown < total {
+        let h = f32::from(bounds.size.height);
+        let len = (h * shown as f32 / total as f32).max(24.);
+        let top = (h - len) * offset as f32 / (total - shown) as f32;
+        let w = px(3.);
+        window.paint_quad(
+            fill(
+                Bounds::new(
+                    point(bounds.right() - w - px(2.), bounds.top() + px(top)),
+                    size(w, px(len)),
+                ),
+                Hsla {
+                    a: 0.28,
+                    ..hsla(look.roles.ink)
+                },
+            )
+            .corner_radii(w / 2.),
+        );
     }
     for (y, runs) in frame.rows.iter().enumerate() {
         for run in runs {
@@ -541,7 +683,11 @@ fn paint(
             }
             let on_cursor = frame
                 .cursor
-                .filter(|c| focused && c.shape == CursorShape::Block && usize::from(c.row) == y);
+                .filter(|c| focused && c.shape == CursorShape::Block && usize::from(c.row) == y)
+                // Ink flips to the cursor's colour only once the glide has landed on this cell.
+                .filter(|c| {
+                    cursor_at.is_some_and(|(x, cy)| x == f32::from(c.col) && cy == f32::from(c.row))
+                });
             let font = look.mono(
                 if run.look.bold {
                     FontWeight::BOLD

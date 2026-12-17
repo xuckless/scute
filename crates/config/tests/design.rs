@@ -73,6 +73,7 @@ fn trust_overrides_per_host() {
         seesaw_config::DEFAULT_UI,
         seesaw_config::DEFAULT_COMMANDS,
         trust,
+        seesaw_config::DEFAULT_ICONS,
     )
     .unwrap();
     let rows = [
@@ -95,7 +96,8 @@ fn trust_overrides_per_host() {
             seesaw_config::DEFAULT_THEMES,
             seesaw_config::DEFAULT_UI,
             seesaw_config::DEFAULT_COMMANDS,
-            &typo
+            &typo,
+            seesaw_config::DEFAULT_ICONS,
         )
         .is_err(),
         "a misspelt rule is an error, not ignored"
@@ -286,5 +288,25 @@ fn see_rewrites_flags() {
             want.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
             "{name}"
         );
+    }
+}
+
+#[test]
+fn icons_keep_to_their_grid() {
+    // Numbers are scaled to Parallax's grid, so a path may not hold an arc's flags, and the ink stays in the box.
+    let icons = Design::defaults().unwrap().icons;
+    assert!(!icons.draw.is_empty());
+    for (name, svg) in &icons.draw {
+        for d in svg.split("d='").skip(1) {
+            let d = d.split('\'').next().unwrap_or_default();
+            assert!(!d.contains(['A', 'a']), "{name}: arc in a path");
+        }
+        let numbers = svg
+            .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .filter(|n| !n.is_empty())
+            .map(|n| n.parse::<f32>().unwrap());
+        for n in numbers {
+            assert!((0.0..=icons.grid).contains(&n), "{name}: {n} off the grid");
+        }
     }
 }

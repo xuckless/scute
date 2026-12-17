@@ -256,6 +256,13 @@ impl Term {
             .unwrap_or(0)
     }
 
+    /// Where the screen is in the whole history, as (first row shown, rows shown, all rows).
+    pub fn span(&self) -> (u64, u64, u64) {
+        self.term
+            .scrollbar()
+            .map(|s| (s.offset, s.len, s.total))
+            .unwrap_or((0, 0, 0))
+    }
     pub fn scroll(&mut self, rows: isize) -> Result<()> {
         self.term.scroll_viewport(ScrollViewport::Delta(rows))
     }

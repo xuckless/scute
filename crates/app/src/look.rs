@@ -2,10 +2,23 @@
 //! `ui.json` (its shadows, glass, radii and motion) with our roles laid over its colour tokens, so its widgets and
 //! ours wear one theme.
 
-use parallax::gpui::{App, Font, FontFallbacks, FontStyle, FontWeight, Hsla, font, rgb};
+use parallax::gpui::{
+    App, Font, FontFallbacks, FontStyle, FontWeight, Hsla, LineCap, LineJoin, font, px, rgb,
+};
+use parallax::motion::curves::Cubic;
+use parallax::motion::{Timing, Transition};
 use parallax::platform::behaviour::current_behaviour;
 use parallax::widgets::theme::{Appearance, Theme};
-use seesaw_config::{Design, Rgb, Roles, Ui};
+use seesaw_config::{Chord, Design, Icons, Rgb, Roles, Ui};
+use std::time::Duration;
+
+/// The bundled mono face first, then the usual fallbacks (Parallax's `mono_families` is a static list).
+const MONO: &[&str] = &[
+    "GeistMono Nerd Font Mono",
+    "Symbols Nerd Font Mono",
+    "DejaVu Sans Mono",
+];
+const BAR_HEIGHT: f32 = 40.;
 
 pub fn hsla(c: Rgb) -> Hsla {
     rgb(c.u32()).into()
@@ -24,16 +37,21 @@ pub struct Look {
     pub light: bool,
     pub ansi: [Rgb; 16],
     pub ui: Ui,
+    pub icons: Icons,
+    /// The window's device pixels per logical pixel: the icons are sized for it.
+    pub scale: f32,
 }
 
 impl Look {
-    pub fn new(design: &Design, theme: usize) -> Look {
+    pub fn new(design: &Design, theme: usize, scale: f32) -> Look {
         let t = &design.themes[theme.min(design.themes.len().saturating_sub(1))];
         Look {
             roles: t.roles(),
             light: t.is_light(),
             ansi: t.ansi(),
             ui: design.ui.clone(),
+            icons: design.icons.clone(),
+            scale,
         }
     }
 
@@ -86,7 +104,76 @@ impl Look {
         c.input = hsla(r.well);
         c.ring = hsla(r.accent);
         c.selection = hsla(r.select);
+        // Crisp motion: our durations on our ease-out (ui.json `motion`), no springs that wander past the mark.
+        let m = &self.ui.motion;
+        let [a, b, c, d] = m.out;
+        let crisp = |ms: f32| {
+            Transition::from(Timing::new(
+                Duration::from_millis(ms as u64),
+                Cubic::new(a, b, c, d),
+            ))
+        };
+        theme.motion.hover = crisp(m.hover);
+        theme.motion.toggle = crisp(m.hover);
+        theme.motion.fast_spatial = crisp(m.moving);
+        theme.motion.indicator = crisp(m.moving);
+        theme.motion.open = crisp(m.open);
+        theme.motion.close = crisp(m.close);
         theme.text.font_family = Some(self.ui.kind.text.clone().into());
+        theme.text.mono_families = MONO;
+        // A terminal wants its rows: a slimmer bar than GNOME's 46 px header.
+        theme.layout.scaffold.title_bar_height = px(BAR_HEIGHT);
+        // Our icons: one grid unit is a whole number of device pixels and the stroke is one unit, so every edge
+        // lands on a pixel edge (icons.json). Parallax reads a 24 grid: the numbers in each drawing scale to it.
+        let unit = self.scale.round().max(1.);
+        let to24 = 24. / self.icons.grid;
+        let icons = &mut theme.parts.icons;
+        icons.style.size = px(self.icons.grid * unit / self.scale);
+        icons.style.stroke = to24;
+        icons.style.cap = LineCap::Butt;
+        icons.style.join = LineJoin::Miter;
+        for (name, draw) in &self.icons.draw {
+            let mut svg = String::from("<svg viewBox='0 0 24 24'>");
+            let (mut quoted, mut number) = (false, String::new());
+            for c in draw.chars().chain([' ']) {
+                if quoted && (c.is_ascii_digit() || c == '.') {
+                    number.push(c);
+                    continue;
+                }
+                if !number.is_empty() {
+                    let n: f32 = number.parse().unwrap_or(0.);
+                    svg.push_str(&format!("{}", n * to24));
+                    number.clear();
+                }
+                quoted ^= c == '\'' || c == '"';
+                svg.push(c);
+            }
+            svg.push_str("</svg>");
+            match icons.set.clone().with_svg(name.clone(), &svg) {
+                Ok(set) => icons.set = set,
+                Err(e) => log::warn!("icon {name}: {e:?}"),
+            }
+        }
         theme.set(cx);
     }
+}
+
+/// How each modifier of a chord is written on a keycap, in order.
+const CAPS: &[(fn(&Chord) -> bool, &str)] = &[
+    (|c| c.ctrl, "Ctrl"),
+    (|c| c.alt, "Alt"),
+    (|c| c.shift, "⇧"),
+    (|c| c.super_, "⌘"),
+];
+
+/// The keycaps for an action's binding, as `ui.json` names it; none when it has no binding.
+pub fn caps(chords: &[(String, Chord)], action: &str) -> Vec<String> {
+    let Some((_, chord)) = chords.iter().find(|(n, _)| n == action) else {
+        return Vec::new();
+    };
+    CAPS.iter()
+        .filter(|(on, _)| on(chord))
+        .map(|(_, cap)| (*cap).to_owned())
+        .chain([chord.key.to_uppercase()])
+        .collect()
 }
