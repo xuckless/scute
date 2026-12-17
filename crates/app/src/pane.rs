@@ -435,7 +435,7 @@ impl TermPane {
                             }
                         }
                         Kind::Status => self.status = status(&fields(&s.body)),
-                        Kind::Prompt | Kind::Rex => {}
+                        Kind::Prompt | Kind::Rex | Kind::Iterm | Kind::Sixel => {}
                     }
                 }
                 let reply = self.term.take_replies();

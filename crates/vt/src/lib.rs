@@ -3,6 +3,7 @@
 
 pub mod keys;
 pub mod links;
+pub mod pictures;
 pub mod scan;
 
 use libghostty_vt::color::{Palette, Rgb as GhosttyRgb};
@@ -548,6 +549,24 @@ impl Term {
         for piece in self.scanner.push(bytes) {
             match piece {
                 Piece::Bytes(b) => self.term.vt_write(&b),
+                // Pictures in iTerm2's and Sixel's protocols become Kitty's, written where they stood.
+                Piece::Signal {
+                    kind: Kind::Iterm,
+                    body,
+                } => {
+                    if let Some(cmd) = pictures::iterm(&body) {
+                        self.term.vt_write(&cmd);
+                    }
+                }
+                Piece::Signal {
+                    kind: Kind::Sixel,
+                    body,
+                } => {
+                    if let Some((w, h, rgba)) = pictures::sixel(&body) {
+                        self.term
+                            .vt_write(&pictures::kitty(w, h, &rgba, (None, None)));
+                    }
+                }
                 Piece::Signal { kind, body } => {
                     // Rex's resize sits in the stream exactly where the size changed: applied here, in order, our
                     // screen stays in step with Rex's byte for byte. Sizing ahead of it (when we asked) reflowed
