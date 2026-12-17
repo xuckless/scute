@@ -146,7 +146,7 @@ table below is made by `scripts/keys-table.py` from that file.
 | mod+r | Reset terminal |
 | mod+, | Keyboard shortcuts |
 | mod+i | Inspect layout |
-| ctrl+shift+escape | releaseKeys |
+| ctrl+shift+escape | Give the keys back to the terminal |
 | mod+shift+t | Reopen closed tab |
 | mod+shift+r | Rename tab |
 | mod+1 | Tab 1 |
@@ -171,6 +171,7 @@ table below is made by `scripts/keys-table.py` from that file.
 | f11 | Full screen |
 | down | Next row |
 | up | Previous row |
+| mod+enter | Change shortcut |
 | enter | Pick the row |
 | escape | Close the menu |
 | backspace | Erase a letter |

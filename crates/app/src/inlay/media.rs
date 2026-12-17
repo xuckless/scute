@@ -110,7 +110,8 @@ impl Media {
         match NativeObject::new(props, window, cx) {
             Ok(player) => {
                 let (pane, start, weak) = (pane.clone(), self.start, player.downgrade());
-                let sought = Rc::new(Cell::new(start <= 0.));
+                // Ready once: go to `--at` (or the start), which shows the first frame and the length before play.
+                let sought = Rc::new(Cell::new(false));
                 player.on_event(move |e, cx| {
                     let what = match e {
                         VideoPlayerEvent::PlaybackTimeUpdated(t) => {

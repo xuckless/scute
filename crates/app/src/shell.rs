@@ -11,7 +11,7 @@ use crate::look::{Look, caps, hsla};
 use crate::menu::{Place, Row};
 use crate::palette::{Step, Typing};
 use crate::pane::{PaneEvent, TermPane};
-use crate::programs::{app_icon, first_word};
+use crate::programs::{app_icon, glyph, sign, tile};
 use crate::restore::{SavedTab, State};
 use crate::wallpaper;
 use parallax::gpui::{
@@ -21,14 +21,12 @@ use parallax::gpui::{
     StatefulInteractiveElement, Styled, Subscription, Task, Window, WindowBackgroundAppearance,
     WindowBounds, WindowOptions, canvas, div, px, size,
 };
-use parallax::gpui::{Image, ImageSource, ObjectFit, RenderImage, img, transparent_black};
+use parallax::gpui::{Image, ImageSource, RenderImage, img};
 use parallax::icons::icon;
-use parallax::motion::chain::AnimateExt as _;
 use parallax::motion::curves::Cubic;
 use parallax::motion::{Timing, Transition};
 use parallax::prelude::*;
 use parallax::widgets::{Root, Scaffold, WindowChrome};
-use parallax_style::aliases::{LoopExt as _, PING};
 use parallax_style::layout_id::LayoutIdExt as _;
 use parallax_style::transition::{Props, TransitionExt as _};
 use seesaw_config::{Chord, Platform, Rgb, Side, mix};
@@ -241,7 +239,7 @@ pub struct Seesaw {
     /// Each listed machine's sessions, by its place in `ui.json` `rex.hosts`; `None` while it is being reached.
     host_sessions: HashMap<usize, Option<Vec<SessionRow>>>,
     /// The field a text question is answered in, while one shows.
-    /// The command line's folder or program, until the first tab takes it.
+    /// A folder or program to start with (the command line's, or a file for skink), until the next tab takes it.
     launch: Option<crate::args::Launch>,
     prompt_field: Option<(Entity<Field>, Subscription)>,
     /// The windows of each Rex session opened whole, as last shown, to follow changes made elsewhere.
@@ -488,8 +486,14 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
         cx.notify()
     }),
     ("newWindow", "New window", "window", |_, _, cx| {
-        window_for(State::default(), cx)
+        window_for(State::default(), None, cx)
     }),
+    (
+        "moveToWindow",
+        "Move tab to new window",
+        "window",
+        |s, w, cx| s.move_to_window(s.active, w, cx),
+    ),
     ("fullscreen", "Full screen", "expand", |_, w, _| {
         w.toggle_fullscreen()
     }),
@@ -596,10 +600,7 @@ const MENUS: &[(&str, Menu)] = &[
 const TYPING: &[(&str, Action)] = &[
     ("paletteNext", |s, _, cx| s.move_lit(1, cx)),
     ("palettePrev", |s, _, cx| s.move_lit(-1, cx)),
-    ("paletteShortcut", |s, w, cx| {
-        s.typing = None;
-        s.settings(Some(crate::settings::SHORTCUTS), w, cx)
-    }),
+    ("paletteShortcut", |s, w, cx| s.change_shortcut(w, cx)),
     ("paletteRun", |s, w, cx| s.run_typed(w, cx)),
     ("menuClose", |s, w, cx| {
         s.answer(serde_json::json!({ "cancelled": true }), cx);
@@ -763,7 +764,7 @@ pub fn open(cx: &mut App) {
             if !restore.window {
                 state.window = None;
             }
-            window_for(state, cx)
+            window_for(state, None, cx)
         }
         Err(e) => log::error!("the bundled design doesn't parse: {e}"),
     }
@@ -776,7 +777,8 @@ struct Opened(Option<String>, Option<String>);
 impl parallax::gpui::Global for Opened {}
 
 /// Opens one more Seesaw window, as `state` had it (empty: one tab at the default size).
-fn window_for(state: State, cx: &mut App) {
+/// A new window on `state`, or holding `tab` alone (moved from another window, its sessions running on).
+fn window_for(state: State, tab: Option<Tab>, cx: &mut App) {
     let w = &live::design(cx).ui.window;
     let background = see_through(w);
     let [width, height] = state.window.unwrap_or([w.width, w.height]);
@@ -788,7 +790,7 @@ fn window_for(state: State, cx: &mut App) {
         ..Default::default()
     });
     let opened = cx.open_window(options, move |window, cx| {
-        let app = cx.new(|cx| Seesaw::with(state, window, cx));
+        let app = cx.new(|cx| Seesaw::with(state, tab, window, cx));
         cx.new(|cx| Root::new(app, window, cx))
     });
     cx.spawn(async move |_| {
@@ -838,11 +840,11 @@ fn next_theme(cx: &mut App) {
 
 impl Seesaw {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::with(State::default(), window, cx)
+        Self::with(State::default(), None, window, cx)
     }
 
     /// A window with `state`'s tabs, rail and folders (one new tab when it has none).
-    fn with(state: State, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn with(state: State, tab: Option<Tab>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let look = Look::new(live::design(cx), window.scale_factor());
         look.apply(cx);
         let side = look.ui.tabs.side;
@@ -959,11 +961,20 @@ impl Seesaw {
             s.opened(&page, reply.as_deref(), window, cx);
         })
         .detach();
-        for saved in &state.tabs {
+        let moved = tab.is_some();
+        if let Some(tab) = tab {
+            for p in tab.root.panes() {
+                this.wire(&p, window, cx);
+            }
+            this.tabs.push(tab);
+        }
+        for saved in state.tabs.iter().filter(|_| !moved) {
             this.open_saved(saved, window, cx);
         }
         let launch = crate::args::launch();
-        if launch.folder.is_some() || !launch.command.is_empty() {
+        if moved {
+            this.select(0, window, cx);
+        } else if launch.folder.is_some() || !launch.command.is_empty() {
             this.launch = Some(launch);
             this.new_tab(None, window, cx);
         } else if this.tabs.is_empty() {
@@ -1016,21 +1027,41 @@ impl Seesaw {
         let pane = pane.inspect_err(|e| log::error!("no session: {e}")).ok()?;
         let (look, chords) = (self.look.clone(), grid_chords(&self.chords));
         let pane = cx.new(|cx| TermPane::new(pane, look, chords, cx));
-        cx.observe_in(&pane, window, |s, pane, window, cx| {
-            s.heard(&pane, window, cx);
-            cx.notify()
+        self.wire(&pane, window, cx);
+        Some(pane)
+    }
+
+    /// Hears `pane`'s news and actions for as long as one of this window's tabs holds it.
+    fn wire(&mut self, pane: &Entity<TermPane>, window: &mut Window, cx: &mut Context<Self>) {
+        let held = |s: &Self, id| {
+            s.tabs
+                .iter()
+                .any(|t| t.root.panes().iter().any(|p| p.entity_id() == id))
+        };
+        cx.observe_in(pane, window, move |s, pane, window, cx| {
+            if held(s, pane.entity_id()) {
+                s.heard(&pane, window, cx);
+                cx.notify()
+            }
         })
         .detach();
-        cx.subscribe_in(
-            &pane,
-            window,
-            |s, from, ev: &PaneEvent, window, cx| match ev {
+        cx.subscribe_in(pane, window, move |s, from, ev: &PaneEvent, window, cx| {
+            if !held(s, from.entity_id()) {
+                return;
+            }
+            match ev {
                 PaneEvent::Action(name) => s.act(name, window, cx),
+                PaneEvent::Run(command) => {
+                    s.launch = Some(crate::args::Launch {
+                        folder: None,
+                        command: command.clone(),
+                    });
+                    s.new_tab(None, window, cx)
+                }
                 news => s.told(from, news, window, cx),
-            },
-        )
+            }
+        })
         .detach();
-        Some(pane)
     }
 
     /// A new tab: on the Rex block `at`, else a new session in the active pane's folder.
@@ -1447,7 +1478,7 @@ impl Seesaw {
                     placeholder: a.filter.clone().into(),
                     caret: px(self.look.ui.palette.caret),
                 };
-                programs
+                let rows = programs
                     .states
                     .iter()
                     .map(|s| (s.state.as_str(), s.label.as_str()))
@@ -1479,7 +1510,7 @@ impl Seesaw {
                                 );
                                 let blocked = state == "blocked" && self.look.ui.tabs.answer_here;
                                 std::iter::once(Row::Item {
-                                    icon: programs.of(&first_word(&name)).icon.clone().into(),
+                                    icon: glyph(programs, &t.focused.read(cx).program()),
                                     label: name.into(),
                                     keys: self.ago(i),
                                     on: i == self.active,
@@ -1492,8 +1523,10 @@ impl Seesaw {
                         let head = (!tabs.is_empty()).then(|| Row::Head(label.to_owned().into()));
                         head.into_iter().chain(tabs)
                     })
-                    .chain([Row::Line, filter])
-                    .collect()
+                    .collect::<Vec<_>>();
+                // The line parts the tabs from the filter; with no tab left it would stand alone.
+                let line = (!rows.is_empty()).then_some(Row::Line);
+                rows.into_iter().chain(line).chain([filter]).collect()
             }
             Menu::Commands if m.commands.is_empty() => ACTIONS
                 .iter()
@@ -1541,8 +1574,8 @@ impl Seesaw {
                     _ => self
                         .tabs
                         .iter()
-                        .map(|t| self.tab_name(t, cx))
-                        .find(|n| programs.of(&first_word(n)).name != programs.shell.name),
+                        .find(|t| programs.of(&t.focused.read(cx).program()) != &programs.shell)
+                        .map(|t| self.tab_name(t, cx)),
                 };
                 vec![
                     Row::Head(t.ask.replace("{}", &running.unwrap_or_default()).into()),
@@ -2335,7 +2368,7 @@ impl Seesaw {
                 });
                 let p = pane.read(cx);
                 let (name, _) = p.names();
-                let program = ui.programs.of(&first_word(&name)).icon.clone();
+                let program = glyph(&ui.programs, &p.program());
                 // The header wears the program's top-row colour, so it blends into whatever the program paints; as
                 // see-through as the terminal's ground (`pane.opacity`).
                 let ground = p.top_ground().unwrap_or(hsla(r.ground));
@@ -2353,7 +2386,7 @@ impl Seesaw {
                     } else {
                         ground
                     })
-                    .child(icon(SharedString::from(program)).color(hsla(r.ink3)))
+                    .child(sign(&self.look, &program, hsla(r.ink3)))
                     .child(
                         div()
                             .flex_1()
@@ -2511,72 +2544,24 @@ impl Render for Seesaw {
         // The tabs. Along the top: a row in a frosted well, each a coloured tile and the title, short. Down the side:
         // a list straight on the field. Either way the active one wears the milky pill, which slides between them.
         for t in &self.tabs {
-            let first = first_word(&t.focused.read(cx).names().0);
+            let command = t.focused.read(cx).program();
             self.app_icons
-                .entry(first)
+                .entry(command)
                 .or_insert_with_key(|name| app_icon(name));
         }
         let mut tabs: Vec<AnyElement> = Vec::new();
         for (i, t) in self.tabs.iter().enumerate() {
             let p = t.focused.read(cx);
             let on = i == self.active;
-            let (name, _) = p.names();
-            let state = programs.state(state_of(p));
-            let program = programs.of(&first_word(&name));
-            let shell = program.icon == programs.shell.icon;
-            let tile_colour = r.named(state.map_or(&program.colour, |s| &s.colour));
-            let mark = if shell && state.is_none() {
-                r.ink2
-            } else {
-                r.ground
-            };
-            let glyph = match state {
-                Some(s) if !s.icon.is_empty() => icon(SharedString::from(s.icon.clone()))
-                    .color(hsla(mark))
-                    .into_any_element(),
-                Some(s) => div()
-                    .relative()
-                    .size(px(tb.dot))
-                    .when(s.pings, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .rounded_full()
-                                .bg(hsla(mark))
-                                .animate(("ping", i))
-                                .animate_loop(&PING),
-                        )
-                    })
-                    .child(div().relative().size_full().rounded_full().bg(hsla(mark)))
-                    .into_any_element(),
-                None => icon(SharedString::from(program.icon.clone()))
-                    .color(hsla(mark))
-                    .into_any_element(),
-            };
-            // A program with its own icon wears it, unless it has a state to show.
-            let own = self
-                .app_icons
-                .get(&first_word(&name))
-                .cloned()
-                .flatten()
-                .filter(|_| state.is_none());
-            let tile = div()
-                .relative()
-                .flex_none()
-                .size(g(tb.tile))
-                .rounded(g(tb.tile_radius))
-                .corner_shape(squircle)
-                .bg(hsla(tile_colour))
-                .flex()
-                .items_center()
-                .justify_center()
-                .map(|d| match own {
-                    Some(image) => d
-                        .bg(transparent_black())
-                        .child(img(image).size_full().object_fit(ObjectFit::Contain)),
-                    None => d.child(glyph),
-                });
+            let command = p.program();
+            let own = self.app_icons.get(&command).cloned().flatten();
+            let tile = tile(
+                &self.look,
+                &command,
+                programs.state(state_of(p)),
+                own,
+                ("ping", i),
+            );
             let close_tab = cx.listener(move |s, _, window, cx| {
                 cx.stop_propagation();
                 s.shut(Shut::Tab(i), true, window, cx)

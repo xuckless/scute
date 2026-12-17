@@ -157,6 +157,26 @@ impl Settings {
         cx.notify()
     }
 
+    /// The shortcuts section narrowed to `action` (searched by its `label`), waiting for its first binding's new
+    /// chord.
+    pub fn record(
+        &mut self,
+        action: &str,
+        label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.section = SHORTCUTS.into();
+        self.search.update(cx, |f, cx| f.set_text(label, cx));
+        self.mode = Mode::Record {
+            action: action.to_owned(),
+            index: 0,
+            clash: None,
+        };
+        window.focus(&self.focus, cx);
+        cx.notify()
+    }
+
     /// Puts `value` at `path`, live; a refusal shows on the row.
     fn apply(&mut self, path: &str, value: Value, cx: &mut Context<Self>) {
         match live::set(cx, path, value) {
@@ -937,7 +957,8 @@ impl Settings {
             .collect();
         for name in design.ui.keys.keys() {
             if !names.iter().any(|(n, ..)| n == name) {
-                let label = self.meta.meta(&join(SHORTCUTS, name)).name;
+                let own = design.ui.actions.get(name).map(|a| a.label.clone());
+                let label = own.or(self.meta.meta(&join(SHORTCUTS, name)).name);
                 names.push((
                     name.clone(),
                     label.unwrap_or_else(|| words(name)),
@@ -1408,8 +1429,10 @@ impl Render for Settings {
             .sections
             .iter()
             .filter(|s| {
-                all.iter()
-                    .any(|(row, ..)| self.meta.section(&row.path).0 == s.path && row.path != s.path)
+                s.path == crate::card::RECOMMEND
+                    || all.iter().any(|(row, ..)| {
+                        self.meta.section(&row.path).0 == s.path && row.path != s.path
+                    })
             })
             .map(|s| {
                 let on = query.is_empty() && self.found.is_none() && s.path == self.section;
@@ -1436,7 +1459,7 @@ impl Render for Settings {
             .map(|(glyph_name, label, what)| {
                 let what = *what;
                 let label = if confirm && matches!(what, Whole::Reset) {
-                    "Press again to reset everything"
+                    "Press again to confirm"
                 } else {
                     label
                 };

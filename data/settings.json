@@ -7,7 +7,7 @@
     {"path": "ui/tabs", "name": "Tabs", "icon": "tabs-top", "also": ["ui/activity"]},
     {"path": "ui/keys", "name": "Shortcuts", "icon": "keyboard"},
     {"path": "terminal", "name": "Terminal", "icon": "terminal", "also": ["ui/prompt", "ui/cursor", "ui/scroll", "ui/mouse", "ui/links", "ui/find", "ui/paste", "ui/keyboard", "ui/pictures", "ui/inlay", "ui/restore"]},
-    {"path": "shell/recommend", "name": "Recommendations", "icon": "package"},
+    {"path": "recommend", "name": "Recommendations", "icon": "package"},
     {"path": "shell", "name": "Shell and sessions", "icon": "sessions", "also": ["ui/rex", "ui/notify"]},
     {"path": "ui/motion", "name": "Motion", "icon": "pulse"},
     {"path": "commands", "name": "Commands", "icon": "code"},
@@ -101,12 +101,12 @@
   "general": "General",
   "first": ["ui/theme", "ui/pane/opacity", "ui/pane/frost"],
   "groups": [
-    ["Tabs", ["newTab", "closeTab", "reopenTab", "renameTab", "duplicateTab", "closeOthers", "nextTab", "prevTab", "moveTabLeft", "moveTabRight", "muteTab", "markUnread", "tab1", "tab2", "tab3", "tab4", "tab5", "tab6", "tab7", "tab8", "tab9", "tabs", "tabsPlace"]],
+    ["Tabs", ["newTab", "closeTab", "reopenTab", "renameTab", "duplicateTab", "closeOthers", "nextTab", "prevTab", "moveTabLeft", "moveTabRight", "moveToWindow", "muteTab", "markUnread", "tab1", "tab2", "tab3", "tab4", "tab5", "tab6", "tab7", "tab8", "tab9", "tabs", "tabsPlace"]],
     ["Panes", ["splitRight", "splitDown", "nextPane", "focusLeft", "focusRight", "focusUp", "focusDown", "growLeft", "growRight", "growUp", "growDown", "equalize", "swapPane", "closePane", "zoomPane", "showHere"]],
     ["Text", ["copy", "paste", "selectAll", "copyOutput", "openLink", "copyLink", "copyPath", "zoomIn", "zoomOut", "zoomReset", "clear", "reset"]],
     ["Find", ["find", "findNext", "findPrev", "findClose"]],
     ["Scrolling", ["promptPrev", "promptNext", "scrollTop", "scrollBottom", "pageUp", "pageDown"]],
-    ["Palette and menus", ["palette", "paletteNext", "palettePrev", "paletteRun", "goToFolder", "menuClose", "fieldErase", "sessions", "activity", "commands", "releaseKeys"]],
+    ["Palette and menus", ["palette", "paletteNext", "palettePrev", "paletteRun", "paletteShortcut", "goToFolder", "menuClose", "fieldErase", "sessions", "activity", "commands", "releaseKeys"]],
     ["Window", ["newWindow", "fullscreen", "theme", "shuffle", "wallpaper", "nextWallpaper", "removeWallpaper", "interface", "shortcuts", "inspect", "answer"]],
     ["Sessions", ["newSession", "changeSession", "renameSession", "addHost", "session1", "session2", "session3", "session4", "session5", "session6", "session7", "session8", "session9"]],
     ["Shell and agents", ["recommendations", "shellSetup", "shellRemove", "agentsSetup", "agentsRemove"]]

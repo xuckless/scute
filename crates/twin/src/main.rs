@@ -2,12 +2,16 @@
 //! `seconds` of life, then each step that follows: a left click at `x,y` (logical px), a chord `key:ctrl-shift-e`,
 //! `type:words` typed (`;` is Enter), `wait:n` (n x 20 frames), `inspect` (Parallax's layout inspector).
 //! `seesaw-twin roles`: every theme's colour roles as JSON, for design mockups (design/).
+//! `SEESAW_MARKS=<theme>`: instead of the window, every program's tile and menu sign on that theme (a contact sheet).
 
 use parallax::gpui::{
-    AppContext as _, HeadlessAppContext, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PlatformInput, point, px, size,
+    AppContext as _, Context, HeadlessAppContext, IntoElement, Keystroke, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PlatformInput, Render, Styled,
+    Window, div, point, px, size,
 };
 use parallax::widgets::Root;
+use seesaw::look::{Look, hsla};
+use seesaw::programs::{glyph, sign, tile};
 use seesaw::shell::{Seesaw, fonts};
 use seesaw_config::Design;
 use std::sync::Arc;
@@ -47,9 +51,20 @@ fn main() -> anyhow::Result<()> {
     );
     cx.update(fonts);
     cx.update(|cx| seesaw::live::install(None, cx))?;
+    let sheet = std::env::var("SEESAW_MARKS").ok();
     let window = cx.open_window(size(px(w), px(h)), move |window, cx| {
         let app = cx.new(|cx| Seesaw::new(window, cx));
-        cx.new(|cx| Root::new(app, window, cx))
+        match sheet {
+            Some(theme) => {
+                let mut design = Design::defaults().unwrap_or_else(|e| panic!("{e}"));
+                design.ui.theme = theme;
+                let look = Look::new(&design, scale);
+                look.apply(cx);
+                let sheet = cx.new(|_| Sheet(look));
+                cx.new(|cx| Root::new(sheet, window, cx))
+            }
+            None => cx.new(|cx| Root::new(app, window, cx)),
+        }
     })?;
     cx.simulate_window_scale_factor_change(window.into(), scale);
     let began = Instant::now();
@@ -150,4 +165,33 @@ fn main() -> anyhow::Result<()> {
     cx.capture_screenshot(window.into())?.save(&out)?;
     println!("{out}");
     Ok(())
+}
+
+/// Every program's tab tile and, beside it, its one-colour sign as menus and headers show it.
+struct Sheet(Look);
+
+impl Render for Sheet {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let look = &self.0;
+        let programs = &look.ui.programs;
+        let all = seesaw_config::marks()
+            .iter()
+            .chain(&programs.known)
+            .chain([&programs.shell]);
+        div()
+            .size_full()
+            .bg(hsla(look.roles.ground))
+            .p(px(12.))
+            .flex()
+            .flex_wrap()
+            .gap(px(10.))
+            .children(all.enumerate().map(|(i, p)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(tile(look, &p.name, None, None, ("ping", i)))
+                    .child(sign(look, &glyph(programs, &p.name), hsla(look.roles.ink2)))
+            }))
+    }
 }

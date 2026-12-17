@@ -49,6 +49,8 @@ pub enum Life {
 
 /// What a pane asks of the window around it.
 pub enum PaneEvent {
+    /// Run this program in a tab of its own.
+    Run(Vec<String>),
     /// An app action by its `ui.json` name, such as `newTab`, from the pane's menu.
     Action(&'static str),
     /// The program rang the bell.
@@ -92,6 +94,12 @@ pub struct TermPane {
     pub status: Status,
     /// When the running command started (OSC 133 C), if one runs.
     ran: Option<Instant>,
+    /// The program in front, as the session last said (`Pane::look`); empty until it says, when the title stands in.
+    command: String,
+    /// When we last asked which program is in front.
+    looked: Option<Instant>,
+    /// The look owed for output that came before the last one's wait was over.
+    look_later: Option<Task<()>>,
     pub life: Life,
     pub place: String,
     shown: Vec<Shown>,
@@ -155,6 +163,14 @@ const MENU: &[(&str, &str, &str)] = &[
     ("", "", ""),
     ("Next theme", "theme", "contrast"),
 ];
+
+/// A file an editor can show: no NUL in its first bytes.
+fn is_text(path: &std::path::Path) -> bool {
+    let mut head = [0; 1024];
+    std::fs::File::open(path)
+        .and_then(|mut f| std::io::Read::read(&mut f, &mut head))
+        .is_ok_and(|n| !head[..n].contains(&0))
+}
 
 impl TermPane {
     pub fn new(
@@ -224,6 +240,9 @@ impl TermPane {
             progress: None,
             unread: false,
             ran: None,
+            command: String::new(),
+            looked: None,
+            look_later: None,
             find: None,
             _find_events: None,
             hand_keys: None,
@@ -445,10 +464,65 @@ impl TermPane {
         cx.notify();
     }
 
+    /// The program in front, by its command (`ui.json` `programs`): what the session says, else the title's.
+    pub fn program(&self) -> String {
+        if self.command.is_empty() {
+            return (self.look.ui.programs).command(self.term.title().split_whitespace());
+        }
+        self.command.clone()
+    }
+
+    /// Asks which program is in front: on output at most every `programs.lookMs`, at once on a prompt mark.
+    fn look(&mut self, now: bool, cx: &mut Context<Self>) {
+        let wait = Duration::from_millis(self.look.ui.programs.look_ms);
+        let since = self.looked.map_or(wait, |t| t.elapsed());
+        if !now && since < wait {
+            // One look when the wait is over: a program that draws once and then sits still is seen too.
+            if self.look_later.is_none() {
+                self.look_later = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(wait - since).await;
+                    let _ = this.update(cx, |p, cx| p.look(true, cx));
+                }));
+            }
+            return;
+        }
+        self.looked = Some(Instant::now());
+        // Dropping the task that is calling us is fine: it has nothing left to do.
+        self.look_later = None;
+        let Some(remote) = self.remote().cloned() else {
+            return self.send(Input::Look);
+        };
+        cx.spawn(async move |this, cx| {
+            let Ok(process) = remote.process().await else {
+                return;
+            };
+            // Rex names a process by its script, argv0 or name; a login shell's argv0 starts with `-`.
+            let f = &process["foreground"];
+            let first = f["argv0"].as_str().or(f["name"].as_str());
+            let words = [
+                first.map(|w| w.trim_start_matches('-')),
+                f["script"].as_str(),
+            ];
+            let words: Vec<String> = words.into_iter().flatten().map(str::to_owned).collect();
+            let _ = this.update(cx, |p, cx| p.front(words, cx));
+        })
+        .detach();
+    }
+
+    /// The program in front is the one `words` runs.
+    fn front(&mut self, words: Vec<String>, cx: &mut Context<Self>) {
+        let command = (self.look.ui.programs).command(words.iter().map(String::as_str));
+        if command != self.command {
+            self.command = command;
+            cx.notify();
+        }
+    }
+
     /// One message from the session.
     fn take(&mut self, out: Output, cx: &mut Context<Self>) {
         match out {
             Output::Bytes(b) => {
+                self.look(false, cx);
                 self.caret_on = true;
                 self.streamed = Instant::now();
                 if self.look.ui.scroll.idle > 0.0 {
@@ -476,7 +550,7 @@ impl TermPane {
                         }
                         Kind::Status => self.status = status(&fields(&s.body)),
                         // A command starts (OSC 133 C) and ends (D): how long it ran, for "finished" notices.
-                        Kind::Prompt => match s.body.first() {
+                        Kind::Prompt => match s.body.first().inspect(|_| self.look(true, cx)) {
                             Some(b'C') => self.ran = Some(Instant::now()),
                             Some(b'D') => {
                                 if let Some(t) = self.ran.take() {
@@ -532,6 +606,13 @@ impl TermPane {
             }
             Output::Event { name, .. } if name == "program_status_removed" => {
                 self.status = Status::default()
+            }
+            Output::Event { name, payload } if name == "foreground" => {
+                let words = payload.as_array().into_iter().flatten();
+                let words = words
+                    .filter_map(|w| w.as_str().map(str::to_owned))
+                    .collect();
+                self.front(words, cx)
             }
             Output::Event { .. } => {}
             Output::Link(link) => {
@@ -739,7 +820,13 @@ impl TermPane {
         if self.follow(cx) == Allow::Never {
             return;
         }
+        let in_skink = crate::live::design(cx).shell.open_files_in_skink;
         match self.local_path(to) {
+            Some(path) if in_skink && is_text(&path) => {
+                let place = to.split_once(path_and_place(to).0).map_or("", |(_, p)| p);
+                let at = format!("{}{place}", path.display());
+                cx.emit(PaneEvent::Run(vec!["skink".into(), at]))
+            }
             Some(path) => cx.open_with_system(&path),
             None => cx.open_url(to),
         }

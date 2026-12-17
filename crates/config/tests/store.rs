@@ -62,5 +62,14 @@ fn settings_change_save_and_reset() {
     let (broken, bad) = open();
     assert_eq!(bad.len(), 1, "a broken file is named");
     assert_eq!(broken.design, again.design, "and left out");
+    std::fs::write(
+        dir.join("ui.json"),
+        r#"{"wallpaper": {"source": "nonsense"}, "type": {"size": 17}}"#,
+    )
+    .unwrap();
+    let (half, bad) = open();
+    assert_eq!(bad.len(), 1, "a bad section is named");
+    assert_eq!(half.design.ui.kind.size, 17., "and the others still count");
+    assert_eq!(half.design.ui.wallpaper, again.design.ui.wallpaper);
     let _ = std::fs::remove_dir_all(&dir);
 }

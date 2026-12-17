@@ -9,7 +9,7 @@ use crate::menu::{Place, Row};
 use crate::notify::{choices, tell};
 use crate::palette::{Step, Typing, rank, type_into};
 use crate::pane::{PaneEvent, TermPane};
-use crate::programs::first_word;
+use crate::programs::glyph;
 use crate::restore::{Saved, SavedTab, State, real};
 use parallax::gpui::{
     AnyElement, App, Context, Entity, KeyDownEvent, MouseMoveEvent, SharedString, Window,
@@ -147,13 +147,12 @@ impl Seesaw {
         });
         let tabs = self.tabs.iter().enumerate().map(|(i, t)| {
             let name = self.tab_name(t, cx);
-            let glyph = self.look.ui.programs.of(&first_word(&name)).icon.clone();
-            let glyph = if p.icons {
-                glyph.into()
+            let sign = if p.icons {
+                glyph(&self.look.ui.programs, &t.focused.read(cx).program())
             } else {
                 SharedString::default()
             };
-            (name, (glyph, String::new(), Pick::Tab(i)))
+            (name, (sign, String::new(), Pick::Tab(i)))
         });
         let themes = design.themes.iter().enumerate().map(|(i, t)| {
             (
@@ -213,13 +212,20 @@ impl Seesaw {
         };
         std::iter::once(field)
             .chain(ranked.into_iter().enumerate().skip(from).take(p.rows).map(
-                |(i, (label, (glyph, keys, pick)))| Row::Item {
-                    icon: glyph,
-                    label: label.into(),
-                    keys,
-                    on: false,
-                    lit: i == lit,
-                    pick,
+                |(i, (label, (glyph, keys, pick)))| {
+                    let more = matches!(pick, Pick::Act(n) if p.more.iter().any(|m| m == n));
+                    let row = Row::Item {
+                        icon: glyph,
+                        label: label.into(),
+                        keys,
+                        on: false,
+                        lit: i == lit,
+                        pick,
+                    };
+                    match more {
+                        true => Row::More(Box::new(row)),
+                        false => row,
+                    }
                 },
             ))
             .chain([Row::Line, hints])
@@ -259,6 +265,24 @@ impl Seesaw {
     }
 
     /// The typing table's `paletteRun`: picks the lit row, or names the tab.
+    /// Opens the shortcuts section at the palette's lit action, recording its new chord.
+    pub(super) fn change_shortcut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Typing::Palette { step, query, lit }) = self.typing.take() else {
+            return;
+        };
+        let rows = rank(&query, self.palette_rows(step, cx), usize::MAX);
+        let (label, name) = match rows.into_iter().nth(lit) {
+            Some((label, (.., Pick::Act(name)))) => (label, name),
+            _ => return self.settings(Some(crate::settings::SHORTCUTS), window, cx),
+        };
+        if self.settings.is_none() {
+            self.settings(Some(crate::settings::SHORTCUTS), window, cx)
+        }
+        if let Some((s, _)) = &self.settings {
+            s.update(cx, |s, cx| s.record(name, &label, window, cx))
+        }
+    }
+
     pub(super) fn run_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.typing.take() {
             Some(Typing::Palette {
@@ -340,7 +364,7 @@ impl Seesaw {
         t.root
             .panes()
             .iter()
-            .any(|p| programs.of(&first_word(&p.read(cx).names().0)).name != programs.shell.name)
+            .any(|p| programs.of(&p.read(cx).program()) != &programs.shell)
     }
 
     /// Whether closing what `shut` names asks first: a program runs there and `tabs.confirmClose` is on.
@@ -833,6 +857,16 @@ impl Seesaw {
     }
 
     /// Opens a new tab on the Rex block `at`, or a new session in `folder`.
+    /// Tab `i` in a window of its own, its panes and sessions as they are; the last tab stays.
+    pub(super) fn move_to_window(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.len() < 2 || i >= self.tabs.len() {
+            return;
+        }
+        let tab = self.tabs.remove(i);
+        self.select(self.active.min(self.tabs.len() - 1), window, cx);
+        super::window_for(State::default(), Some(tab), cx);
+    }
+
     pub(super) fn tab_in(
         &mut self,
         at: Option<(std::path::PathBuf, String, Option<String>)>,

@@ -3,6 +3,7 @@
 //! panel, or Escape (the caller's), closes it.
 
 use crate::look::{Look, hsla};
+use crate::programs::sign;
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
     Anchor, AnyElement, AnyView, App, CornerShape, FontWeight, InteractiveElement, IntoElement,
@@ -25,7 +26,7 @@ pub enum Row<T> {
         placeholder: SharedString,
         caret: Pixels,
     },
-    /// A row to pick: its icon (none when empty), its words, its keys, and whether it's the current choice (a check
+    /// A row to pick: its icon (none when empty; `@command` is that program's mark, `programs::glyph`), its words, its keys, and whether it's the current choice (a check
     /// where the keys go).
     Item {
         icon: SharedString,
@@ -38,6 +39,8 @@ pub enum Row<T> {
     },
     /// A row whose right click picks the second value instead, such as a menu about the row's thing.
     Alt(Box<Row<T>>, T),
+    /// A row whose pick opens a second step, marked with a chevron.
+    More(Box<Row<T>>),
     /// A text field on a row of its own (`field.rs`), such as the answer to a question.
     Field(AnyView),
     /// A quiet last row of what keys do here, right-aligned: (words, keys).
@@ -73,12 +76,16 @@ pub fn panel<T: Clone + 'static>(
     // The icon column shows only when some row has an icon.
     let icons = rows.iter().any(|r| {
         let r: &Row<T> = match r {
-            Row::Alt(inner, _) => inner.as_ref(),
+            Row::Alt(inner, _) | Row::More(inner) => inner.as_ref(),
             _ => r,
         };
         matches!(r, Row::Item { icon, .. } if !icon.is_empty())
     });
     let rows = rows.into_iter().enumerate().map(|(i, row)| {
+        let (row, more) = match row {
+            Row::More(row) => (*row, true),
+            row => (row, false),
+        };
         let (row, alt) = match row {
             Row::Alt(row, alt) => (*row, Some(alt)),
             row => (row, None),
@@ -117,7 +124,7 @@ pub fn panel<T: Clone + 'static>(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(icon(glyph).color(hsla(r.ink2))),
+                        .child(sign(look, &glyph, hsla(r.ink2))),
                 )
                 // The caret sits right after what's typed, or before the placeholder.
                 .child({
@@ -135,7 +142,7 @@ pub fn panel<T: Clone + 'static>(
                 })
                 .into_any_element(),
             // Alt is unwrapped above; one inside another isn't drawn.
-            Row::Alt(..) => div().into_any_element(),
+            Row::Alt(..) | Row::More(..) => div().into_any_element(),
             Row::Hints(hints) => div()
                 .h(g(m.head))
                 .px(g(m.pad_x))
@@ -206,7 +213,7 @@ pub fn panel<T: Clone + 'static>(
                                 .items_center()
                                 .justify_center()
                                 .when(!glyph.is_empty(), |d| {
-                                    d.child(icon(glyph).color(hsla(r.ink2)))
+                                    d.child(sign(look, &glyph, hsla(r.ink2)))
                                 }),
                         )
                     })
@@ -232,6 +239,7 @@ pub fn panel<T: Clone + 'static>(
                             )
                         }
                     })
+                    .when(more, |d| d.child(icon("chevron-right").color(hsla(r.ink3))))
                     .into_any_element()
             }
         }

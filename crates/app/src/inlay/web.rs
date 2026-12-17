@@ -89,8 +89,13 @@ pub fn draw(
         move |_, _, cx| cx.open_url(&url)
     });
     match (&page.session, &page.failed) {
+        // Until the page's first picture: what it is waiting for, so a page that never comes says so.
         (Some(s), None) => Inlay::new(("web", id), WebView::new(s.clone()))
-            .placeholder(stand_in(None, look, div().into_any_element()))
+            .placeholder(stand_in(
+                Some(&format!("{} {}", look.ui.inlay.loading, show.src)),
+                look,
+                browser,
+            ))
             .background_color(hsla(look.roles.well))
             .corner_radii(px(look.ui.inlay.radius))
             .size_full()
