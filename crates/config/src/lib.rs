@@ -328,10 +328,40 @@ pub struct Entry {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InlayUi {
+    /// Width in cells when the command doesn't say.
     pub cols: u16,
+    /// Corner radius of a shown thing, logical px.
     pub radius: f32,
+    /// A playing film scrolled off the screen sits in the pane's corner.
     pub follow_film: bool,
+    /// That corner film's width in cells.
     pub follow_cols: u16,
+    /// Gap between the corner film and the pane's edge, logical px.
+    pub follow_gap: f32,
+    /// Height of the bar under a film or song (play, scrub, time, sound), logical px.
+    pub bar: f32,
+    /// Seconds between time updates from a playing film.
+    pub tick: f64,
+    /// Rows of a table or page drawn at most; the rest says how many more.
+    pub max_rows: usize,
+    /// Bytes read from a text, table or diff file at most.
+    pub max_bytes: u64,
+    /// Bars in a song's waveform.
+    pub wave_bars: usize,
+    /// Volume a film starts at (0..1).
+    pub volume: f64,
+    /// Films start without sound.
+    pub muted: bool,
+    /// Films start again at the end.
+    pub looping: bool,
+    /// How strongly a click-to-load placeholder shows its frost (0..1).
+    pub frost: f32,
+    /// Opacity of the cells' edge an inlay can be dragged by (0..1) while hovered.
+    pub edge: f32,
+    /// Width of that edge, logical px.
+    pub edge_width: f32,
+    /// Bytes the cache of remote files keeps at most.
+    pub cache_bytes: u64,
 }
 /// Durations in milliseconds; `out` and `in_out` are cubic Béziers.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -357,12 +387,21 @@ pub struct Command {
     pub takes: String,
     pub inlay: String,
     pub flags: BTreeMap<String, Flag>,
+    /// Width over height of what it shows before the thing says its own (a film, a page): 0 for a list of rows.
+    #[serde(default)]
+    pub aspect: f32,
+    /// File endings this command shows; `see` picks the command whose list holds the file's.
+    #[serde(default)]
+    pub ends: Vec<String>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Flag {
     pub min: Option<f64>,
     pub max: Option<f64>,
     pub of: Option<Vec<String>>,
+    /// What it is when the command leaves it out.
+    #[serde(default)]
+    pub default: Option<serde_json::Value>,
 }
 
 /// What may load without a click.
