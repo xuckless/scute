@@ -72,9 +72,9 @@ pub fn panel<T: Clone + 'static>(
     let pick = Rc::new(pick);
     // The icon column shows only when some row has an icon.
     let icons = rows.iter().any(|r| {
-        let r = match r {
-            Row::Alt(r, _) => &**r,
-            r => r,
+        let r: &Row<T> = match r {
+            Row::Alt(inner, _) => inner.as_ref(),
+            _ => r,
         };
         matches!(r, Row::Item { icon, .. } if !icon.is_empty())
     });
