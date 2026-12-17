@@ -250,6 +250,7 @@ pub fn open(
     let mut reader = pair.master.try_clone_reader().map_err(pty_err)?;
     let mut writer = pair.master.take_writer().map_err(pty_err)?;
     let master = pair.master;
+    let looks = out_tx.clone();
 
     std::thread::Builder::new()
         .name("seesaw-pty-read".into())
@@ -294,6 +295,24 @@ pub fn open(
                         .is_ok(),
                     // A local shell has no other client to take it back from.
                     Input::Claim => true,
+                    // The terminal's foreground process group leader and its command line, where /proc has it.
+                    Input::Look => {
+                        #[cfg(unix)]
+                        let leader = master.process_group_leader();
+                        #[cfg(not(unix))]
+                        let leader: Option<i32> = None;
+                        let line = leader
+                            .and_then(|pid| std::fs::read(format!("/proc/{pid}/cmdline")).ok());
+                        let words: Vec<String> = line
+                            .unwrap_or_default()
+                            .split(|b| *b == 0)
+                            .filter(|w| !w.is_empty())
+                            .map(|w| String::from_utf8_lossy(w).into_owned())
+                            .collect();
+                        let name = "foreground".to_owned();
+                        let payload = serde_json::json!(words);
+                        looks.send_blocking(Output::Event { name, payload }).is_ok()
+                    }
                 };
                 if !ok {
                     break;

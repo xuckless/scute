@@ -11,8 +11,9 @@ use crate::look::{Look, caps, hsla};
 use crate::menu::{Place, Row};
 use crate::palette::Typing;
 use crate::pane::{PaneEvent, TermPane};
-use crate::programs::{app_icon, first_word};
+use crate::programs::{app_icon, glyph, sign, tile};
 use crate::restore::{SavedTab, State};
+use parallax::gpui::Image;
 use parallax::gpui::{
     Anchor, AnyElement, App, AppContext, Bounds, Context, CornerShape, CustomMaterial, Entity,
     EntityId, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
@@ -20,14 +21,11 @@ use parallax::gpui::{
     Styled, Subscription, Task, Window, WindowBackgroundAppearance, WindowBounds, WindowOptions,
     canvas, div, px, size,
 };
-use parallax::gpui::{Image, ObjectFit, img, transparent_black};
 use parallax::icons::icon;
-use parallax::motion::chain::AnimateExt as _;
 use parallax::motion::curves::Cubic;
 use parallax::motion::{Timing, Transition};
 use parallax::prelude::*;
 use parallax::widgets::{Root, Scaffold, WindowChrome};
-use parallax_style::aliases::{LoopExt as _, PING};
 use parallax_style::layout_id::LayoutIdExt as _;
 use parallax_style::transition::{Props, TransitionExt as _};
 use seesaw_config::{Chord, Platform, Rgb, Side, mix};
@@ -1182,7 +1180,7 @@ impl Seesaw {
                                 );
                                 let blocked = state == "blocked" && self.look.ui.tabs.answer_here;
                                 std::iter::once(Row::Item {
-                                    icon: programs.of(&first_word(&name)).icon.clone().into(),
+                                    icon: glyph(programs, &t.focused.read(cx).program()),
                                     label: name.into(),
                                     keys: String::new(),
                                     on: i == self.active,
@@ -1238,8 +1236,8 @@ impl Seesaw {
                     _ => self
                         .tabs
                         .iter()
-                        .map(|t| self.tab_name(t, cx))
-                        .find(|n| programs.of(&first_word(n)).name != programs.shell.name),
+                        .find(|t| programs.of(&t.focused.read(cx).program()) != &programs.shell)
+                        .map(|t| self.tab_name(t, cx)),
                 };
                 vec![
                     Row::Head(t.ask.replace("{}", &running.unwrap_or_default()).into()),
@@ -1794,7 +1792,7 @@ impl Seesaw {
                 });
                 let p = pane.read(cx);
                 let (name, _) = p.names();
-                let program = ui.programs.of(&first_word(&name)).icon.clone();
+                let program = glyph(&ui.programs, &p.program());
                 // The header wears the program's top-row colour, so it blends into whatever the program paints; as
                 // see-through as the terminal's ground (`pane.opacity`).
                 let ground = p.top_ground().unwrap_or(hsla(r.ground));
@@ -1812,7 +1810,7 @@ impl Seesaw {
                     } else {
                         ground
                     })
-                    .child(icon(SharedString::from(program)).color(hsla(r.ink3)))
+                    .child(sign(&self.look, &program, hsla(r.ink3)))
                     .child(
                         div()
                             .flex_1()
@@ -1970,72 +1968,24 @@ impl Render for Seesaw {
         // The tabs. Along the top: a row in a frosted well, each a coloured tile and the title, short. Down the side:
         // a list straight on the field. Either way the active one wears the milky pill, which slides between them.
         for t in &self.tabs {
-            let first = first_word(&t.focused.read(cx).names().0);
+            let command = t.focused.read(cx).program();
             self.app_icons
-                .entry(first)
+                .entry(command)
                 .or_insert_with_key(|name| app_icon(name));
         }
         let mut tabs: Vec<AnyElement> = Vec::new();
         for (i, t) in self.tabs.iter().enumerate() {
             let p = t.focused.read(cx);
             let on = i == self.active;
-            let (name, _) = p.names();
-            let state = programs.state(state_of(p));
-            let program = programs.of(&first_word(&name));
-            let shell = program.icon == programs.shell.icon;
-            let tile_colour = r.named(state.map_or(&program.colour, |s| &s.colour));
-            let mark = if shell && state.is_none() {
-                r.ink2
-            } else {
-                r.ground
-            };
-            let glyph = match state {
-                Some(s) if !s.icon.is_empty() => icon(SharedString::from(s.icon.clone()))
-                    .color(hsla(mark))
-                    .into_any_element(),
-                Some(s) => div()
-                    .relative()
-                    .size(px(tb.dot))
-                    .when(s.pings, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .rounded_full()
-                                .bg(hsla(mark))
-                                .animate(("ping", i))
-                                .animate_loop(&PING),
-                        )
-                    })
-                    .child(div().relative().size_full().rounded_full().bg(hsla(mark)))
-                    .into_any_element(),
-                None => icon(SharedString::from(program.icon.clone()))
-                    .color(hsla(mark))
-                    .into_any_element(),
-            };
-            // A program with its own icon wears it, unless it has a state to show.
-            let own = self
-                .app_icons
-                .get(&first_word(&name))
-                .cloned()
-                .flatten()
-                .filter(|_| state.is_none());
-            let tile = div()
-                .relative()
-                .flex_none()
-                .size(g(tb.tile))
-                .rounded(g(tb.tile_radius))
-                .corner_shape(squircle)
-                .bg(hsla(tile_colour))
-                .flex()
-                .items_center()
-                .justify_center()
-                .map(|d| match own {
-                    Some(image) => d
-                        .bg(transparent_black())
-                        .child(img(image).size_full().object_fit(ObjectFit::Contain)),
-                    None => d.child(glyph),
-                });
+            let command = p.program();
+            let own = self.app_icons.get(&command).cloned().flatten();
+            let tile = tile(
+                &self.look,
+                &command,
+                programs.state(state_of(p)),
+                own,
+                ("ping", i),
+            );
             let close_tab = cx.listener(move |s, _, window, cx| {
                 cx.stop_propagation();
                 s.shut(Shut::Tab(i), true, window, cx)

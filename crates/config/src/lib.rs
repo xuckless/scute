@@ -110,7 +110,8 @@ pub fn mix(a: Rgb, b: Rgb, t: f64) -> Rgb {
     from_lab([0, 1, 2].map(|i| x[i] + (y[i] - x[i]) * t))
 }
 /// Walk `c` toward `ink` until it reads at `want`:1 on `on`. This is why a careless theme still works.
-fn legible(c: Rgb, on: Rgb, ink: Rgb, want: f64, walk: f64) -> Rgb {
+/// `c` walked toward `ink` until it reaches contrast `want` on `on`.
+pub fn legible(c: Rgb, on: Rgb, ink: Rgb, want: f64, walk: f64) -> Rgb {
     let mut out = c;
     let mut t = 0.0;
     while t <= 1.0 && contrast(out, on) < want {
@@ -594,8 +595,15 @@ impl Program {
     /// Its mark as an SVG document; `None` when it has none.
     pub fn svg(&self) -> Option<String> {
         (!self.mark.is_empty()).then(|| {
-            let paths: String = self.mark.iter().map(|d| format!("<path d='{d}'/>")).collect();
-            format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='{}'>{paths}</svg>", self.view)
+            let paths: String = self
+                .mark
+                .iter()
+                .map(|d| format!("<path d='{d}'/>"))
+                .collect();
+            format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' viewBox='{}'>{paths}</svg>",
+                self.view
+            )
         })
     }
 }
@@ -631,27 +639,21 @@ pub struct Programs {
     pub known: Vec<Program>,
     pub shell: Program,
     /// Whether programs wear the marks we ship; off, they wear our glyphs.
-    #[serde(default = "yes")]
     pub marks: bool,
     /// Words that run the command after them and step aside (`sudo`, `env`, `nohup`).
-    #[serde(default)]
     pub skip: Vec<String>,
     /// Programs that run another (`node`, `npx`, `uv`): the one they run shows when we know it, else they do.
-    #[serde(default)]
     pub runners: Vec<String>,
     /// Words a runner takes before what it runs (`npm run`, `uv run`).
-    #[serde(default)]
     pub verbs: Vec<String>,
     /// The least time between two looks at what a pane is running, ms; looks happen only when it writes.
-    #[serde(default)]
     pub look_ms: u64,
     /// Contrast a mark's tile keeps against the bar, so a black or ground-coloured brand still shows.
-    #[serde(default)]
     pub tile_contrast: f64,
-}
-
-fn yes() -> bool {
-    true
+    /// A mark's size in its tile, a menu row or a header (grid).
+    pub mark_size: f32,
+    /// The light a mark wears on its tile when it reads better than the theme's ground.
+    pub mark_light: Rgb,
 }
 
 /// Where a command line is while we read it (`Programs::command`).
@@ -682,7 +684,11 @@ impl Programs {
     /// A word as a command: its file name, lower case, without `.exe`, then without a script's extension or a version
     /// (`python3.14`) when that is what we know.
     fn word(&self, word: &str) -> String {
-        let base = word.rsplit(['/', '\\']).next().unwrap_or(word).to_lowercase();
+        let base = word
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(word)
+            .to_lowercase();
         let base = base.strip_suffix(".exe").unwrap_or(&base).to_owned();
         let script = base
             .rsplit_once('.')
@@ -734,7 +740,9 @@ impl Programs {
                     Reading::Start => {}
                 }
             }
-            let joined = words.peek().map(|next| format!("{word}-{}", self.word(next)));
+            let joined = words
+                .peek()
+                .map(|next| format!("{word}-{}", self.word(next)));
             return joined.filter(|j| self.knows(j)).unwrap_or(word);
         }
         match at {

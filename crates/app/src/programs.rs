@@ -1,18 +1,121 @@
-//! What a tab's program is: its state, its glyph and tile, and its own icon.
+//! What a tab's program is: its state, its glyph, mark and tile, and its own icon.
 
-use parallax::gpui::{Image, ImageFormat};
+use crate::look::{Look, hsla};
+use parallax::gpui::{
+    AnyElement, CornerShape, Div, ElementId, Hsla, Image, ImageFormat, IntoElement, ObjectFit,
+    ParentElement, SharedString, Styled, div, img, px, svg, transparent_black,
+};
+use parallax::icons::icon;
+use parallax::motion::chain::AnimateExt as _;
+use parallax::prelude::*;
+use parallax_style::aliases::{LoopExt as _, PING};
+use seesaw_config::{Programs, Rgb, State, contrast, legible};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-// Tab states and known programs are data: `ui.json` `programs` (`seesaw_config::Programs`).
+// Tab states and known programs are data: `ui.json` `programs` (`seesaw_config::Programs`); the marks we ship are
+// `data/programs/marks.json` (`scripts/icons.py`).
 
-/// What a tab title runs: its first word, as the programs table and the app icons name it.
-pub fn first_word(title: &str) -> String {
-    title
-        .split_whitespace()
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase()
+/// What a menu row or header calls a program's sign: `@command` for its mark, else our glyph's name.
+pub fn glyph(programs: &Programs, command: &str) -> SharedString {
+    let p = programs.of(command);
+    if p.mark.is_empty() {
+        p.icon.clone().into()
+    } else {
+        format!("@{command}").into()
+    }
+}
+
+/// A sign drawn one colour (`glyph`): a program's mark at `programs.markSize`, or our glyph.
+pub fn sign(look: &Look, glyph: &str, colour: Hsla) -> AnyElement {
+    let mark = glyph
+        .strip_prefix('@')
+        .and_then(|c| look.ui.programs.of(c).svg());
+    match mark {
+        Some(mark) => svg()
+            .data(mark.as_bytes())
+            .flex_none()
+            .size(look.g(look.ui.programs.mark_size))
+            .text_color(colour)
+            .into_any_element(),
+        None => icon(SharedString::from(glyph.to_owned()))
+            .color(colour)
+            .into_any_element(),
+    }
+}
+
+/// The tile a pane wears in its tab: its state; else the program's own icon (`app_icon`), its mark on its brand
+/// colour, or our glyph on its colour role. `ping` names a pinging state's loop.
+pub fn tile(
+    look: &Look,
+    command: &str,
+    state: Option<&State>,
+    own: Option<Arc<Image>>,
+    ping: impl Into<ElementId>,
+) -> Div {
+    let (r, tb, programs) = (&look.roles, &look.ui.tabs, &look.ui.programs);
+    let program = programs.of(command);
+    let colour = state.map_or(&program.colour, |s| &s.colour);
+    let brand = Rgb::parse(colour);
+    // A brand colour keeps `tileContrast` against the ground, so a black or ground-coloured one still shows.
+    let fill = brand.map_or_else(
+        || r.named(colour),
+        |c| {
+            legible(
+                c,
+                r.ground,
+                r.ink,
+                programs.tile_contrast,
+                look.ui.derive.walk,
+            )
+        },
+    );
+    let ink = match (state, brand) {
+        (None, Some(_)) => [programs.mark_light, r.ground]
+            .into_iter()
+            .max_by(|a, b| contrast(*a, fill).total_cmp(&contrast(*b, fill)))
+            .unwrap_or(r.ground),
+        (None, None) if program.icon == programs.shell.icon => r.ink2,
+        _ => r.ground,
+    };
+    let inner = match state {
+        Some(s) if !s.icon.is_empty() => icon(SharedString::from(s.icon.clone()))
+            .color(hsla(ink))
+            .into_any_element(),
+        Some(s) => div()
+            .relative()
+            .size(px(tb.dot))
+            .when(s.pings, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded_full()
+                        .bg(hsla(ink))
+                        .animate(ping)
+                        .animate_loop(&PING),
+                )
+            })
+            .child(div().relative().size_full().rounded_full().bg(hsla(ink)))
+            .into_any_element(),
+        None => sign(look, &glyph(programs, command), hsla(ink)),
+    };
+    div()
+        .relative()
+        .flex_none()
+        .size(look.g(tb.tile))
+        .rounded(look.g(tb.tile_radius))
+        .corner_shape(CornerShape::Continuous)
+        .bg(hsla(fill))
+        .flex()
+        .items_center()
+        .justify_center()
+        .map(|d| match own.filter(|_| state.is_none()) {
+            Some(image) => d
+                .bg(transparent_black())
+                .child(img(image).size_full().object_fit(ObjectFit::Contain)),
+            None => d.child(inner),
+        })
 }
 
 /// The icons we ship for programs that have their own (the owner's skink). Add a row with its file in `data/apps`.

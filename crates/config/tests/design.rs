@@ -453,6 +453,10 @@ fn every_mark_is_whole() {
     for m in marks {
         assert!(seesaw_config::Rgb::parse(&m.colour).is_some(), "{}", m.name);
         assert!(m.svg().is_some() && !m.view.is_empty(), "{}", m.name);
-        assert!(!m.from.is_empty() && !m.licence.is_empty() && !m.label.is_empty(), "{}", m.name);
+        assert!(
+            !m.from.is_empty() && !m.licence.is_empty() && !m.label.is_empty(),
+            "{}",
+            m.name
+        );
     }
 }
