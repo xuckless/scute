@@ -5818,7 +5818,9 @@ name = "seesaw-kit"
 version = "0.1.0"
 dependencies = [
  "log",
+ "portable-pty",
  "seesaw-config",
+ "seesaw-vt",
  "serde_json",
  "sha2 0.10.9",
 ]

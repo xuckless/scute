@@ -237,3 +237,14 @@ fn installs_the_pinned_tools_for_real() {
     uninstall(&data).expect("uninstall");
     assert!(!data.join("kit").exists());
 }
+
+#[test]
+fn an_oh_my_zsh_theme_picks_its_twin() {
+    let mut kit = Design::defaults().expect("design").shell;
+    let zshrc = "# ZSH_THEME=\"robbyrussell\"\nZSH_THEME=\"agnoster\"\n";
+    assert_eq!(omz_theme(zshrc), Some("agnoster"));
+    assert!(preset(&kit, zshrc).is_some_and(|p| p.contains("\\ue0b0")));
+    assert!(preset(&kit, "ZSH_THEME=robbyrussell").is_none());
+    kit.preset = "seesaw".into();
+    assert!(preset(&kit, zshrc).is_none());
+}

@@ -1013,7 +1013,10 @@ pub struct ShellKit {
     pub card: KitCard,
     /// What each found thing is called, by its id (`ohMyZsh`, `starship`…).
     pub names: BTreeMap<String, String>,
-    /// Starship modules in the order the prompt shows them.
+    /// The prompt Starship draws: `auto` (the Oh My Zsh theme found, if we have its twin, else `seesaw`), `seesaw`
+    /// (`prompt` and `palette` below, coloured by the theme) or a preset in `data/shell/starship` (`agnoster`).
+    pub preset: String,
+    /// Starship modules in the order the `seesaw` prompt shows them.
     pub prompt: Vec<String>,
     /// Starship's colours by part, each a role name (`accent`, `red`…) from the current theme.
     pub palette: BTreeMap<String, String>,

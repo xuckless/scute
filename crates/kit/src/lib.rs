@@ -199,6 +199,30 @@ pub fn platform() -> String {
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }
 
+/// Starship presets that rebuild an Oh My Zsh theme, by the theme's name. Add a row (and a file) to match another.
+const PRESETS: &[(&str, &str)] = &[(
+    "agnoster",
+    include_str!("../../../data/shell/starship/agnoster.toml"),
+)];
+
+/// The Oh My Zsh theme a `.zshrc` sets (`ZSH_THEME="agnoster"`).
+pub fn omz_theme(zshrc: &str) -> Option<&str> {
+    zshrc
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("ZSH_THEME="))
+        .map(|v| v.trim_matches(|c| c == '"' || c == '\''))
+        .next_back()
+}
+
+/// The preset `kit.preset` names; `auto` picks the twin of the Oh My Zsh theme in `zshrc` when there is one.
+pub fn preset(kit: &ShellKit, zshrc: &str) -> Option<&'static str> {
+    let name = match kit.preset.as_str() {
+        "auto" => omz_theme(zshrc).unwrap_or(""),
+        other => other,
+    };
+    PRESETS.iter().find(|p| p.0 == name).map(|p| p.1)
+}
+
 /// Starship's config: the prompt parts in order, and the current theme's roles as its palette.
 pub fn starship_toml(kit: &ShellKit, roles: &Roles) -> String {
     let parts: String = kit.prompt.iter().map(|p| format!("${p}")).collect();
@@ -337,8 +361,15 @@ pub fn install(kit: &ShellKit, roles: &Roles, data: &Path) -> std::io::Result<()
 /// Writes Starship's config again from `roles`: on install and whenever the theme changes. Does nothing without a kit.
 pub fn repaint(kit: &ShellKit, roles: &Roles, data: &Path) -> std::io::Result<()> {
     let dir = data.join(KIT);
+    let home = std::env::var_os("ZDOTDIR")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from);
+    let zshrc = home
+        .and_then(|h| std::fs::read_to_string(h.join(".zshrc")).ok())
+        .unwrap_or_default();
+    let text = preset(kit, &zshrc).map_or_else(|| starship_toml(kit, roles), str::to_owned);
     match dir.exists() {
-        true => std::fs::write(dir.join(STARSHIP_TOML), starship_toml(kit, roles)),
+        true => std::fs::write(dir.join(STARSHIP_TOML), text),
         false => Ok(()),
     }
 }
