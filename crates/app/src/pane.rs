@@ -76,6 +76,8 @@ pub struct TermPane {
     menu_at: Option<Point<Pixels>>,
     /// A button went down over this grid and isn't up yet: its moves and its release are ours, wherever they land.
     pressing: bool,
+    /// Scrolls the view while a selection drag is past the top or bottom edge.
+    _autoscroll: Option<Task<()>>,
     /// Whether the pane had the keys at its last draw, so a change is told to a program that asked (mode 1004).
     had_focus: bool,
     _pump: Task<()>,
@@ -162,6 +164,7 @@ impl TermPane {
             caret_on: true,
             menu_at: None,
             pressing: false,
+            _autoscroll: None,
             had_focus: false,
             _blink: blink,
             place: pane.place.clone(),
@@ -387,6 +390,28 @@ impl TermPane {
             Ok(bytes) if !bytes.is_empty() => self.send(Input::Bytes(bytes)),
             Ok(_) => {}
             Err(e) => log::warn!("pointer: {e:?}"),
+        }
+        // A drag past the top or bottom edge scrolls on its own, a row every 15 ms (libghostty's suggestion), until it
+        // comes back or ends.
+        if self.term.wants_autoscroll() && self._autoscroll.is_none() {
+            self._autoscroll = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(15))
+                        .await;
+                    let more = this.update(cx, |p, cx| {
+                        let more = p.term.autoscroll(p.surface()).unwrap_or(false);
+                        if !more {
+                            p._autoscroll = None;
+                        }
+                        cx.notify();
+                        more
+                    });
+                    if !matches!(more, Ok(true)) {
+                        break;
+                    }
+                }
+            }));
         }
         // A finished selection is the primary selection, as on every Linux terminal.
         if what == Pointer::Up(Press::Left)

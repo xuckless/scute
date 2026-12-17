@@ -39,6 +39,28 @@ fn mark_zsh_prompts(cmd: &mut CommandBuilder) {
     cmd.env("ZDOTDIR", dir);
 }
 
+/// Writes our zsh integration to `~/.local/share/seesaw/shell/zsh` (where a shell Seesaw doesn't start, such as
+/// Rex's, sources it from) and gives the directory; `None` when it can't be written.
+pub fn install_zsh() -> Option<std::path::PathBuf> {
+    const FILES: [(&str, &str); 2] = [
+        (".zshenv", include_str!("../../../data/shell/.zshenv")),
+        ("seesaw.zsh", include_str!("../../../data/shell/seesaw.zsh")),
+    ];
+    let dir = dirs_data()?.join("seesaw/shell/zsh");
+    let written = std::fs::create_dir_all(&dir).and_then(|_| {
+        FILES
+            .iter()
+            .try_for_each(|(name, text)| std::fs::write(dir.join(name), text))
+    });
+    match written {
+        Ok(()) => Some(dir),
+        Err(e) => {
+            log::warn!("zsh integration not written to {}: {e}", dir.display());
+            None
+        }
+    }
+}
+
 /// `$XDG_DATA_HOME`, else `~/.local/share`.
 fn dirs_data() -> Option<std::path::PathBuf> {
     std::env::var_os("XDG_DATA_HOME")

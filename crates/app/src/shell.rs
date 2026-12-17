@@ -20,7 +20,7 @@ use parallax_style::aliases::{LoopExt as _, PING};
 use parallax_style::layout_id::LayoutIdExt as _;
 use parallax_style::transition::{Props, TransitionExt as _};
 use seesaw_config::{Chord, Design, Platform, Rgb, Roles, Side, mix};
-use seesaw_session::{default_socket, open_best};
+use seesaw_session::{default_socket, install_zsh, open_best};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -278,6 +278,8 @@ pub fn fonts(cx: &mut App) {
 
 pub fn open(cx: &mut App) {
     fonts(cx);
+    // The prompt marks a shell Seesaw doesn't start (Rex's) sources from the owner's .zshrc.
+    install_zsh();
     match Design::defaults() {
         Ok(design) => window_for(design, cx),
         Err(e) => log::error!("the bundled design doesn't parse: {e}"),

@@ -525,3 +525,43 @@ fn pointer_selects_and_copies() {
         assert_eq!(!sent.is_empty(), sends, "{name}: sent {sent:?}");
     }
 }
+
+/// A selection dragged past the bottom edge scrolls the view a row per tick and stops wanting to when let go;
+/// dragged inside the grid, it never asks.
+#[test]
+fn selection_drag_autoscrolls() {
+    use seesaw_vt::keys::Mods;
+    use seesaw_vt::{Pointer, Press, Surface};
+    let surface = Surface {
+        cell_w: 10.,
+        cell_h: 20.,
+        width: 200.,
+        height: 100.,
+    };
+    let rows: &[(&str, f32, bool)] = &[("past the bottom", 130., true), ("inside", 50., false)];
+    for (name, y, scrolls) in rows {
+        let mut t = Term::new(20, 5, 100, Replies::Drop).unwrap();
+        for i in 0..30 {
+            t.feed(format!("line {i}\r\n").as_bytes());
+        }
+        t.scroll(-20).unwrap();
+        let top = t.viewport_top();
+        let m = Mods::default();
+        t.pointer(Pointer::Down(Press::Left), (5., 10.), m, surface)
+            .unwrap();
+        t.pointer(Pointer::Move, (5., *y), m, surface).unwrap();
+        assert_eq!(t.wants_autoscroll(), *scrolls, "{name}");
+        for _ in 0..3 {
+            t.autoscroll(surface).unwrap();
+        }
+        assert_eq!(
+            t.viewport_top() > top,
+            *scrolls,
+            "{name}: top {top} -> {}",
+            t.viewport_top()
+        );
+        t.pointer(Pointer::Up(Press::Left), (5., *y), m, surface)
+            .unwrap();
+        assert!(!t.wants_autoscroll(), "{name}: released");
+    }
+}

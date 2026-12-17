@@ -17,7 +17,9 @@ use libghostty_vt::mouse::{
 use libghostty_vt::point::{Coordinate, Point};
 use libghostty_vt::render::{CellIterator, Dirty, RowIterator};
 use libghostty_vt::screen::{CellWide, Screen};
-use libghostty_vt::selection::gesture::{DragEvent, Geometry, Gesture, PressEvent, ReleaseEvent};
+use libghostty_vt::selection::gesture::{
+    Autoscroll, AutoscrollTickEvent, DragEvent, Geometry, Gesture, PressEvent, ReleaseEvent,
+};
 use libghostty_vt::snapshot::Decoder;
 use libghostty_vt::style::Underline;
 use libghostty_vt::terminal::{CursorStyle, ScrollViewport};
@@ -169,6 +171,9 @@ pub struct Term {
     press: PressEvent<'static>,
     drag: DragEvent<'static>,
     release: ReleaseEvent<'static>,
+    tick: AutoscrollTickEvent<'static>,
+    /// Where the pointer was last, and with which keys held, for the autoscroll ticks.
+    last: ((f32, f32), keys::Mods),
     /// The button held down, and whether its press began a selection (else the program got it).
     held: Option<(Press, bool)>,
     born: std::time::Instant,
@@ -197,6 +202,8 @@ impl Term {
             },
             drag: DragEvent::new()?,
             release: ReleaseEvent::new()?,
+            tick: AutoscrollTickEvent::new()?,
+            last: ((0., 0.), keys::Mods::default()),
             held: None,
             born: std::time::Instant::now(),
         })
@@ -384,15 +391,15 @@ impl Term {
     }
 
     /// The cell under a surface point, kept inside the grid so a drag past its edge reaches the nearest cell.
-    fn cell_at(&self, (x, y): (f32, f32), surface: Surface) -> Point {
+    fn cell_at(&self, (x, y): (f32, f32), surface: Surface) -> Coordinate {
         let (cols, rows) = self.size();
         let clamp = |v: f32, cell: f32, n: u16| {
             (v / cell.max(1.)).max(0.).min(f32::from(n.max(1) - 1)) as u16
         };
-        Point::Viewport(Coordinate {
+        Coordinate {
             x: clamp(x, surface.cell_w, cols),
             y: u32::from(clamp(y, surface.cell_h, rows)),
-        })
+        }
     }
 
     /// The pointer over the grid. A left press selects (Ghostty's gestures) unless the program reports the mouse
@@ -406,7 +413,8 @@ impl Term {
     ) -> Result<Vec<u8>> {
         self.sync_mouse(at, mods, surface)?;
         let selecting = !self.mouse_tracking() || mods.shift;
-        let cell = self.cell_at(at, surface);
+        let cell = Point::Viewport(self.cell_at(at, surface));
+        self.last = (at, mods);
         let (x, y) = (f64::from(at.0), f64::from(at.1));
         let mut out = Vec::new();
         let button = |p: Press| match p {
@@ -472,6 +480,43 @@ impl Term {
             }
         }
         Ok(out)
+    }
+
+    fn geometry(&self, surface: Surface) -> Geometry {
+        Geometry {
+            columns: u32::from(self.size().0),
+            cell_width: surface.cell_w.max(1.) as u32,
+            padding_left: 0,
+            screen_height: surface.height.max(1.) as u32,
+        }
+    }
+
+    /// True while a selection drag is past the top or bottom edge and wants the view to scroll: tick
+    /// `autoscroll` (about every 15 ms) until it's false.
+    pub fn wants_autoscroll(&self) -> bool {
+        matches!(self.held, Some((Press::Left, true)))
+            && matches!(
+                self.gesture.autoscroll(&self.term),
+                Ok(Autoscroll::Up | Autoscroll::Down)
+            )
+    }
+
+    /// One autoscroll step: the view scrolls a row and the drag goes on from where the pointer last was. False
+    /// when the drag no longer wants it.
+    pub fn autoscroll(&mut self, surface: Surface) -> Result<bool> {
+        if !self.wants_autoscroll() {
+            return Ok(false);
+        }
+        let ((x, y), mods) = self.last;
+        let cell = self.cell_at((x, y), surface);
+        let geometry = self.geometry(surface);
+        let sel = self
+            .tick
+            .set_position(f64::from(x), f64::from(y))?
+            .set_rectangle(block(mods))?
+            .apply(&mut self.gesture, &self.term, cell, geometry)?;
+        self.term.set_selection(sel)?;
+        Ok(self.wants_autoscroll())
     }
 
     /// What one wheel step at a surface point sends the program, if it wants it: a wheel press and release when it
@@ -730,6 +775,11 @@ impl Term {
             selected,
         }))
     }
+}
+
+/// Alt with Ctrl (or Super) drags a block, as Ghostty does off a Mac.
+fn block(mods: keys::Mods) -> bool {
+    mods.alt && (mods.ctrl || mods.super_)
 }
 
 fn ghostty_mods(mods: keys::Mods) -> GhosttyMods {

@@ -4,6 +4,7 @@
 mod local;
 mod rex;
 
+pub use local::install_zsh;
 pub use rex::default_socket;
 use std::path::PathBuf;
 
