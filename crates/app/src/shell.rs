@@ -2,19 +2,18 @@
 //! tab's panes sit on. Every app key is an action named in `ui.json`; `ACTIONS` maps each name to what it does.
 
 use crate::look::{Look, caps, hsla};
+use crate::menu::{Place, Row};
 use crate::pane::{PaneEvent, TermPane};
 use parallax::gpui::{
-    AnyElement, App, AppContext, BackdropMaterial, Bounds, Context, CornerShape, CustomMaterial,
-    Entity, EntityId, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    Anchor, AnyElement, App, AppContext, Bounds, Context, CornerShape, CustomMaterial, Entity,
+    EntityId, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
     ParentElement, Render, Role, ShaderId, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Task, Window, WindowBounds, WindowOptions, canvas, div, px, size,
 };
 use parallax::icons::icon;
 use parallax::motion::chain::AnimateExt as _;
 use parallax::prelude::*;
-use parallax::widgets::{
-    Button, ButtonVariant, ControlSize, DropdownMenu, MenuItem, Root, Scaffold, Text, WindowChrome,
-};
+use parallax::widgets::{Root, Scaffold, WindowChrome};
 use parallax_style::aliases::{LoopExt as _, PING};
 use parallax_style::layout_id::LayoutIdExt as _;
 use parallax_style::transition::{Props, TransitionExt as _};
@@ -111,6 +110,8 @@ pub struct Seesaw {
     /// Where the tabs are (starts as `ui.json` `tabs.side`; `tabsPlace` moves them).
     side: Side,
     tabs_open: bool,
+    /// The bar menu that's open, if one is.
+    menu: Option<Menu>,
     made: usize,
     /// The frame's material, once registered; `None` draws the frame colour.
     frame_shader: Option<ShaderId>,
@@ -187,8 +188,41 @@ const ACTIONS: &[(&str, &str, &str, Action)] = &[
     }),
 ];
 
+/// The bar's menus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Menu {
+    /// Where the tabs live, new tabs and windows, where the tabs sit.
+    Sessions,
+    /// Every tab by what its program is doing.
+    Activity,
+    /// Every action with its keys.
+    Commands,
+}
+
+/// What a bar button does when pressed: an action, or a menu hung from a corner.
+#[derive(Clone, Copy)]
+enum Press {
+    Act(&'static str),
+    Open(Menu, Anchor),
+}
+
+/// What a menu row does when picked.
+#[derive(Clone, Copy)]
+enum Pick {
+    Act(&'static str),
+    Place(Side),
+    Tab(usize),
+}
+
+/// The order `tabsPlace` moves the tabs through, and what the sessions menu calls each place.
+const PLACES: [(Side, &str); 3] = [
+    (Side::Top, "Tabs on top"),
+    (Side::Left, "Tabs on the left"),
+    (Side::Right, "Tabs on the right"),
+];
+
 /// The order `tabsPlace` moves the tabs through.
-const SIDES: [Side; 3] = [Side::Top, Side::Left, Side::Right];
+const SIDES: [Side; 3] = [PLACES[0].0, PLACES[1].0, PLACES[2].0];
 
 /// A pane header's buttons, right to left as read: (icon, action, label). Each acts on its own pane.
 const UTILITIES: &[(&str, &str, &str)] = &[
@@ -276,6 +310,7 @@ impl Seesaw {
             active: 0,
             side,
             tabs_open: true,
+            menu: None,
             made: 0,
             frame_shader: cx
                 .register_material_shader(include_str!("shaders/frame.wgsl"))
@@ -481,6 +516,91 @@ impl Seesaw {
         }
     }
 
+    /// A menu's rows, from what's true now.
+    fn menu_rows(&self, menu: Menu, cx: &App) -> Vec<Row<Pick>> {
+        let item = |name: &'static str| {
+            ACTIONS
+                .iter()
+                .find(|(n, ..)| *n == name)
+                .map(|(name, label, glyph, _)| Row::Item {
+                    icon: glyph,
+                    label: (*label).into(),
+                    keys: caps(&self.chords, name).join(" "),
+                    on: false,
+                    pick: Pick::Act(name),
+                })
+        };
+        match menu {
+            Menu::Sessions => {
+                let on_rex = self
+                    .tabs
+                    .iter()
+                    .flat_map(|t| t.root.panes())
+                    .any(|p| p.read(cx).via() == "rex");
+                let head = if on_rex { "On Rex" } else { "On this computer" };
+                [
+                    Some(Row::Head(head.into())),
+                    item("newTab"),
+                    item("newWindow"),
+                    Some(Row::Line),
+                ]
+                .into_iter()
+                .flatten()
+                .chain(PLACES.iter().map(|(side, label)| Row::Item {
+                    icon: "",
+                    label: (*label).into(),
+                    keys: String::new(),
+                    on: self.side == *side,
+                    pick: Pick::Place(*side),
+                }))
+                .collect()
+            }
+            Menu::Activity => {
+                let state_of = |t: &Tab| t.focused.read(cx).status.state.clone();
+                let idle = ("", "Idle");
+                STATES
+                    .iter()
+                    .map(|(s, label, ..)| (*s, *label))
+                    .chain([idle])
+                    .flat_map(|(state, label)| {
+                        let known = |s: &str| STATES.iter().any(|(k, ..)| *k == s);
+                        let tabs: Vec<Row<Pick>> = self
+                            .tabs
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, t)| {
+                                let s = state_of(t);
+                                s == state || (state.is_empty() && !known(&s))
+                            })
+                            .map(|(i, t)| Row::Item {
+                                icon: program(&t.focused.read(cx).names().0).1,
+                                label: t.focused.read(cx).names().0.into(),
+                                keys: String::new(),
+                                on: i == self.active,
+                                pick: Pick::Tab(i),
+                            })
+                            .collect();
+                        let head = (!tabs.is_empty()).then(|| Row::Head(label.into()));
+                        head.into_iter().chain(tabs)
+                    })
+                    .collect()
+            }
+            Menu::Commands => ACTIONS.iter().filter_map(|(name, ..)| item(name)).collect(),
+        }
+    }
+
+    fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        match pick {
+            Pick::Act(name) => self.act(name, window, cx),
+            Pick::Place(side) => {
+                (self.side, self.tabs_open) = (side, true);
+                cx.notify()
+            }
+            Pick::Tab(i) => self.select(i, window, cx),
+        }
+    }
+
     fn key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         let m = &k.modifiers;
@@ -551,13 +671,14 @@ impl Seesaw {
                     .pl(g(3.))
                     .pr(g(1.))
                     .child(icon(program.1).color(hsla(r.ink3)))
-                    .child(div().flex_1().min_w_0().child(
-                        Text::body(name).truncate().text_color(hsla(if on {
-                            r.ink
-                        } else {
-                            r.ink2
-                        })),
-                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(hsla(if on { r.ink } else { r.ink2 }))
+                            .child(name),
+                    )
                     .child(div().flex().items_center().gap(px(2.)).children(utilities));
                 let me = pane.clone();
                 div()
@@ -705,21 +826,7 @@ impl Render for Seesaw {
         let wash = |a: f32| tint(r.ink, if light { a * 1.6 } else { a });
         let round = SharedString::from(ui.kind.round.clone());
         let me = cx.entity().downgrade();
-        let shortcut = |action: &str| caps(&self.chords, action).join(" ");
-        // Flat milky frost (the owner's Glassy "Milk"): no bezel, no bending, no rim, no dispersion. Its shadow is
-        // traced by the frame, not drawn here.
-        let milk = |amount: f32| {
-            BackdropMaterial::frosted(24.)
-                .bezel(0.)
-                .ior(1.)
-                .dispersion(0.)
-                .shine(0.)
-                .edge(0.)
-                .shadow(0.)
-                .tint(hsla(mix(r.raised_hover, r.ink, 0.1)))
-                .milk(amount)
-                .fallback(hsla(r.raised))
-        };
+        let milk = |amount: f32| self.look.milk(amount);
 
         // The tabs. Along the top: a row in a frosted well, each a coloured tile and the title, short. Down the side:
         // a list straight on the field. Either way the active one wears the milky pill, which slides between them.
@@ -782,7 +889,7 @@ impl Render for Seesaw {
                         .flex_none()
                         .w(px(1.))
                         .h(g(4.))
-                        .bg(wash(if quiet { 0.14 } else { 0. }))
+                        .bg(wash(if quiet { 0.22 } else { 0. }))
                         .into_any_element(),
                 );
             }
@@ -813,7 +920,10 @@ impl Render for Seesaw {
                     .aria_selected(on)
                     // In the bar a press on a tab picks it; it doesn't move the window.
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(cx.listener(move |s, _, window, cx| s.select(i, window, cx)))
+                    .on_click(cx.listener(move |s, _, window, cx| {
+                        cx.stop_propagation();
+                        s.select(i, window, cx)
+                    }))
                     .when(on, |d| {
                         d.child(
                             div()
@@ -829,16 +939,18 @@ impl Render for Seesaw {
                     })
                     .child(tile)
                     .child(
-                        div().relative().flex_1().min_w_0().child(
-                            Text::body(name)
-                                .truncate()
-                                .text_color(hsla(if on { r.ink } else { r.ink2 }))
-                                .font_weight(if on {
-                                    FontWeight::MEDIUM
-                                } else {
-                                    FontWeight::NORMAL
-                                }),
-                        ),
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(hsla(r.ink).opacity(if on { 1. } else { 0.78 }))
+                            .font_weight(if on {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .child(name),
                     )
                     .child(
                         div()
@@ -866,134 +978,117 @@ impl Render for Seesaw {
             );
         }
 
-        // The bar's buttons: each on a little frost of its own, so it reads over the busy field.
-        let button = |id: &'static str, glyph: &'static str, label: &'static str| {
-            Button::new(id)
-                .variant(ButtonVariant::Ghost)
-                .icon(icon(glyph).color(hsla(r.ink)))
-                .accessibility_label(label)
-                .size(ControlSize::Small)
-                .p_0()
+        // The bar's buttons, our own: each on a little frost of its own, so it reads over the busy field. A press on
+        // one is its own: it neither moves the window nor, pressed twice, zooms it (the bar zooms on any double click
+        // that reaches it). A menu's button stays lit while its menu is open, and the menu hangs from it.
+        let button = |id: &'static str,
+                      glyph: &'static str,
+                      label: &'static str,
+                      press: Press,
+                      cx: &mut Context<Self>| {
+            let open = matches!(press, Press::Open(m, _) if self.menu == Some(m));
+            let menu = match press {
+                Press::Open(m, corner) if open => Some(crate::menu::panel(
+                    "menu",
+                    &self.look,
+                    self.menu_rows(m, cx),
+                    Place::Hang(corner),
+                    {
+                        let me = me.clone();
+                        move |p, window, cx| {
+                            let _ = me.update(cx, |s, cx| s.pick(p, window, cx));
+                        }
+                    },
+                    {
+                        let me = me.clone();
+                        move |_, cx| {
+                            let _ = me.update(cx, |s, cx| {
+                                s.menu = None;
+                                cx.notify()
+                            });
+                        }
+                    },
+                )),
+                _ => None,
+            };
+            let right = matches!(press, Press::Open(_, Anchor::TopRight));
+            div()
+                .id(id)
+                .relative()
                 .flex_none()
-                .w(g(8.))
-                .h(g(8.))
-                .min_w(g(8.))
-                .min_h(g(8.))
+                .size(g(8.))
+                .flex()
+                .items_center()
+                .justify_center()
                 .rounded(g(2.5))
                 .corner_shape(squircle)
                 .backdrop(milk(0.4))
-        };
-        let run = |name: &'static str| {
-            let me = me.clone();
-            move |window: &mut Window, cx: &mut App| {
-                let _ = me.update(cx, |s, cx| s.act(name, window, cx));
-            }
-        };
-        let item = |name: &'static str, label: &'static str, glyph: &'static str| {
-            let row = MenuItem::new(label)
-                .shortcut(shortcut(name))
-                .on_select(run(name));
-            if glyph.is_empty() {
-                row
-            } else {
-                row.leading(move |_, _| icon(glyph))
-            }
-        };
-        let on_rex = self
-            .tabs
-            .iter()
-            .flat_map(|t| t.root.panes())
-            .any(|p| p.read(cx).via() == "rex");
-        let sessions = DropdownMenu::new("sessions")
-            .trigger(button("sessions-button", "sessions", "Sessions"))
-            .accessibility_label("Sessions")
-            .items(
-                [
-                    MenuItem::label(if on_rex { "On Rex" } else { "On this computer" }),
-                    item("newTab", "New tab", "plus"),
-                    item("newWindow", "New window", "window"),
-                    MenuItem::separator(),
-                ]
-                .into_iter()
-                .chain(SIDES.iter().map(|side| {
-                    let label = match side {
-                        Side::Top => "Tabs on top",
-                        Side::Left => "Tabs on the left",
-                        Side::Right => "Tabs on the right",
-                    };
-                    let (me, side) = (me.clone(), *side);
-                    MenuItem::radio(label, self.side == side).on_select(move |_, cx| {
-                        let _ = me.update(cx, |s, cx| {
-                            s.side = side;
-                            s.tabs_open = true;
+                .cursor_pointer()
+                .when(open, |d| d.bg(wash(0.12)))
+                .hover(|d| d.bg(wash(0.08)))
+                .active(|d| d.bg(wash(0.14)))
+                .role(Role::Button)
+                .aria_label(label)
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(cx.listener(move |s, _, window, cx| {
+                    cx.stop_propagation();
+                    match press {
+                        Press::Act(name) => s.act(name, window, cx),
+                        Press::Open(m, _) => {
+                            s.menu = if s.menu == Some(m) { None } else { Some(m) };
                             cx.notify()
-                        });
-                    })
-                })),
-            );
-        // What every tab's program is doing, grouped by its word; a row picks the tab.
-        let mut activity: Vec<MenuItem> = Vec::new();
-        for (state, label, ..) in STATES.iter().chain([&("", "Idle", SHELL.2, "", false)]) {
-            let rows: Vec<MenuItem> = self
-                .tabs
-                .iter()
-                .enumerate()
-                .filter(|(_, t)| {
-                    t.focused.read(cx).status.state == *state
-                        || (state.is_empty()
-                            && !STATES
-                                .iter()
-                                .any(|(s, ..)| *s == t.focused.read(cx).status.state))
-                })
-                .map(|(i, t)| {
-                    let me = me.clone();
-                    MenuItem::radio(t.focused.read(cx).names().0, i == self.active).on_select(
-                        move |window, cx| {
-                            let _ = me.update(cx, |s, cx| s.select(i, window, cx));
-                        },
-                    )
-                })
-                .collect();
-            if !rows.is_empty() {
-                activity.push(MenuItem::label(*label));
-                activity.extend(rows);
-            }
-        }
-        let activity = DropdownMenu::new("activity")
-            .trigger(button("activity-button", "eye", "What your tabs are doing"))
-            .anchor(parallax::gpui::Anchor::TopRight)
-            .accessibility_label("Activity")
-            .items(activity);
-        let commands = DropdownMenu::new("commands")
-            .trigger(button("commands-button", "command", "Commands"))
-            .anchor(parallax::gpui::Anchor::TopRight)
-            .accessibility_label("Commands")
-            .items(
-                ACTIONS
-                    .iter()
-                    .map(|(name, label, glyph, _)| item(name, label, glyph)),
-            );
-        let new_tab = button("new-tab-button", "plus", "New tab")
-            .on_click(cx.listener(|s, _, window, cx| s.new_tab(window, cx)));
-        let toggle = button("tabs-toggle", "sidebar", "Show or hide tabs").on_click(cx.listener(
-            |s, _, _, cx| {
-                s.tabs_open = !s.tabs_open;
-                cx.notify()
-            },
-        ));
+                        }
+                    }
+                }))
+                .child(icon(glyph).color(hsla(r.ink)))
+                .children(menu.map(|m| {
+                    div()
+                        .absolute()
+                        .top(g(9.))
+                        .map(|d| if right { d.right_0() } else { d.left_0() })
+                        .child(m)
+                }))
+                .transition(Props::COLORS, hover.clone())
+                .into_any_element()
+        };
+        let toggle = button(
+            "tabs-toggle",
+            "sidebar",
+            "Show or hide tabs",
+            Press::Act("tabs"),
+            cx,
+        );
+        let sessions = button(
+            "sessions",
+            "sessions",
+            "Sessions",
+            Press::Open(Menu::Sessions, Anchor::TopLeft),
+            cx,
+        );
+        let activity = button(
+            "activity",
+            "eye",
+            "What your tabs are doing",
+            Press::Open(Menu::Activity, Anchor::TopRight),
+            cx,
+        );
+        let commands = button(
+            "commands",
+            "command",
+            "Commands",
+            Press::Open(Menu::Commands, Anchor::TopRight),
+            cx,
+        );
+        let new_tab = button("new-tab", "plus", "New tab", Press::Act("newTab"), cx);
 
         let strip = div()
             .id("tab-strip")
             .flex_1()
             .min_w_0()
             .h(g(8.))
-            .p(px(2.))
             .flex()
             .items_center()
             .gap(px(2.))
-            .rounded(g(2.5))
-            .corner_shape(squircle)
-            .backdrop(milk(0.28))
             .role(Role::TabList)
             .aria_label("Tabs");
         let bar = div()
@@ -1073,6 +1168,13 @@ impl Render for Seesaw {
             .font_family(SharedString::from(ui.kind.text.clone()))
             .text_color(hsla(r.ink))
             .on_key_down(cx.listener(|s, ev: &KeyDownEvent, window, cx| s.key(ev, window, cx)))
+            .capture_key_down(cx.listener(|s, ev: &KeyDownEvent, _, cx| {
+                if s.menu.is_some() && ev.keystroke.key == "escape" {
+                    s.menu = None;
+                    cx.stop_propagation();
+                    cx.notify()
+                }
+            }))
             .child(measure(&self.seen, SEEN_BODY))
             .children(rail)
             .child(pages);

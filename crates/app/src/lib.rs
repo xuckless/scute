@@ -2,5 +2,6 @@
 //! offscreen on the GPU to check pixels.
 
 pub mod look;
+pub mod menu;
 pub mod pane;
 pub mod shell;

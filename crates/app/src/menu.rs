@@ -1,0 +1,178 @@
+//! Our menu: a panel of rows on the same flat milky frost as the bar, sized on the 4 px grid. Its rows are data
+//! (`Row`); what a row does is the caller's value `T`, handed back when it's picked. A press anywhere outside the
+//! panel, or Escape (the caller's), closes it.
+
+use crate::look::{Look, hsla};
+use parallax::gpui::prelude::FluentBuilder as _;
+use parallax::gpui::{
+    Anchor, AnyElement, App, CornerShape, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, Point, Role, SharedString, StatefulInteractiveElement, Styled, Window,
+    anchored, deferred, div, point, px,
+};
+use parallax::icons::icon;
+use std::rc::Rc;
+
+/// A menu's rows, top to bottom.
+pub enum Row<T> {
+    /// A quiet heading over the rows below it.
+    Head(SharedString),
+    /// A hairline between groups.
+    Line,
+    /// A row to pick: its icon (none when empty), its words, its keys, and whether it's the current choice (a check
+    /// where the keys go).
+    Item {
+        icon: &'static str,
+        label: SharedString,
+        keys: String,
+        on: bool,
+        pick: T,
+    },
+}
+
+/// Where the panel goes.
+pub enum Place {
+    /// Hanging from where it is laid out, by this corner (under a bar button).
+    Hang(Anchor),
+    /// With its top-left corner at this window point (where the mouse was right-clicked).
+    At(Point<Pixels>),
+}
+
+const GRID: f32 = 4.;
+const fn g(n: f32) -> Pixels {
+    px(GRID * n)
+}
+
+/// The panel and the layer under it that closes it. `pick` gets the picked row's value; `close` runs on a press
+/// outside the panel.
+pub fn panel<T: Clone + 'static>(
+    id: &'static str,
+    look: &Look,
+    rows: Vec<Row<T>>,
+    place: Place,
+    pick: impl Fn(T, &mut Window, &mut App) + 'static,
+    close: impl Fn(&mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let r = &look.roles;
+    let size = px(look.ui.kind.size);
+    let wash = |a: f32| hsla(r.ink).opacity(if look.light { a * 1.6 } else { a });
+    let squircle = CornerShape::Continuous;
+    let pick = Rc::new(pick);
+    let rows = rows.into_iter().enumerate().map(|(i, row)| match row {
+        Row::Head(words) => div()
+            .h(g(6.))
+            .px(g(2.))
+            .flex()
+            .items_center()
+            .text_size(size - px(1.))
+            .text_color(hsla(r.ink3))
+            .child(words)
+            .into_any_element(),
+        Row::Line => div()
+            .my(g(1.))
+            .mx(g(2.))
+            .h(px(1.))
+            .bg(wash(0.1))
+            .into_any_element(),
+        Row::Item {
+            icon: glyph,
+            label,
+            keys,
+            on,
+            pick: value,
+        } => {
+            let pick = pick.clone();
+            div()
+                .id((id, i))
+                .h(g(7.))
+                .px(g(2.))
+                .flex()
+                .items_center()
+                .gap(g(2.))
+                .rounded(g(2.))
+                .corner_shape(squircle)
+                .cursor_pointer()
+                .hover(|d| d.bg(wash(0.08)))
+                .active(|d| d.bg(wash(0.14)))
+                .role(Role::MenuItem)
+                .aria_label(label.clone())
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    pick(value.clone(), window, cx)
+                })
+                .child(
+                    div()
+                        .flex_none()
+                        .size(g(4.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(!glyph.is_empty(), |d| {
+                            d.child(icon(glyph).color(hsla(r.ink2)))
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(hsla(r.ink))
+                        .when(on, |d| d.font_weight(FontWeight::MEDIUM))
+                        .child(label),
+                )
+                .map(|d| {
+                    if on {
+                        d.child(icon("check").color(hsla(r.accent)))
+                    } else {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .text_size(size - px(1.))
+                                .text_color(hsla(r.ink3))
+                                .child(keys),
+                        )
+                    }
+                })
+                .into_any_element()
+        }
+    });
+    let body = div()
+        .id(id)
+        .occlude()
+        .min_w(g(56.))
+        .max_w(g(90.))
+        .p(g(1.))
+        .flex()
+        .flex_col()
+        .rounded(g(3.))
+        .corner_shape(squircle)
+        .backdrop(look.milk(0.72))
+        .text_size(size)
+        .role(Role::Menu)
+        .children(rows);
+    let hang = anchored().snap_to_window_with_margin(g(2.));
+    let hang = match place {
+        Place::Hang(corner) => hang.anchor(corner),
+        Place::At(at) => hang.position(at),
+    };
+    // Under the panel, the whole window: a press there (either button) closes the menu and goes nowhere else.
+    let close = Rc::new(close);
+    let shut = |close: Rc<dyn Fn(&mut Window, &mut App)>| {
+        move |_: &parallax::gpui::MouseDownEvent, window: &mut Window, cx: &mut App| {
+            cx.stop_propagation();
+            close(window, cx)
+        }
+    };
+    let scrim = anchored().position(point(px(0.), px(0.))).child(
+        div()
+            .id((id, usize::MAX))
+            .w(px(1e5))
+            .h(px(1e5))
+            .occlude()
+            .on_mouse_down(MouseButton::Left, shut(close.clone()))
+            .on_mouse_down(MouseButton::Right, shut(close)),
+    );
+    div()
+        .child(deferred(scrim).with_priority(1))
+        .child(deferred(hang.child(body)).with_priority(2))
+        .into_any_element()
+}

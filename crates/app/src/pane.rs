@@ -2,6 +2,7 @@
 //! columns with GPUI's text system, and put shown things (pictures) over the rows `see` reserved for them.
 
 use crate::look::{Look, caps, hsla, to_vt, vt};
+use crate::menu::{Place, Row};
 use base64::Engine as _;
 use parallax::gpui::{
     App, Bounds, Context, EventEmitter, FocusHandle, FontStyle, FontWeight, Hsla, IntoElement,
@@ -9,11 +10,9 @@ use parallax::gpui::{
     SharedString, Size, StrikethroughStyle, Styled, StyledImage, Task, TextAlign, TextRun,
     UnderlineStyle, Window, canvas, div, fill, img, point, px, size,
 };
-use parallax::icons::icon;
 use parallax::motion::{Curves, Timing};
 use parallax::prelude::*;
 use parallax::widgets::Space;
-use parallax::widgets::{ContextMenu, MenuItem};
 use seesaw_config::Chord;
 use seesaw_config::see::{Kind as ShowKind, Show};
 use seesaw_session::{Answers, Input, Output, Pane};
@@ -72,6 +71,8 @@ pub struct TermPane {
     shown: Vec<Shown>,
     /// The caret's half of its blink: shown or not. Output brings it back at once.
     caret_on: bool,
+    /// Where the right-click menu is open, if it is.
+    menu_at: Option<Point<Pixels>>,
     _pump: Task<()>,
     _blink: Task<()>,
 }
@@ -87,8 +88,8 @@ const CARETS: &[(&str, CursorShape)] = &[
 
 /// The pane's right-click menu: (label, action, icon); an empty label is a separator. Add a row to add an item; its
 /// shortcut comes from the action's binding in `ui.json`.
+/// (Copy joins it when the grid has a selection to copy.)
 const MENU: &[(&str, &str, &str)] = &[
-    ("Copy", "copy", "copy"),
     ("Paste", "paste", "paste"),
     ("", "", ""),
     ("New tab", "newTab", "plus"),
@@ -154,6 +155,7 @@ impl TermPane {
         Self {
             term,
             caret_on: true,
+            menu_at: None,
             _blink: blink,
             place: pane.place.clone(),
             pane,
@@ -540,9 +542,42 @@ impl Render for TermPane {
             })
             .collect::<Vec<_>>();
 
-        let menu_this = cx.entity().downgrade();
-        let chords = self.chords.clone();
-        let area = self.area;
+        let me = cx.entity().downgrade();
+        let menu = self.menu_at.map(|at| {
+            let rows = MENU
+                .iter()
+                .map(|(label, action, glyph)| match *label {
+                    "" => Row::Line,
+                    _ => Row::Item {
+                        icon: glyph,
+                        label: (*label).into(),
+                        keys: caps(&self.chords, action).join(" "),
+                        on: false,
+                        pick: *action,
+                    },
+                })
+                .collect();
+            let (pick, close) = (me.clone(), me.clone());
+            crate::menu::panel(
+                "pane-menu",
+                &self.look,
+                rows,
+                Place::At(at),
+                move |action, _, cx| {
+                    let _ = pick.update(cx, |p, cx| {
+                        p.menu_at = None;
+                        cx.emit(PaneEvent::Action(action));
+                        cx.notify()
+                    });
+                },
+                move |_, cx| {
+                    let _ = close.update(cx, |p, cx| {
+                        p.menu_at = None;
+                        cx.notify()
+                    });
+                },
+            )
+        });
         div()
             .id("pane")
             .track_focus(&self.focus)
@@ -558,6 +593,15 @@ impl Render for TermPane {
                 MouseButton::Left,
                 cx.listener(|p, _, window, cx| window.focus(&p.focus, cx)),
             )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|p, ev: &parallax::gpui::MouseDownEvent, window, cx| {
+                    window.focus(&p.focus, cx);
+                    p.menu_at = Some(ev.position);
+                    cx.notify()
+                }),
+            )
+            .children(menu)
             .child(
                 div()
                     .relative()
@@ -580,30 +624,6 @@ impl Render for TermPane {
                         )
                         .absolute()
                         .inset_0(),
-                    )
-                    // The right-click region over the whole grid. Parallax's ContextMenu ignores styles on itself
-                    // (TODO.md, Parallax asks), so its child carries the size: the area measured last frame.
-                    .child(
-                        div().absolute().inset_0().child(
-                            ContextMenu::new("pane-menu")
-                                .accessibility_label("Terminal")
-                                .items(MENU.iter().map(|(label, action, glyph)| {
-                                    if label.is_empty() {
-                                        return MenuItem::separator();
-                                    }
-                                    let me = menu_this.clone();
-                                    MenuItem::new(*label)
-                                        .leading(move |_, _| icon(*glyph))
-                                        .shortcut(caps(&chords, action).join(" "))
-                                        .disabled(*action == "copy") // no selection yet
-                                        .on_select(move |_, cx| {
-                                            let _ = me.update(cx, |_, cx| {
-                                                cx.emit(PaneEvent::Action(action))
-                                            });
-                                        })
-                                }))
-                                .child(div().w(area.width).h(area.height)),
-                        ),
                     )
                     .children(pictures),
             )

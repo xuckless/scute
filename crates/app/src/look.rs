@@ -3,13 +3,14 @@
 //! ours wear one theme.
 
 use parallax::gpui::{
-    App, Font, FontFallbacks, FontStyle, FontWeight, Hsla, LineCap, LineJoin, font, px, rgb,
+    App, BackdropMaterial, Font, FontFallbacks, FontStyle, FontWeight, Hsla, LineCap, LineJoin,
+    font, px, rgb,
 };
 use parallax::motion::curves::Cubic;
 use parallax::motion::{Timing, Transition};
 use parallax::platform::behaviour::current_behaviour;
 use parallax::widgets::theme::{Appearance, Theme};
-use seesaw_config::{Chord, Design, Icons, Rgb, Roles, Ui};
+use seesaw_config::{Chord, Design, Icons, Rgb, Roles, Ui, mix};
 use std::time::Duration;
 
 /// The bundled mono face first, then the usual fallbacks (Parallax's `mono_families` is a static list).
@@ -63,6 +64,22 @@ impl Look {
         }
     }
 
+    /// Flat milky frost (the owner's Glassy "Milk"): no bezel, no bending, no rim, no dispersion, no shadow of its
+    /// own (the frame traces shadows). `amount` is how milky.
+    pub fn milk(&self, amount: f32) -> BackdropMaterial {
+        let r = &self.roles;
+        BackdropMaterial::frosted(24.)
+            .bezel(0.)
+            .ior(1.)
+            .dispersion(0.)
+            .shine(0.)
+            .edge(0.)
+            .shadow(0.)
+            .tint(hsla(mix(r.raised_hover, r.ink, 0.1)))
+            .milk(amount)
+            .fallback(hsla(r.raised))
+    }
+
     /// Parallax's own theme, with our roles in its colour tokens.
     pub fn apply(&self, cx: &mut App) {
         let Ok(behaviour) = current_behaviour() else {
@@ -94,7 +111,8 @@ impl Look {
         c.secondary_active = hsla(r.hover);
         c.muted = hsla(r.well);
         c.muted_foreground = hsla(r.ink2);
-        c.accent = hsla(r.hover);
+        // Highlights are a wash of ink, not a tile: they sit on frost and on the field alike.
+        c.accent = hsla(r.ink).opacity(if self.light { 0.12 } else { 0.08 });
         c.accent_foreground = hsla(r.ink);
         c.danger = hsla(r.red);
         // No drawn borders from the look: Parallax's title bar draws its seam in this token, and our surfaces draw
@@ -118,6 +136,23 @@ impl Look {
         theme.motion.indicator = crisp(m.moving);
         theme.motion.open = crisp(m.open);
         theme.motion.close = crisp(m.close);
+        // What Parallax still draws for us (the window controls) is sized for a pointer on our 4 px grid.
+        let grid = |n: f32| px(4. * n);
+        for (metrics, (h, pad)) in
+            theme
+                .size
+                .controls
+                .iter_mut()
+                .zip([(6., 1.5), (7., 2.), (8., 3.)])
+        {
+            (metrics.height, metrics.padding_x) = (grid(h), grid(pad));
+            (metrics.gap, metrics.icon_size) = (grid(2.), grid(4.));
+        }
+        theme.size.min_touch_target = grid(7.);
+        theme.size.overlay_offset = grid(1.);
+        theme.radius.sm = grid(2.);
+        theme.radius.md = grid(2.5);
+        theme.radius.lg = grid(3.);
         theme.text.font_family = Some(self.ui.kind.text.clone().into());
         theme.text.mono_families = MONO;
         // A terminal wants its rows: a slimmer bar than GNOME's 46 px header.
@@ -175,6 +210,7 @@ pub fn caps(chords: &[(String, Chord)], action: &str) -> Vec<String> {
     CAPS.iter()
         .filter(|(on, _)| on(chord))
         .map(|(_, cap)| (*cap).to_owned())
-        .chain([chord.key.to_uppercase()])
+        // A key's name as written on its cap: a letter as one capital, a word in sentence case ("Tab", "Enter").
+        .chain([chord.key[..1].to_uppercase() + &chord.key[1..]])
         .collect()
 }
