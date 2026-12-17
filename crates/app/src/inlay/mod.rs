@@ -84,6 +84,8 @@ pub enum Do {
     Fail(String),
     /// The corner film was clicked: back to where it is in the scrollback.
     Return,
+    /// A page went to another address (a link was followed).
+    Went(String),
 }
 
 /// The rows of a shown thing's menu.
@@ -242,6 +244,13 @@ impl Shown {
         match what {
             Do::Load => self.load(&look.ui.inlay),
             Do::Return => return Effect::Reveal(self.row),
+            Do::Went(url) => {
+                let here = format!("file://{}", self.show.src);
+                if url != self.show.src && url != here {
+                    self.show.argv = seesaw_config::see::with_source(&self.show.argv, &url);
+                    self.show.src = url;
+                }
+            }
             Do::Close => self.hand = Hand::Idle,
             Do::Menu(at) => self.hand = Hand::Menu(at),
             Do::Size(at) => {

@@ -1339,10 +1339,16 @@ impl Render for TermPane {
                     p.key(&ev.keystroke, Stroke::Release, cx)
                 }
             }))
-            // A web page in the grid keeps the keys until Ctrl+Shift+Esc gives them back.
+            // A page in the grid keeps the keys until `keys.releaseKeys` gives them back to the grid.
             .capture_key_down(cx.listener(|p, ev: &KeyDownEvent, window, cx| {
-                let m = &ev.keystroke.modifiers;
-                if ev.keystroke.key == "escape" && m.control && m.shift {
+                let (k, m) = (&ev.keystroke, &ev.keystroke.modifiers);
+                let release = p.chords.iter().any(|(name, c)| {
+                    name == "releaseKeys"
+                        && (c.ctrl, c.shift, c.alt, c.super_)
+                            == (m.control, m.shift, m.alt, m.platform)
+                        && c.key == k.key
+                });
+                if release {
                     window.focus(&p.focus, cx);
                     cx.stop_propagation();
                 }
