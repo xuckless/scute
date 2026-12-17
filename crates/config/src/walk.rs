@@ -45,6 +45,10 @@ pub struct Meta {
     pub map: bool,
     /// Left out of the pane.
     pub hidden: bool,
+    /// Keys an object may hold but ships without, with the value each starts from when set (the field's shape).
+    pub offer: Map<String, Value>,
+    /// A group shown as one row until pressed open (a theme).
+    pub folded: bool,
 }
 
 /// A section in the pane's rail.
@@ -67,6 +71,8 @@ pub struct Settings {
     /// Shortcut groups, in order: (name, the actions in it). An action in none goes under `general`.
     pub groups: Vec<(String, Vec<String>)>,
     pub general: String,
+    /// Paths listed first in their section, in this order (what a person looks for first).
+    pub first: Vec<String>,
 }
 
 /// One line of the pane.
@@ -79,6 +85,8 @@ pub struct Row {
     pub meta: Meta,
     /// The plain name shown.
     pub name: String,
+    /// Its value as walked: the file's, or the offered start for a key the file doesn't hold.
+    pub value: Value,
 }
 
 impl Settings {
@@ -138,15 +146,21 @@ impl Settings {
             }
             _ => Kind::Text,
         });
+        let offered = meta.offer.clone();
         out.push(Row {
             path: path.to_owned(),
             depth,
             kind,
             meta,
             name,
+            value: value.clone(),
         });
         let kids: Vec<(String, &Value)> = match (kind, value) {
-            (Kind::Group, Value::Object(m)) => m.iter().map(|(k, v)| (k.clone(), v)).collect(),
+            (Kind::Group, Value::Object(m)) => m
+                .iter()
+                .chain(offered.iter().filter(|(k, _)| !m.contains_key(*k)))
+                .map(|(k, v)| (k.clone(), v))
+                .collect(),
             (Kind::List, Value::Array(a)) => a
                 .iter()
                 .enumerate()
@@ -253,7 +267,11 @@ mod tests {
                 // An empty map takes new keys.
                 let row = rows.iter().find(|r| r.path == path);
                 assert!(
-                    hidden || whole || row.is_some_and(|r| r.kind != Kind::Group || r.meta.map),
+                    hidden
+                        || whole
+                        || row.is_some_and(|r| r.kind != Kind::Group
+                            || r.meta.map
+                            || !r.meta.offer.is_empty()),
                     "{path} has no control"
                 );
             }
@@ -269,7 +287,8 @@ mod tests {
         let kind = |p: &str| rows.iter().find(|r| r.path == p).map(|r| r.kind);
         let table = [
             ("ui/type/size", Kind::Number),
-            ("ui/tabs/lastLine", Kind::Switch),
+            ("ui/window/blur", Kind::Switch),
+            ("ui/backdrop/field/ramp", Kind::Number),
             ("ui/tabs/side", Kind::Choice),
             ("ui/motion/out", Kind::Bezier),
             ("ui/keys/newTab", Kind::Key),

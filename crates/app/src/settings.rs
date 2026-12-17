@@ -80,6 +80,8 @@ pub struct Settings {
     /// Why a row's last change was refused, or what it costs; quiet, on the row.
     notes: HashMap<String, String>,
     fonts: Vec<String>,
+    /// Folded groups pressed open (`folded` in settings.json).
+    open: std::collections::HashSet<String>,
     scroll: ScrollHandle,
     _subs: Vec<Subscription>,
 }
@@ -139,6 +141,7 @@ impl Settings {
             found: None,
             notes: HashMap::new(),
             fonts,
+            open: Default::default(),
             scroll: ScrollHandle::new(),
             _subs: subs,
         }
@@ -325,10 +328,23 @@ impl Settings {
                 self.meta.walk(file, &now)
             })
             .map(|row| {
+                // A key the file doesn't hold (offered by settings.json) is as shipped until it's set.
                 let (now, shipped) = live::value(cx, &row.path);
-                let now = now.cloned().unwrap_or(Value::Null);
-                (row, now, shipped.cloned())
+                let held = now.is_some();
+                let now = now.cloned().unwrap_or_else(|| row.value.clone());
+                let shipped = shipped.cloned().or_else(|| (!held).then(|| now.clone()));
+                (row, now, shipped)
             })
+            .collect::<Vec<_>>()
+            .into_iter()
+            // What a person looks for first goes first (`first` in settings.json).
+            .enumerate()
+            .map(|(i, r)| {
+                let at = self.meta.first.iter().position(|p| *p == r.0.path);
+                (at.map_or(i + self.meta.first.len(), |a| a), r)
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+            .into_values()
             .collect()
     }
 
@@ -409,6 +425,7 @@ impl Settings {
                             .iter()
                             .map(|t| t.name.clone())
                             .collect(),
+                        Some("@icons") => live::design(cx).icons.draw.keys().cloned().collect(),
                         Some("@looks") => parallax_looks::LOOKS
                             .iter()
                             .map(|(n, _)| (*n).to_owned())
@@ -418,7 +435,11 @@ impl Settings {
                     let rows = choices
                         .into_iter()
                         .map(|c| MenuRow::Item {
-                            icon: "",
+                            icon: if row.meta.choices.first().is_some_and(|c| c == "@icons") {
+                                c.clone().into()
+                            } else {
+                                "".into()
+                            },
                             label: if row.kind == Kind::Font {
                                 c.clone().into()
                             } else {
@@ -693,6 +714,17 @@ impl Settings {
             .child(control)
             .children(wear)
             .child(div().flex().items_center().children(tools));
+        if row.meta.folded {
+            let path = path.clone();
+            line = line
+                .cursor_pointer()
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    if !s.open.remove(&path) {
+                        s.open.insert(path.clone());
+                    }
+                    cx.notify()
+                }));
+        }
         if let Some(help) = row.meta.help.clone() {
             let look = look.clone();
             line = line.tooltip(move |_, cx| -> AnyView {
@@ -886,13 +918,17 @@ impl Settings {
         let r = &look.roles;
         let design = live::design(cx);
         let platform = Platform::current();
-        let mut names: Vec<(String, String, &'static str)> = crate::shell::ACTIONS
+        // Every action, as ui.json `actions` names it when it does; then any other name bound in `keys`.
+        let mut names: Vec<(String, String, String)> = crate::shell::ACTIONS
             .iter()
-            .map(|(n, label, glyph, _)| ((*n).to_owned(), (*label).to_owned(), *glyph))
+            .map(|(n, label, glyph, _)| match design.ui.actions.get(*n) {
+                Some(a) => ((*n).to_owned(), a.label.clone(), a.icon.clone()),
+                None => ((*n).to_owned(), (*label).to_owned(), (*glyph).to_owned()),
+            })
             .collect();
         for name in design.ui.keys.keys() {
             if !names.iter().any(|(n, ..)| n == name) {
-                names.push((name.clone(), words(name), ""));
+                names.push((name.clone(), words(name), String::new()));
             }
         }
         let group_of = |name: &str| {
@@ -1068,7 +1104,10 @@ impl Settings {
                                 .items_center()
                                 .justify_center()
                                 .when(!glyph_name.is_empty(), |d| {
-                                    d.child(icon(*glyph_name).color(hsla(r.ink2)))
+                                    d.child(
+                                        icon(SharedString::from(glyph_name.clone()))
+                                            .color(hsla(r.ink2)),
+                                    )
                                 }),
                         )
                         .child(div().flex_1().min_w_0().truncate().child(label.clone()))
@@ -1461,7 +1500,18 @@ impl Render for Settings {
         let show_keys = searching || self.found.is_some() || self.section == SHORTCUTS;
         if self.found.is_none() {
             let mut last_section = String::new();
+            let mut folded: Option<String> = None;
             for (i, (row, now, shipped)) in all.iter().enumerate() {
+                // Inside a group still folded: shown only by a search.
+                if !searching
+                    && folded
+                        .as_ref()
+                        .is_some_and(|f| row.path.starts_with(&format!("{f}/")))
+                {
+                    continue;
+                }
+                folded =
+                    (row.meta.folded && !self.open.contains(&row.path)).then(|| row.path.clone());
                 let section = self.meta.section(&row.path).to_owned();
                 if section == SHORTCUTS || row.path == section {
                     continue;

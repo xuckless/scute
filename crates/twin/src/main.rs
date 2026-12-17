@@ -25,7 +25,12 @@ fn main() -> anyhow::Result<()> {
         let all: serde_json::Map<String, serde_json::Value> = design
             .themes
             .iter()
-            .map(|t| Ok((t.name.clone(), serde_json::to_value(t.roles())?)))
+            .map(|t| {
+                Ok((
+                    t.name.clone(),
+                    serde_json::to_value(t.roles(&design.ui.derive))?,
+                ))
+            })
             .collect::<Result<_, serde_json::Error>>()?;
         println!("{}", serde_json::Value::Object(all));
         return Ok(());
