@@ -5776,6 +5776,7 @@ dependencies = [
  "imagesize",
  "libc",
  "seesaw-config",
+ "serde_json",
 ]
 
 [[package]]
