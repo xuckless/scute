@@ -2,11 +2,13 @@
 //! rows of styled runs. libghostty types are `!Send`, so a `Term` lives on the thread that draws it.
 
 pub mod keys;
+pub mod links;
 pub mod scan;
 
 use libghostty_vt::color::{Palette, Rgb as GhosttyRgb};
 use libghostty_vt::effect::{
-    ClipboardLocation, ClipboardWrite, ClipboardWriteError, DesktopNotification, OnBell,
+    ClipboardLocation, ClipboardMime, ClipboardRead, ClipboardReadError, ClipboardReplyContent,
+    ClipboardWrite, ClipboardWriteError, DesktopNotification, OnBell, OnClipboardRead,
     OnClipboardWrite, OnColorScheme, OnDesktopNotification, OnProgressReport, OnPtyWrite,
     OnPwdChanged, OnRenderHold, OnSize, OnTitleChanged, OnXtversion, ProgressReport, ProgressState,
     Replied,
@@ -20,16 +22,18 @@ use libghostty_vt::mouse::{
     Action as MouseAction, Button, Encoder as MouseEncoder, EncoderSize, Event as MouseEvent,
     Position,
 };
+use libghostty_vt::paste::{Options as PasteOptions, Source as PasteSource};
 use libghostty_vt::point::{Coordinate, Point, Space};
 use libghostty_vt::render::{CellIterator, Dirty, RowIterator};
 use libghostty_vt::report::{ColorScheme, SizeReportSize};
 use libghostty_vt::screen::{CellWide, Screen};
+use libghostty_vt::search::{MatchBuffer, Search};
 use libghostty_vt::selection::gesture::{
     Autoscroll, AutoscrollTickEvent, DragEvent, Geometry, Gesture, PressEvent, ReleaseEvent,
 };
 use libghostty_vt::snapshot::Decoder;
 use libghostty_vt::style::Underline;
-use libghostty_vt::terminal::{CursorStyle, ScrollViewport};
+use libghostty_vt::terminal::{CompressionMode, CursorStyle, ScrollViewport};
 use libghostty_vt::{RenderState, Terminal};
 use scan::{Kind, Piece, Scanner};
 
@@ -161,12 +165,58 @@ pub enum Progress {
     Done,
 }
 
-/// What a program may do with the clipboard (trust.json `clipboard_write`), set by the app.
+/// Whether a program may do something the person is asked about (trust.json `clipboard_write`, `clipboard_read`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ClipboardWrites {
+pub enum Leave {
     Allow,
     #[default]
     Deny,
+}
+
+/// How a terminal is set up, kept so a terminal restored from a snapshot is set up the same as a new one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Setup {
+    /// Most rows kept above the screen, and most bytes they may take (`None`: libghostty's default).
+    pub scrollback: usize,
+    pub scrollback_bytes: Option<usize>,
+    /// The program's default colours: ink, ground, cursor, the 16 ANSI colours.
+    pub colors: Option<(Rgb, Rgb, Rgb, [Rgb; 16])>,
+    pub dark: bool,
+    pub writes: Leave,
+    pub reads: Leave,
+    /// The name programs see in TERM-style queries (XTGETTCAP).
+    pub terminfo: String,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            scrollback: 10_000,
+            scrollback_bytes: None,
+            colors: None,
+            dark: true,
+            writes: Leave::Deny,
+            reads: Leave::Deny,
+            terminfo: "xterm-256color".into(),
+        }
+    }
+}
+
+/// Where to move the view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scroll {
+    Prompts(isize),
+    Rows(isize),
+    Row(usize),
+    Top,
+    Bottom,
+}
+
+/// What a paste did: bytes for the program, or nothing yet because the text could run commands and wants a yes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pasted {
+    Bytes(Vec<u8>),
+    Unsafe,
 }
 
 /// What libghostty hands back while it parses: our one effect handler, every effect we use registered on it.
@@ -176,17 +226,24 @@ struct Effects {
     keep_replies: bool,
     /// Since when the program has held the screen (mode 2026); drawing waits for it, a second at most.
     held: Option<std::time::Instant>,
+    /// A paste is being written: its bytes are kept whoever answers queries.
+    pasting: bool,
     size: SizeReportSize,
     dark: bool,
-    clipboard: ClipboardWrites,
+    writes: Leave,
+    reads: Leave,
+    /// What a clipboard read gets: the app keeps it current (the text being pasted, or the clipboard when reads
+    /// are allowed).
+    clip: String,
     news: Vec<News>,
 }
 
 impl Effects {
-    fn new(keep_replies: bool) -> Self {
+    fn new(keep_replies: bool, setup: &Setup) -> Self {
         Self {
             replies: Vec::new(),
             keep_replies,
+            pasting: false,
             held: None,
             size: SizeReportSize {
                 rows: 0,
@@ -194,8 +251,10 @@ impl Effects {
                 cell_width: 0,
                 cell_height: 0,
             },
-            dark: true,
-            clipboard: ClipboardWrites::Deny,
+            dark: setup.dark,
+            writes: setup.writes,
+            reads: setup.reads,
+            clip: String::new(),
             news: Vec::new(),
         }
     }
@@ -203,7 +262,7 @@ impl Effects {
 
 impl OnPtyWrite for Effects {
     fn on_pty_write<'t>(&mut self, _: &'t Terminal<'_>, data: &'t [u8]) {
-        if self.keep_replies {
+        if self.keep_replies || self.pasting {
             self.replies.extend_from_slice(data);
         }
     }
@@ -276,7 +335,7 @@ impl OnClipboardWrite for Effects {
         _: &'t Terminal<'_>,
         write: ClipboardWrite<'t>,
     ) -> Replied {
-        if self.clipboard == ClipboardWrites::Deny {
+        if self.writes == Leave::Deny {
             return write.reply(Err(ClipboardWriteError::Denied)).finish();
         }
         let text = write
@@ -296,6 +355,24 @@ impl OnClipboardWrite for Effects {
 /// tracked grid reference). It is gone once its row is: trimmed off the top, cleared, or the terminal replaced.
 pub struct Anchor(TrackedGridRef<'static>);
 
+impl OnClipboardRead for Effects {
+    /// A read after a paste event carries its grant (the person pasted); any other only when trust allows it.
+    fn on_clipboard_read<'t>(&mut self, _: &'t Terminal<'_>, read: ClipboardRead<'t>) -> Replied {
+        if !read.granted() && self.reads == Leave::Deny {
+            return read.reply(Err(ClipboardReadError::Denied)).finish();
+        }
+        let clip = std::mem::take(&mut self.clip);
+        let replied = read
+            .reply(Ok(&[ClipboardReplyContent::new(
+                b"text/plain",
+                clip.as_bytes(),
+            )]))
+            .finish();
+        self.clip = clip;
+        replied
+    }
+}
+
 /// Where the stream is: a Rex stream opens with a Ghostty snapshot, held until it is whole.
 enum Stage {
     /// The first bytes, held until they show whether a snapshot comes, and if so until it decodes.
@@ -314,8 +391,11 @@ pub struct Term {
     cells: CellIterator<'static>,
     scanner: Scanner,
     replies: Replies,
-    scrollback: usize,
+    setup: Setup,
     stage: Stage,
+    /// The find bar's search over the scrollback, while it's open, and the matches read for drawing.
+    search: Option<Search<'static>>,
+    found: MatchBuffer,
     keys: Encoder<'static>,
     mouse: MouseEncoder<'static>,
     pointer: MouseEvent<'static>,
@@ -335,15 +415,21 @@ pub struct Term {
 
 impl Term {
     pub fn new(cols: u16, rows: u16, scrollback: usize, replies: Replies) -> Result<Self> {
+        let setup = Setup {
+            scrollback,
+            ..Setup::default()
+        };
         Ok(Self {
-            term: Self::prepare(Terminal::new(cols, rows)?, scrollback, replies)?,
+            term: configure(Terminal::new(cols, rows)?, &setup, replies)?,
             render: RenderState::new()?,
             rows: RowIterator::new()?,
             cells: CellIterator::new()?,
             scanner: Scanner::new(None),
             replies,
-            scrollback,
+            setup,
             stage: Stage::Opening(Vec::new()),
+            search: None,
+            found: MatchBuffer::new(),
             keys: Encoder::new()?,
             mouse: MouseEncoder::new()?,
             pointer: MouseEvent::new()?,
@@ -361,28 +447,6 @@ impl Term {
             held: None,
             born: std::time::Instant::now(),
         })
-    }
-
-    fn prepare(
-        mut term: Terminal<'static>,
-        scrollback: usize,
-        replies: Replies,
-    ) -> Result<Terminal<'static>> {
-        term.set_scrollback_max_lines(Some(scrollback))?;
-        term.set_terminfo_name("xterm-256color")?;
-        term.register_effects(Effects::new(replies == Replies::Send))?
-            .with_on_pty_write()?
-            .with_on_render_hold()?
-            .with_on_size()?
-            .with_on_color_scheme()?
-            .with_on_xtversion()?
-            .with_on_title_changed()?
-            .with_on_pwd_changed()?
-            .with_on_bell()?
-            .with_on_desktop_notification()?
-            .with_on_progress_report()?
-            .with_on_clipboard_write()?;
-        Ok(term)
     }
 
     /// The Rex data connection's nonce, from its WELCOME. Rex messages with any other nonce are dropped.
@@ -420,9 +484,10 @@ impl Term {
         });
         match decoded {
             // The snapshot carries the server's size; Rex follows with a resize message and we send ours.
-            Ok((term, used)) => match Self::prepare(term, self.scrollback, self.replies) {
+            Ok((term, used)) => match configure(term, &self.setup, self.replies) {
                 Ok(t) => {
                     self.term = t;
+                    self.search = None;
                     (Stage::Live, held.get(used..).unwrap_or_default().to_vec())
                 }
                 Err(_) => (Stage::Live, Vec::new()),
@@ -527,6 +592,7 @@ impl Term {
     /// Light or dark, for programs that ask (CSI ? 996 n). One that subscribed (mode 2031) is told of a change at
     /// once: the bytes to send it.
     pub fn set_dark(&mut self, dark: bool) -> Result<Vec<u8>> {
+        self.setup.dark = dark;
         let changed = self
             .effects()
             .is_some_and(|e| std::mem::replace(&mut e.dark, dark) != dark);
@@ -543,10 +609,13 @@ impl Term {
         Ok(buf[..n].to_vec())
     }
 
-    /// Whether programs may put text on the clipboard (trust.json `clipboard_write`).
-    pub fn set_clipboard(&mut self, writes: ClipboardWrites) {
+    /// Whether programs may write and read the clipboard (trust.json `clipboard_write`, `clipboard_read`).
+    pub fn set_clipboard(&mut self, writes: Leave, reads: Leave) {
+        self.setup.writes = writes;
+        self.setup.reads = reads;
         if let Some(e) = self.effects() {
-            e.clipboard = writes;
+            e.writes = writes;
+            e.reads = reads;
         }
     }
 
@@ -840,50 +909,214 @@ impl Term {
         Ok(out)
     }
 
-    /// The colours a program gets when it doesn't choose: the theme's ink, ground, cursor and 16 ANSI colours.
-    /// The other 240 are xterm's cube and grey ramp, as every terminal has them.
+    /// The colours a program gets when it doesn't choose (kept for a snapshot restore).
     pub fn set_colors(&mut self, fg: Rgb, bg: Rgb, cursor: Rgb, ansi: [Rgb; 16]) -> Result<()> {
-        let g = |c: Rgb| GhosttyRgb {
-            r: c.0,
-            g: c.1,
-            b: c.2,
-        };
-        let mut palette = [GhosttyRgb::default(); 256];
-        for (i, slot) in palette.iter_mut().enumerate() {
-            *slot = match i {
-                0..16 => g(ansi[i]),
-                16..232 => {
-                    let n = i - 16;
-                    let level = |v: usize| if v == 0 { 0 } else { (55 + v * 40) as u8 };
-                    GhosttyRgb {
-                        r: level(n / 36),
-                        g: level(n / 6 % 6),
-                        b: level(n % 6),
-                    }
-                }
-                _ => {
-                    let v = (8 + (i - 232) * 10) as u8;
-                    GhosttyRgb { r: v, g: v, b: v }
-                }
-            };
-        }
+        self.setup.colors = Some((fg, bg, cursor, ansi));
+        set_colors(&mut self.term, fg, bg, cursor, ansi)
+    }
+
+    /// Scrollback limits: most rows and most bytes (`None`: libghostty's default). Applies now and to a restore.
+    pub fn set_scrollback(&mut self, rows: usize, bytes: Option<usize>) -> Result<()> {
+        self.setup.scrollback = rows;
+        self.setup.scrollback_bytes = bytes;
         self.term
-            .set_default_fg_color(Some(g(fg)))?
-            .set_default_bg_color(Some(g(bg)))?
-            .set_default_cursor_color(Some(g(cursor)))?
-            .set_default_color_palette(Some(Palette(palette)))?;
+            .set_scrollback_max_lines(Some(rows))?
+            .set_scrollback_max_bytes(bytes)?;
         Ok(())
     }
 
-    /// The bytes pasting `text` sends: bracketed when the program asked for it, with anything that could end
-    /// the bracket early taken out (libghostty's paste encoder).
-    pub fn paste(&self, text: &str) -> Result<Vec<u8>> {
-        let bracketed = self.term.mode(Mode::BRACKETED_PASTE)?;
-        let mut data = text.as_bytes().to_vec();
-        let mut out = vec![0u8; data.len() + 16];
-        let n = libghostty_vt::paste::encode(&mut data, bracketed, &mut out)?;
-        out.truncate(n);
-        Ok(out)
+    /// Pastes `text` as the program asked: a Kitty paste event (mode 5522), bracketed (mode 2004) or plain.
+    /// Text that could run commands comes back `Unsafe` unless `allow_unsafe`: ask, then paste again.
+    pub fn paste(&mut self, text: &str, primary: bool, allow_unsafe: bool) -> Result<Pasted> {
+        let location = if primary {
+            ClipboardLocation::Primary
+        } else {
+            ClipboardLocation::Standard
+        };
+        let options = PasteOptions::new()
+            .with_location(location)
+            .with_source(PasteSource::Clipboard)
+            .with_allow_unsafe(allow_unsafe);
+        if let Some(e) = self.effects() {
+            e.pasting = true;
+            e.clip = text.to_owned();
+        }
+        let mimes = [ClipboardMime::new(b"text/plain")];
+        let done = self
+            .term
+            .paste(options, &mimes, |_, w| w.write_all(text.as_bytes()));
+        let out = self
+            .effects()
+            .map(|e| {
+                e.pasting = false;
+                std::mem::take(&mut e.replies)
+            })
+            .unwrap_or_default();
+        match done {
+            Ok(_) => Ok(Pasted::Bytes(out)),
+            Err(Error::Rejected) => Ok(Pasted::Unsafe),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// What a clipboard read gets when trust allows reads; the app keeps it current.
+    pub fn set_clip(&mut self, text: String) {
+        if let Some(e) = self.effects() {
+            e.clip = text;
+        }
+    }
+
+    /// Starts or changes the find bar's search (an empty needle clears it). Returns how many matches there are.
+    pub fn find(&mut self, needle: &str) -> Result<usize> {
+        let search = match &mut self.search {
+            Some(s) => s,
+            None => self.search.insert(Search::new(&self.term)?),
+        };
+        search.set_needle(&mut self.term, needle)?;
+        search.run(&self.term)?;
+        search.total_matches()
+    }
+
+    /// Selects the next older (`older`) or newer match and scrolls to it: (its place counted from the newest, 1
+    /// first; all matches). `None` when nothing matches.
+    pub fn find_step(&mut self, older: bool) -> Result<Option<(usize, usize)>> {
+        let Some(search) = &mut self.search else {
+            return Ok(None);
+        };
+        let total = search.total_matches()?;
+        let picked = if older {
+            search.select_next(&self.term)?
+        } else {
+            search.select_prev(&self.term)?
+        };
+        let Some(m) = picked else {
+            return Ok(None);
+        };
+        let index = m.index()?;
+        let sel = m.selection()?;
+        self.term.set_selection(Some(sel))?;
+        Ok(Some((index + 1, total)))
+    }
+
+    /// Closes the search; its highlights go.
+    pub fn find_clear(&mut self) {
+        self.search = None;
+    }
+
+    /// The matches on screen now, for highlighting: (viewport row, first column, last column), a row each.
+    pub fn found(&mut self) -> Vec<(u16, u16, u16)> {
+        let Some(search) = &mut self.search else {
+            return Vec::new();
+        };
+        if search.feed(&self.term).is_err() {
+            return Vec::new();
+        }
+        let (cols, rows) = (self.term.cols().unwrap_or(0), self.term.rows().unwrap_or(0));
+        let Ok(matches) = search.viewport_matches(&self.term, &mut self.found) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for m in matches {
+            let at = |r| {
+                self.term
+                    .point_from_grid_ref(r, Space::Viewport)
+                    .ok()
+                    .flatten()
+            };
+            let (Some(a), Some(b)) = (at(m.start()), at(m.end())) else {
+                continue;
+            };
+            for y in a.y..=b.y.min(u32::from(rows).saturating_sub(1)) {
+                let first = if y == a.y { a.x } else { 0 };
+                let last = if y == b.y {
+                    b.x
+                } else {
+                    cols.saturating_sub(1)
+                };
+                out.push((y as u16, first, last));
+            }
+        }
+        out
+    }
+
+    /// Moves the view: by prompts (OSC 133 marks), rows, or to either end.
+    pub fn scroll_to(&mut self, to: Scroll) -> Result<()> {
+        self.term.scroll_viewport(match to {
+            Scroll::Prompts(n) => ScrollViewport::DeltaPrompt(n),
+            Scroll::Rows(n) => ScrollViewport::Delta(n),
+            Scroll::Top => ScrollViewport::Top,
+            Scroll::Bottom => ScrollViewport::Bottom,
+            Scroll::Row(r) => ScrollViewport::Row(r),
+        })
+    }
+
+    /// Selects everything, the scrollback too.
+    pub fn select_all(&mut self) -> Result<()> {
+        let all = self.term.select_all()?;
+        self.term.set_selection(all)?;
+        Ok(())
+    }
+
+    /// Selects the last command's output (the rows just above the cursor's prompt, by OSC 133 marks).
+    pub fn select_last_output(&mut self) -> Result<bool> {
+        let y = self.term.cursor_y()?;
+        let Some(above) = y.checked_sub(1) else {
+            return Ok(false);
+        };
+        let r = self.term.grid_ref(Point::Active(Coordinate {
+            x: 0,
+            y: u32::from(above),
+        }))?;
+        let out = self.term.select_output(r)?;
+        let found = out.is_some();
+        self.term.set_selection(out)?;
+        Ok(found)
+    }
+
+    /// Forgets the scrollback (the screen stays: the program redraws it when asked).
+    pub fn clear_history(&mut self) {
+        self.term.vt_write(b"\x1b[3J");
+    }
+
+    /// Back to a fresh terminal (RIS), keeping its setup.
+    pub fn reset(&mut self) {
+        self.term.reset();
+        self.search = None;
+    }
+
+    /// One bounded step of squeezing the scrollback while idle; true while there is more to do.
+    pub fn compress(&mut self) -> bool {
+        use libghostty_vt::terminal::CompressionResult;
+        matches!(
+            self.term.compress(CompressionMode::Incremental),
+            Ok(CompressionResult::Pending)
+        )
+    }
+
+    /// The link under a viewport cell: the program's own (OSC 8), else a URL (one of `schemes`) or path written
+    /// there.
+    pub fn link_at(&self, col: u16, row: u16, schemes: &[String]) -> Option<String> {
+        let at = Point::Viewport(Coordinate {
+            x: col,
+            y: u32::from(row),
+        });
+        let r = self.term.grid_ref(at).ok()?;
+        let mut buf = vec![0u8; 2048];
+        if let Ok(n) = r.hyperlink_uri(&mut buf)
+            && n > 0
+        {
+            return Some(String::from_utf8_lossy(&buf[..n]).into_owned());
+        }
+        let top = self.viewport_top();
+        links::detect(&self.row_text(top + u32::from(row)), col, schemes)
+    }
+
+    /// The pointer shape the program asked for (OSC 22), by its CSS name; `None` for the default.
+    pub fn pointer_shape(&self) -> Option<libghostty_vt::mouse::Shape> {
+        self.term
+            .mouse_shape()
+            .ok()
+            .filter(|s| *s != libghostty_vt::mouse::Shape::Default)
     }
 
     /// The libghostty terminal, for its key and mouse encoders.
@@ -1009,6 +1242,74 @@ impl Term {
             selected,
         }))
     }
+}
+
+/// One setup for a new terminal and one restored from a snapshot: limits, name, colours, every effect we use.
+fn configure(
+    mut term: Terminal<'static>,
+    setup: &Setup,
+    replies: Replies,
+) -> Result<Terminal<'static>> {
+    term.set_scrollback_max_lines(Some(setup.scrollback))?
+        .set_scrollback_max_bytes(setup.scrollback_bytes)?
+        .set_terminfo_name(&setup.terminfo)?;
+    if let Some((fg, bg, cursor, ansi)) = setup.colors {
+        set_colors(&mut term, fg, bg, cursor, ansi)?;
+    }
+    term.register_effects(Effects::new(replies == Replies::Send, setup))?
+        .with_on_pty_write()?
+        .with_on_render_hold()?
+        .with_on_size()?
+        .with_on_color_scheme()?
+        .with_on_xtversion()?
+        .with_on_title_changed()?
+        .with_on_pwd_changed()?
+        .with_on_bell()?
+        .with_on_desktop_notification()?
+        .with_on_progress_report()?
+        .with_on_clipboard_write()?
+        .with_on_clipboard_read()?;
+    Ok(term)
+}
+
+/// The colours a program gets when it doesn't choose: the theme's ink, ground, cursor and 16 ANSI colours.
+/// The other 240 are xterm's cube and grey ramp, as every terminal has them.
+fn set_colors(
+    term: &mut Terminal<'static>,
+    fg: Rgb,
+    bg: Rgb,
+    cursor: Rgb,
+    ansi: [Rgb; 16],
+) -> Result<()> {
+    let g = |c: Rgb| GhosttyRgb {
+        r: c.0,
+        g: c.1,
+        b: c.2,
+    };
+    let mut palette = [GhosttyRgb::default(); 256];
+    for (i, slot) in palette.iter_mut().enumerate() {
+        *slot = match i {
+            0..16 => g(ansi[i]),
+            16..232 => {
+                let n = i - 16;
+                let level = |v: usize| if v == 0 { 0 } else { (55 + v * 40) as u8 };
+                GhosttyRgb {
+                    r: level(n / 36),
+                    g: level(n / 6 % 6),
+                    b: level(n % 6),
+                }
+            }
+            _ => {
+                let v = (8 + (i - 232) * 10) as u8;
+                GhosttyRgb { r: v, g: v, b: v }
+            }
+        };
+    }
+    term.set_default_fg_color(Some(g(fg)))?
+        .set_default_bg_color(Some(g(bg)))?
+        .set_default_cursor_color(Some(g(cursor)))?
+        .set_default_color_palette(Some(Palette(palette)))?;
+    Ok(())
 }
 
 /// Alt with Ctrl (or Super) drags a block, as Ghostty does off a Mac.

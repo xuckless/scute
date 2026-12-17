@@ -1,5 +1,6 @@
+use seesaw_vt::links::{detect, path_and_place};
 use seesaw_vt::scan::{Kind, Piece, Scanner, fields};
-use seesaw_vt::{Replies, Term};
+use seesaw_vt::{Pasted, Replies, Scroll, Term};
 
 /// All the pass-through bytes and all the signals, whatever the chunking.
 fn scan_all(nonce: Option<u64>, chunks: &[&[u8]]) -> (Vec<u8>, Vec<(Kind, Vec<u8>)>) {
@@ -314,31 +315,41 @@ fn keys_encode() {
 
 #[test]
 fn paste_follows_mode() {
-    let rows: &[(&str, &[u8], &str, &[u8])] = &[
-        ("plain", b"", "ls\nx", b"ls\rx"),
+    // (what, modes set first, text, allow unsafe, what the program gets)
+    type Row = (&'static str, &'static [u8], &'static str, bool, Pasted);
+    let bytes = |b: &[u8]| Pasted::Bytes(b.to_vec());
+    let rows: Vec<Row> = vec![
+        ("plain one line", b"", "ls -la", false, bytes(b"ls -la")),
         (
-            "bracketed",
+            "a newline outside brackets asks first",
+            b"",
+            "ls\nx",
+            false,
+            Pasted::Unsafe,
+        ),
+        ("asked, then allowed", b"", "ls\nx", true, bytes(b"ls\rx")),
+        (
+            "bracketed is safe",
             b"\x1b[?2004h",
             "ls\nx",
-            b"\x1b[200~ls\nx\x1b[201~",
+            false,
+            bytes(b"\x1b[200~ls\nx\x1b[201~"),
         ),
         (
-            "bracket end cannot escape: ESC becomes a space",
+            "bracket end cannot escape",
             b"\x1b[?2004h",
             "a\x1b[201~b",
-            b"\x1b[200~a [201~b\x1b[201~",
+            true,
+            bytes(b"\x1b[200~a [201~b\x1b[201~"),
         ),
     ];
-    for (name, setup, text, want) in rows {
-        let mut t = Term::new(20, 3, 10, Replies::Drop).unwrap();
-        t.feed(setup);
-        let got = t.paste(text).unwrap();
-        assert_eq!(
-            got,
-            want.to_vec(),
-            "{name}: {:?}",
-            String::from_utf8_lossy(&got)
-        );
+    for (name, setup, text, unsafe_ok, want) in rows {
+        // Rex answers queries itself, but a paste is ours to send either way.
+        for replies in [Replies::Drop, Replies::Send] {
+            let mut t = Term::new(20, 3, 10, replies).unwrap();
+            t.feed(setup);
+            assert_eq!(t.paste(text, false, unsafe_ok).unwrap(), want, "{name}");
+        }
     }
 }
 
@@ -569,48 +580,36 @@ fn selection_drag_autoscrolls() {
 /// Every libghostty effect we use, one row each: what a program sends, what it hears back, and what the app is told.
 #[test]
 fn effects_answer_and_report() {
-    use seesaw_vt::{ClipboardWrites, News, Progress};
-    type Row = (
-        &'static str,
-        &'static [u8],
-        ClipboardWrites,
-        &'static str,
-        Vec<News>,
-    );
+    use seesaw_vt::{Leave, News, Progress};
+    type Row = (&'static str, &'static [u8], Leave, &'static str, Vec<News>);
     let rows: Vec<Row> = vec![
         (
             "size in cells",
             b"\x1b[18t",
-            ClipboardWrites::Deny,
+            Leave::Deny,
             "\x1b[8;5;20t",
             vec![],
         ),
-        (
-            "version",
-            b"\x1b[>q",
-            ClipboardWrites::Deny,
-            "Seesaw",
-            vec![],
-        ),
+        ("version", b"\x1b[>q", Leave::Deny, "Seesaw", vec![]),
         (
             "colour scheme",
             b"\x1b[?996n",
-            ClipboardWrites::Deny,
+            Leave::Deny,
             "\x1b[?997;1n",
             vec![],
         ),
         (
             "title",
             b"\x1b]2;hi\x07",
-            ClipboardWrites::Deny,
+            Leave::Deny,
             "",
             vec![News::Named],
         ),
-        ("bell", b"\x07", ClipboardWrites::Deny, "", vec![News::Bell]),
+        ("bell", b"\x07", Leave::Deny, "", vec![News::Bell]),
         (
             "notification",
             b"\x1b]777;notify;Build;done\x07",
-            ClipboardWrites::Deny,
+            Leave::Deny,
             "",
             vec![News::Notify {
                 title: "Build".into(),
@@ -620,28 +619,28 @@ fn effects_answer_and_report() {
         (
             "progress",
             b"\x1b]9;4;1;40\x07",
-            ClipboardWrites::Deny,
+            Leave::Deny,
             "",
             vec![News::Progress(Progress::Busy(Some(40)))],
         ),
         (
             "progress gone",
             b"\x1b]9;4;0\x07",
-            ClipboardWrites::Deny,
+            Leave::Deny,
             "",
             vec![News::Progress(Progress::Done)],
         ),
         (
             "clipboard denied",
             b"\x1b]52;c;aGk=\x07",
-            ClipboardWrites::Deny,
+            Leave::Deny,
             "",
             vec![],
         ),
         (
             "clipboard allowed",
             b"\x1b]52;c;aGk=\x07",
-            ClipboardWrites::Allow,
+            Leave::Allow,
             "",
             vec![News::Copy {
                 text: "hi".into(),
@@ -652,7 +651,7 @@ fn effects_answer_and_report() {
     for (name, input, clipboard, reply, news) in rows {
         let mut t = Term::new(20, 5, 100, Replies::Send).unwrap();
         t.resize(20, 5, 8, 16).unwrap();
-        t.set_clipboard(clipboard);
+        t.set_clipboard(clipboard, Leave::Deny);
         t.take_news();
         t.feed(input);
         let got = String::from_utf8_lossy(&t.take_replies()).into_owned();
@@ -721,4 +720,105 @@ fn anchors_follow_their_text() {
         }
         assert_eq!(t.row_of(&a).map(|(r, _)| r), *want, "{what}");
     }
+}
+
+#[test]
+fn restored_terminal_keeps_its_colours() {
+    let mut source = libghostty_vt::Terminal::new(10, 2).unwrap();
+    source.vt_write(b"x");
+    let mut stream = Vec::new();
+    source.encode_snapshot(&mut stream).unwrap();
+    let mut t = Term::new(10, 2, 10, Replies::Drop).unwrap();
+    let ink = seesaw_vt::Rgb(1, 2, 3);
+    t.set_colors(ink, seesaw_vt::Rgb(4, 5, 6), ink, [ink; 16])
+        .unwrap();
+    t.feed(&stream);
+    assert_eq!(t.frame().unwrap().unwrap().fg, ink);
+}
+
+#[test]
+fn find_counts_and_steps() {
+    let mut t = Term::new(20, 3, 100, Replies::Drop).unwrap();
+    t.feed(b"error one\r\nok\r\nERROR two\r\nok\r\nok\r\nfine");
+    // (needle, matches, first step older lands on, highlighted rows on screen)
+    let rows: &[(&str, usize, Option<(usize, usize)>)] = &[
+        ("error", 2, Some((1, 2))),
+        ("ok", 3, Some((1, 3))),
+        ("nothing", 0, None),
+    ];
+    for (needle, total, step) in rows {
+        assert_eq!(t.find(needle).unwrap(), *total, "{needle}");
+        assert_eq!(t.find_step(true).unwrap(), *step, "{needle}");
+    }
+    t.find("fine").unwrap();
+    t.scroll_to(Scroll::Bottom).unwrap();
+    assert_eq!(t.found(), vec![(2, 0, 3)], "highlight where it shows");
+    t.find_clear();
+    assert!(t.found().is_empty());
+}
+
+#[test]
+fn prompts_jump_and_output_selects() {
+    let mut t = Term::new(20, 4, 100, Replies::Drop).unwrap();
+    for n in 0..4 {
+        t.feed(
+            format!("\x1b]133;A\x07$ \x1b]133;B\x07cmd{n}\r\n\x1b]133;C\x07out{n}\r\n").as_bytes(),
+        );
+    }
+    t.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+    assert!(t.select_last_output().unwrap());
+    assert_eq!(t.selected_text().unwrap().as_deref(), Some("out3"));
+    t.scroll_to(Scroll::Top).unwrap();
+    assert_eq!(t.viewport_top(), 0);
+    t.scroll_to(Scroll::Prompts(1)).unwrap();
+    assert!(t.viewport_top() > 0, "the next prompt is lower down");
+    t.scroll_to(Scroll::Bottom).unwrap();
+    t.select_all().unwrap();
+    assert!(t.selected_text().unwrap().unwrap().starts_with("$ cmd0"));
+}
+
+#[test]
+fn links_in_text() {
+    let schemes = [
+        "https://".to_owned(),
+        "http://".to_owned(),
+        "file://".to_owned(),
+    ];
+    let rows: &[(&str, u16, Option<&str>)] = &[
+        (
+            "see https://ghostty.org/docs. now",
+            8,
+            Some("https://ghostty.org/docs"),
+        ),
+        ("(https://a.b/c)", 3, Some("https://a.b/c")),
+        ("src/main.rs no", 2, None),
+        (
+            "at ./src/main.rs:12:5: error",
+            6,
+            Some("./src/main.rs:12:5"),
+        ),
+        ("open ~/notes.md", 6, Some("~/notes.md")),
+        ("plain words", 2, None),
+        ("https://x.y z", 12, None),
+    ];
+    for (text, col, want) in rows {
+        assert_eq!(detect(text, *col, &schemes).as_deref(), *want, "{text}");
+    }
+    let places: &[(&str, (&str, Option<u32>, Option<u32>))] = &[
+        ("./a.rs:12:5", ("./a.rs", Some(12), Some(5))),
+        ("./a.rs:12", ("./a.rs", Some(12), None)),
+        ("/tmp/x", ("/tmp/x", None, None)),
+        ("https://h:8080/p", ("https://h:8080/p", None, None)),
+    ];
+    for (link, want) in places {
+        assert_eq!(path_and_place(link), *want, "{link}");
+    }
+}
+
+#[test]
+fn osc8_link_under_cell() {
+    let mut t = Term::new(20, 2, 10, Replies::Drop).unwrap();
+    t.feed(b"go \x1b]8;;https://example.com\x1b\\here\x1b]8;;\x1b\\ ok");
+    assert_eq!(t.link_at(4, 0, &[]).as_deref(), Some("https://example.com"));
+    assert_eq!(t.link_at(0, 0, &[]), None);
 }
