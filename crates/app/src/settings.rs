@@ -553,8 +553,8 @@ impl Settings {
             }
             _ => control,
         };
-        let changed = shipped != Some(now) && !matches!(row.kind, Kind::Group | Kind::List);
-        let group_changed = matches!(row.kind, Kind::Group | Kind::List) && shipped != Some(now);
+        // Only what ships can go back; something the person added is taken away instead.
+        let changed = shipped.is_some_and(|s| s != now);
         let mut tools: Vec<AnyElement> = Vec::new();
         if row.meta.shuffle {
             let me = me.clone();
@@ -616,7 +616,7 @@ impl Settings {
                 );
             }
         }
-        if changed || group_changed {
+        if changed {
             tools.push(
                 glyph(
                     id("reset"),
@@ -1364,6 +1364,7 @@ impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let look = &self.1;
         div()
+            .min_w(g(48.))
             .max_w(g(80.))
             .px(g(2.))
             .py(g(1.5))
