@@ -344,6 +344,7 @@ pub struct Ui {
     pub splits: Splits,
     pub notify: Notify,
     pub restore: Restore,
+    pub settings: SettingsUi,
     pub scroll: Scroll,
     pub mouse: Mouse,
     pub links: Links,
@@ -464,6 +465,13 @@ pub struct Place {
 /// Our menus (`menu.rs`): sizes, and what the bar's menus hold.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SettingsUi {
+    /// How wide the names' column is (grid): the controls start right after it.
+    pub label: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MenuUi {
     /// A row's height, and a heading's (grid).
     pub row: f32,
@@ -483,6 +491,8 @@ pub struct MenuUi {
     pub line_around: [f32; 2],
     /// The icon's box (grid).
     pub icon: f32,
+    /// The square targets at a row's end: its own menu, and what ends it (grid).
+    pub end: f32,
     /// The panel's narrowest and widest (grid).
     pub width: [f32; 2],
     /// The panel's inset, its corner, and its room from the window's edge (grid).
@@ -843,6 +853,8 @@ pub struct Restore {
     pub window: bool,
     /// The tabs, their names, folders and splits.
     pub tabs: bool,
+    /// The window, its tabs and folders are looked at this often, and saved if they changed, while it is in front (ms), besides on every change.
+    pub every: u64,
 }
 
 /// How Seesaw talks to Rex (`crates/session`).
@@ -892,9 +904,6 @@ pub struct RexWords {
     pub rename_row: String,
     pub remove: String,
     pub end: String,
-    /// Asking before ending a session, in place.
-    pub end_sure: String,
-    pub keep: String,
 }
 
 /// A machine with a Rex server.
@@ -1332,6 +1341,8 @@ pub struct Tabs {
     pub rail_gap: f32,
     /// Closing a tab or window while a program (not a bare shell) runs asks first.
     pub confirm_close: bool,
+    /// Closing a tab or pane ends every program in it at once; else they run on in Rex.
+    pub end_programs: bool,
     /// How many closed tabs `reopenTab` can bring back.
     pub reopen: usize,
     /// A waiting agent's choices show under its tab in the activity menu.
@@ -1372,6 +1383,8 @@ pub struct Pane {
     pub frost: f32,
     /// The header's height, the gap between its parts, its inset left and right.
     pub header_height: f32,
+    /// The least room the title takes, so the buttons right after it stay put under short titles (grid).
+    pub title: f32,
     pub header_gap: f32,
     pub header_pad: [f32; 2],
     /// A header button's size and corner, the gap between buttons (logical px), its wash under the pointer.
@@ -1608,9 +1621,6 @@ pub struct KitCard {
     pub working: String,
     /// When it couldn't; `{why}` is filled in.
     pub failed: String,
-    /// Agreeing to the files listed before an agent setup, and backing out.
-    pub go: String,
-    pub cancel: String,
     /// The card's one button for everything, and its link to the settings section.
     pub set_up: String,
     pub more: String,

@@ -5860,6 +5860,7 @@ dependencies = [
  "async-channel",
  "base64 0.23.1",
  "futures-util",
+ "libc",
  "log",
  "portable-pty",
  "seesaw-config",

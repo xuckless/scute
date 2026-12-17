@@ -9,6 +9,12 @@ The first release.
 
 ### Added
 
+- Your choices: the first start lists every safety popup and what closing a tab does, in plain words, each with a switch.
+- A cross on every session and tab row ends it at once and leaves the menu open; a chevron or a right click opens its
+  small menu beside the pointer, and names are edited in place.
+- Closing a tab or pane ends every program in it, and a shell that exits takes its pane with it.
+- The window's size, tabs, splits and running shells are saved as they change and come back, also after a crash.
+- The mark, the app icon and the README pictures, all drawn by `scripts/brand.py`.
 - A terminal on libghostty (parsing, selection, mouse reporting, semantic prompt marks, snapshot restore) drawn by
   Parallax, with the grid covering the whole sheet.
 - Sessions in Rex through its public API, with a local PTY as the fallback behind the same interface.

@@ -27,7 +27,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             default_socket(),
             None,
             label,
-            None,
+            seesaw_session::On::Focused,
             &Tuning::default(),
             cols,
             rows,
@@ -147,7 +147,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 for w in seesaw_session::windows(&after) {
                     println!("after: {:?}", w.layout);
                 }
-                println!("close: {:?}", r.close().await);
+                r.kill().await;
             }
             println!("ended lane-rex-layout: {:?}", remote.link.end(&id).await);
         }

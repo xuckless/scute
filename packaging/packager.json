@@ -15,7 +15,9 @@
     "packaging/linux/icons/64x64/dev.seesaw.Seesaw.png",
     "packaging/linux/icons/128x128/dev.seesaw.Seesaw.png",
     "packaging/linux/icons/256x256/dev.seesaw.Seesaw.png",
-    "packaging/linux/icons/512x512/dev.seesaw.Seesaw.png"
+    "packaging/linux/icons/512x512/dev.seesaw.Seesaw.png",
+    "packaging/seesaw.ico",
+    "packaging/seesaw.icns"
   ],
   "deb": {
     "desktopTemplate": "packaging/linux/desktop.hbs",

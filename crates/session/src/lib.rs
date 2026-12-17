@@ -1,6 +1,7 @@
 //! Where a terminal's program runs: a Rex server, or a local PTY when there is no Rex.
 //! Either way a pane is two channels: bytes and size changes in, program output and events out.
 
+mod kill;
 mod local;
 mod remote;
 mod rex;
@@ -62,15 +63,24 @@ pub enum Backend {
         command: Vec<String>,
         cwd: Option<PathBuf>,
     },
-    /// A Rex server at a Unix socket. The pane is the focused block of the session with `label` (or that id), made
-    /// if missing.
+    /// A Rex server at a Unix socket, and the session with `label` (or that id).
     Rex {
         socket: PathBuf,
         label: String,
-        /// One block of the session to show, instead of its focused one.
-        block: Option<String>,
+        on: On,
         tuning: Tuning,
     },
+}
+
+/// Which terminal of a Rex session to show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum On {
+    /// Its focused block; the session is made if missing.
+    Focused,
+    /// This block, which must be there.
+    Block(String),
+    /// A new session's, with the first free label (`seesaw`, `seesaw-2`, ...): never a shell already running.
+    Fresh,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -122,6 +132,25 @@ pub struct Pane {
     pub place: String,
     /// The Rex block behind the pane, for files, status and the rest; `None` for a local shell.
     pub remote: Option<Remote>,
+    /// A local shell's process, until it exits.
+    pub pid: Option<i32>,
+}
+
+impl Pane {
+    /// Ends the pane's shell and every program in it. The answer comes when they are gone, for whoever waits.
+    pub fn kill(&self) -> std::sync::mpsc::Receiver<()> {
+        let (done, gone) = std::sync::mpsc::channel();
+        if let Some(pid) = self.pid {
+            kill::kill_tree(pid);
+        }
+        if let (Some(r), Ok(rt)) = (self.remote.clone(), rex::runtime()) {
+            rt.spawn(async move {
+                r.kill().await;
+                let _ = done.send(());
+            });
+        }
+        gone
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -151,9 +180,9 @@ pub fn open(backend: &Backend, cols: u16, rows: u16) -> Result<Pane, Error> {
         Backend::Rex {
             socket,
             label,
-            block,
+            on,
             tuning,
-        } => rex::open(socket, label, block.as_deref(), cols, rows, tuning),
+        } => rex::open(socket, label, on, cols, rows, tuning),
     }
 }
 
@@ -162,7 +191,7 @@ pub fn open_best(
     socket: Option<PathBuf>,
     cwd: Option<PathBuf>,
     label: &str,
-    block: Option<&str>,
+    on: On,
     tuning: &Tuning,
     cols: u16,
     rows: u16,
@@ -172,7 +201,7 @@ pub fn open_best(
             &Backend::Rex {
                 socket,
                 label: label.to_owned(),
-                block: block.map(str::to_owned),
+                on,
                 tuning: tuning.clone(),
             },
             cols,

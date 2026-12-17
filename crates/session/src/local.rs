@@ -235,6 +235,7 @@ pub fn open(
     }
     integrate(&mut cmd);
     let mut child = pair.slave.spawn_command(cmd).map_err(pty_err)?;
+    let pid = child.process_id().and_then(|p| i32::try_from(p).ok());
     let mut killer = child.clone_killer();
     drop(pair.slave);
 
@@ -321,5 +322,6 @@ pub fn open(
         answers: Answers::Us,
         place: "local".into(),
         remote: None,
+        pid,
     })
 }

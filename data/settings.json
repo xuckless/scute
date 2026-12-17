@@ -1,5 +1,6 @@
 {
   "sections": [
+    {"path": "choices", "name": "Your choices", "icon": "check"},
     {"path": "themes", "name": "Themes", "icon": "contrast", "also": ["ui/theme"]},
     {"path": "ui/type", "name": "Type", "icon": "pen"},
     {"path": "ui/backdrop", "name": "Background", "icon": "sparkle"},
@@ -98,10 +99,22 @@
     ["icons/draw", {"map": true, "name": "Drawings"}],
     ["icons/draw/*", {"kind": "icon"}]
   ],
+  "choices": [
+    {"name": "Safety popups", "choices": [
+      {"name": "Ask before closing something that is still running", "about": "If a program in the tab is still working, Seesaw checks with you before closing it.", "set": {"ui/tabs/confirmClose": [false, true]}},
+      {"name": "Ask before pasting something that could run", "about": "Some text you paste starts running straight away. Seesaw checks with you first.", "set": {"ui/paste/askUnsafe": [false, true]}},
+      {"name": "Wait for a click before opening things from the internet", "about": "Pictures, films, web pages and links stay closed until you click them. Opening one tells that website you were there.", "set": {"trust/remote_images": ["show", "click"], "trust/web_pages": ["show", "click"], "trust/video": ["show", "click"], "trust/controls": ["show", "click"], "trust/follow_links": ["show", "click"]}},
+      {"name": "Keep what you copied private", "about": "Programs can't see the last thing you copied, such as a password. Left off, any program you run can.", "set": {"trust/clipboard_read": ["show", "never"]}},
+      {"name": "Suggest a nicer setup", "about": "When Seesaw sees a plain command line, it offers to make it look better.", "set": {"shell/offer": [false, true]}}
+    ]},
+    {"name": "When you close a tab", "choices": [
+      {"name": "Close every program in it", "about": "Everything in the tab stops at once, and anything you haven't saved is lost. Left off, it keeps running and you can come back to it from Sessions.", "set": {"ui/tabs/endPrograms": [false, true]}}
+    ]}
+  ],
   "general": "General",
   "first": ["ui/theme", "ui/pane/opacity", "ui/pane/frost"],
   "groups": [
-    ["Tabs", ["newTab", "closeTab", "reopenTab", "renameTab", "duplicateTab", "closeOthers", "nextTab", "prevTab", "moveTabLeft", "moveTabRight", "moveToWindow", "muteTab", "markUnread", "tab1", "tab2", "tab3", "tab4", "tab5", "tab6", "tab7", "tab8", "tab9", "tabs", "tabsPlace"]],
+    ["Tabs", ["newTab", "closeTab", "endSession", "reopenTab", "renameTab", "duplicateTab", "closeOthers", "nextTab", "prevTab", "moveTabLeft", "moveTabRight", "moveToWindow", "muteTab", "markUnread", "tab1", "tab2", "tab3", "tab4", "tab5", "tab6", "tab7", "tab8", "tab9", "tabs", "tabsPlace"]],
     ["Panes", ["splitRight", "splitDown", "nextPane", "focusLeft", "focusRight", "focusUp", "focusDown", "growLeft", "growRight", "growUp", "growDown", "equalize", "swapPane", "closePane", "zoomPane", "showHere"]],
     ["Text", ["copy", "paste", "selectAll", "copyOutput", "openLink", "copyLink", "copyPath", "zoomIn", "zoomOut", "zoomReset", "clear", "reset"]],
     ["Find", ["find", "findNext", "findPrev", "findClose"]],

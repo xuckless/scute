@@ -11,7 +11,7 @@
 //! inside one session (`session.view`) are read by `Link::view` for the app to follow.
 
 use crate::wire::{self, Next, Route};
-use crate::{Answers, Error, Input, LinkState, Output, Pane, Tuning};
+use crate::{Answers, Error, Input, LinkState, On, Output, Pane, Tuning};
 use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -537,7 +537,10 @@ impl Link {
                         }
                     }
                     match wire::after_close(status) {
-                        Next::End => break "the program ended".to_owned(),
+                        Next::End => {
+                            let _ = out.send(Output::Exited(None)).await;
+                            break "the program ended".to_owned();
+                        }
                         Next::Fresh => token = None,
                         Next::Resume => {}
                     }
@@ -550,6 +553,7 @@ impl Link {
                 Err(Error::Rex { code, message })
                     if code == "not_found" || code == "session_not_found" =>
                 {
+                    let _ = out.send(Output::Exited(None)).await;
                     break message;
                 }
                 Err(e) => log::warn!("Rex data: {e}"),
@@ -653,21 +657,33 @@ impl Link {
 async fn setup(
     link: &Link,
     name: &str,
-    block: Option<&str>,
+    on: &On,
     cols: u16,
     rows: u16,
-) -> Result<Block, Error> {
+) -> Result<(String, Block), Error> {
     let list = link.call("session.list", json!({})).await?;
-    let found = list["sessions"]
-        .as_array()
-        .and_then(|s| {
-            s.iter()
-                .find(|s| s["label"] == name || s["session_id"] == name)
-        })
+    let find = |name: &str| {
+        (list["sessions"].as_array()?.iter())
+            .find(|s| s["label"] == name || s["session_id"] == name)
+    };
+    let name = match on {
+        On::Fresh => std::iter::once(name.to_owned())
+            .chain((2..).map(|n| format!("{name}-{n}")))
+            .find(|n| find(n).is_none())
+            .unwrap_or_default(),
+        On::Focused | On::Block(_) => name.to_owned(),
+    };
+    let found = find(&name);
+    // Asked for by id, it is still called by its label.
+    let name = (found.and_then(|s| s["label"].as_str())).map_or(name, str::to_owned);
+    let found = found
         .and_then(|s| s["session_id"].as_str())
         .map(str::to_owned);
     let session = match found {
         Some(id) => id,
+        None if matches!(on, On::Block(_)) => {
+            return Err(Error::Protocol(format!("session {name} is gone")));
+        }
         None => {
             let made = link
                 .call(
@@ -684,10 +700,12 @@ async fn setup(
         .as_array()
         .and_then(|w| w.iter().find(|w| w["window_id"] == active).or(w.first()))
         .and_then(|w| w["focused_block_id"].as_str());
-    let block = block
-        .or(focused)
-        .map(str::to_owned)
-        .ok_or_else(|| Error::Protocol("the session has no terminal".into()))?;
+    let block = match on {
+        On::Block(b) => Some(b.as_str()).filter(|b| blocks(&view).contains(*b)),
+        On::Focused | On::Fresh => focused,
+    }
+    .map(str::to_owned)
+    .ok_or_else(|| Error::Protocol("the session has no such terminal".into()))?;
     let at = Block { session, block };
     link.call(
         "session.own_block",
@@ -700,19 +718,36 @@ async fn setup(
         json!({"columns": cols, "rows": rows}),
     )
     .await?;
-    Ok(at)
+    Ok((name, at))
+}
+
+/// Every block a session's view names.
+pub(crate) fn blocks(view: &Value) -> HashSet<String> {
+    let mut found = HashSet::new();
+    let mut look = vec![view];
+    while let Some(v) = look.pop() {
+        if let Some(b) = v["block_id"].as_str() {
+            found.insert(b.to_owned());
+        }
+        match v {
+            Value::Object(m) => look.extend(m.values()),
+            Value::Array(a) => look.extend(a),
+            _ => {}
+        }
+    }
+    found
 }
 
 pub fn open(
     socket: &Path,
     name: &str,
-    block: Option<&str>,
+    on: &On,
     cols: u16,
     rows: u16,
     tuning: &Tuning,
 ) -> Result<Pane, Error> {
     let link = Link::get(socket, tuning)?;
-    let at = runtime()?.block_on(setup(&link, name, block, cols, rows))?;
+    let (place, at) = runtime()?.block_on(setup(&link, name, on, cols, rows))?;
     let (out_tx, out_rx) = async_channel::unbounded();
     let (in_tx, in_rx) = async_channel::unbounded::<Input>();
     lock(&link.0.blocks).insert(at.block.clone(), out_tx.clone());
@@ -722,7 +757,8 @@ pub fn open(
         input: in_tx,
         output: out_rx,
         answers: Answers::Server,
-        place: name.to_owned(),
+        place,
         remote: Some(crate::Remote { link, at }),
+        pid: None,
     })
 }

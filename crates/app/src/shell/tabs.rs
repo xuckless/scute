@@ -11,9 +11,11 @@ use crate::palette::{Step, Typing, rank, type_into};
 use crate::pane::{PaneEvent, TermPane};
 use crate::programs::glyph;
 use crate::restore::{Saved, SavedTab, State, real};
+use parallax::gpui::WindowBounds;
 use parallax::gpui::{
     AnyElement, App, Context, Entity, KeyDownEvent, MouseMoveEvent, SharedString, Window,
 };
+use seesaw_session::default_socket;
 use seesaw_vt::Progress;
 
 /// What a tab shows of its pane, a word in `STATES`: the program's own state, else its progress (OSC 9;4), else a
@@ -328,6 +330,7 @@ impl Seesaw {
     /// Closes any menu with what was typed or asked in it, and gives the keys back to the terminal.
     pub(super) fn shut_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         (self.menu, self.typing, self.asking, self.ask_error) = (None, None, None, None);
+        self.held = None;
         self.refocus(window, cx);
         cx.notify()
     }
@@ -398,10 +401,8 @@ impl Seesaw {
             Shut::Tab(i) => self.close_tab(i, window, cx),
             Shut::Others(i) => {
                 for j in (0..self.tabs.len()).rev().filter(|j| *j != i) {
-                    self.remember(j, cx);
-                    self.tabs.remove(j);
+                    self.close_tab(j, window, cx);
                 }
-                self.select(0, window, cx);
             }
             Shut::Window => {
                 self.save(window, cx);
@@ -427,7 +428,8 @@ impl Seesaw {
     }
 
     pub(super) fn duplicate(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(saved) = self.tabs.get(i).map(|t| self.saved_tab(t, cx)) {
+        if let Some(mut saved) = self.tabs.get(i).map(|t| self.saved_tab(t, cx)) {
+            saved.panes = saved.panes.anew();
             self.open_saved(&saved, window, cx);
         }
     }
@@ -447,7 +449,16 @@ impl Seesaw {
     fn saved_tab(&self, t: &Tab, cx: &App) -> SavedTab {
         fn save(s: &Split, cx: &App) -> Saved {
             match s {
-                Split::Pane(p) => Saved::Pane(Seesaw::folder(p, cx)),
+                Split::Pane(p) => {
+                    let dir = Seesaw::folder(p, cx);
+                    // Another machine's sessions are reached only once asked for.
+                    match p.read(cx).remote() {
+                        Some(r) if default_socket().is_some_and(|s| s == r.link.socket()) => {
+                            Saved::Shell(dir, r.at.session.clone(), r.at.block.clone())
+                        }
+                        _ => Saved::Pane(dir),
+                    }
+                }
                 Split::Run(axis, kids) => {
                     let kids = kids.iter().map(|(w, k)| (*w, save(k, cx))).collect();
                     match axis {
@@ -477,10 +488,17 @@ impl Seesaw {
             cx: &mut Context<Seesaw>,
         ) -> Option<Split> {
             let (axis, kids) = match s {
-                Saved::Pane(dir) => {
-                    return me
-                        .open_pane(None, Some(real(dir)), window, cx)
-                        .map(Split::Pane);
+                Saved::Pane(dir) | Saved::Shell(dir, ..) => {
+                    let running = match s {
+                        Saved::Shell(_, session, block) => me.running(session, block),
+                        _ => None,
+                    };
+                    // Its shell gone (closed, or the computer restarted), a new one starts where it was.
+                    return match running {
+                        Some(pane) => Some(me.show(pane, window, cx)),
+                        None => me.open_pane(None, Some(real(dir)), window, cx),
+                    }
+                    .map(Split::Pane);
                 }
                 Saved::Across(kids) => (Axis::Across, kids),
                 Saved::Down(kids) => (Axis::Down, kids),
@@ -525,9 +543,15 @@ impl Seesaw {
         folders.retain(|f| seen.insert(f.clone()));
         folders.truncate(self.look.ui.palette.folders);
         self.folders = folders.clone();
-        let size = window.viewport_size();
+        let (at, maximized) = match window.window_bounds() {
+            WindowBounds::Windowed(b) => (b, false),
+            WindowBounds::Maximized(b) | WindowBounds::Fullscreen(b) => (b, true),
+        };
+        let size = at.size;
         State {
             window: Some([size.width.into(), size.height.into()]),
+            maximized,
+            greet: false,
             rail: Some(self.rail_w.into()),
             tabs: self.tabs.iter().map(|t| self.saved_tab(t, cx)).collect(),
             active: self.active,
@@ -775,6 +799,9 @@ impl Seesaw {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(news, PaneEvent::Ended) {
+            return self.drop_pane(pane, window, cx);
+        }
         let shown = window.is_window_active()
             && self
                 .tabs

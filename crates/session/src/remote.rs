@@ -4,6 +4,7 @@
 
 use crate::Error;
 use crate::rex::{Block, Link, on_rex, text};
+use crate::{On, Pane, Tuning};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -87,15 +88,38 @@ impl Remote {
 
     /// Splits this block in Rex with a new shell after it, side by side (`across`) or below, and focuses it.
     pub async fn split(&self, across: bool) -> Result<(), Error> {
+        self.beside(across).await.map(drop)
+    }
+
+    /// Splits this block and shows the new shell, in the same session; `place` is what the pane calls it.
+    pub fn split_pane(&self, across: bool, place: &str, tuning: &Tuning) -> Result<Pane, Error> {
+        let block = crate::rex::runtime()?.block_on(self.beside(across))?;
+        let mut pane = crate::rex::open(
+            self.link.socket(),
+            &self.at.session,
+            &On::Block(block),
+            80,
+            24,
+            tuning,
+        )?;
+        pane.place = place.to_owned();
+        Ok(pane)
+    }
+
+    async fn beside(&self, across: bool) -> Result<String, Error> {
         let direction = if across { "horizontal" } else { "vertical" };
-        self.link
+        let made = self
+            .link
             .call(
                 "session.new_split",
                 json!({"session_id": self.at.session, "anchor_id": self.at.block, "direction": direction,
                     "side": "after", "layout": {"block": {"flavor": SHELL}}, "focus": true}),
             )
-            .await
-            .map(drop)
+            .await?;
+        made["block_ids"][0]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| Error::Protocol("the split has no block".into()))
     }
 
     /// A new Rex window (our tab) with one shell in this block's session.
@@ -109,15 +133,30 @@ impl Remote {
             .map(drop)
     }
 
-    /// Closes this block in Rex, as a person would (Rex can bring it back for a minute).
-    pub async fn close(&self) -> Result<(), Error> {
-        self.link
-            .call(
-                "block.close",
-                json!({"session_id": self.at.session, "block_id": self.at.block, "undoable": true}),
-            )
-            .await
-            .map(drop)
+    /// Ends the block's shell and everything in it: killed outright on this machine, closed by Rex on another (its
+    /// process ids mean nothing here).
+    pub async fn kill(&self) {
+        if crate::default_socket().is_some_and(|s| s == self.link.socket())
+            && let Ok(p) = self.process().await
+            && let Some(pid) = p["child"]["pid"]
+                .as_i64()
+                .and_then(|p| i32::try_from(p).ok())
+        {
+            let _ = tokio::task::spawn_blocking(move || crate::kill::kill_tree(pid)).await;
+        }
+        // A block whose program is dead may have closed by itself already.
+        let at = json!({"session_id": self.at.session, "block_id": self.at.block});
+        if let Err(e) = self.link.call("block.close", at).await {
+            log::debug!("Rex: {e}");
+        }
+        // Rex keeps a session whose last terminal closed: an empty one goes too.
+        let of = json!({"session_id": self.at.session});
+        if let Ok(view) = self.link.call("session.view", of.clone()).await
+            && crate::rex::blocks(&view).is_empty()
+            && let Err(e) = self.link.call("session.destroy", of).await
+        {
+            log::debug!("Rex: {e}");
+        }
     }
 
     /// A file on the terminal's machine, whole. A relative path is from the foreground program's directory.
@@ -277,9 +316,30 @@ impl Link {
 
     /// Ends a session and every program in it.
     pub async fn end(&self, session: &str) -> Result<(), Error> {
-        self.call("session.destroy", json!({"session_id": session}))
-            .await
-            .map(drop)
+        let of = json!({"session_id": session});
+        let view = self.call("session.view", of.clone()).await?;
+        let blocks = crate::rex::blocks(&view);
+        let link = self.clone();
+        let at = session.to_owned();
+        on_rex(async move {
+            for block in blocks {
+                let session = at.clone();
+                let at = Block { session, block };
+                Remote {
+                    link: link.clone(),
+                    at,
+                }
+                .kill()
+                .await;
+            }
+            Ok(())
+        })
+        .await?;
+        // Its last block gone, Rex may have ended it already.
+        match self.call("session.destroy", of).await {
+            Err(Error::Rex { code, .. }) if code == "session_not_found" => Ok(()),
+            done => done.map(drop),
+        }
     }
 
     /// Tells Rex the actions we perform ourselves, `(name, title)`, so its CLI, keymap and `client.perform` can ask

@@ -1,4 +1,6 @@
-# Seesaw
+<h1 align="center"><img src="assets/brand/prompt-wordmark.svg" height="120" alt="Seesaw"></h1>
+
+<p align="center"><img src="assets/brand/two-way.svg" width="640" alt="Dragging a film's playhead rewrites the command that opened it"></p>
 
 A terminal for people who want more than text. The shell runs in [Rex](https://www.superlogical.com/rex) (or a local
 PTY), [libghostty](https://github.com/ghostty-org/ghostty) reads it, and [Parallax](https://parallaxrs.dev) draws it.
@@ -119,6 +121,7 @@ table below is made by `scripts/keys-table.py` from that file.
 | mod+j | Next agent waiting |
 | mod+t | New tab |
 | mod+w | Close tab |
+| mod+shift+w | Delete this session |
 | mod+tab | Next tab |
 | mod+shift+tab | Previous tab |
 | mod+c | Copy |
@@ -183,11 +186,15 @@ table below is made by `scripts/keys-table.py` from that file.
 
 ## Trust
 
-Local files show at once. Web pages, remote pictures, video, controls and links wait for one click. Every rule is data
-in `trust.json` and takes `show`, `click` or `never`. You can change a rule for one host:
+Seesaw never asks "are you sure?" on its own. Closing a tab ends every program in it, pasting pastes, and pictures, films
+and web pages that a program shows load at once. That also means any program you run, here or on a computer you are
+logged in to, can open a web address and read what you last copied. The first start shows every safety popup with a
+switch, all off; they stay in the settings under "Your choices".
+
+The finer rules are data in `trust.json` and take `show`, `click` or `never`. You can change a rule for one host:
 
 ```json
-{ "hosts": { "example.com": { "web_pages": "show" } } }
+{ "hosts": { "example.com": { "web_pages": "click", "clipboard_read": "never" } } }
 ```
 
 ## Rex

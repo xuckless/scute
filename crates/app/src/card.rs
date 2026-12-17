@@ -8,7 +8,7 @@ use crate::live::{self, Live};
 use crate::look::{Look, hsla};
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
-    AnyElement, AnyView, App, BorrowAppContext as _, CornerShape, EntityId, FontWeight, Global,
+    AnyElement, AnyView, App, BorrowAppContext as _, CornerShape, FontWeight, Global,
     InteractiveElement, IntoElement, ObjectFit, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, StyledImage as _, div, img, px,
 };
@@ -22,18 +22,11 @@ use std::path::PathBuf;
 enum Card {
     /// Offers the kit where it hasn't been answered.
     Quiet,
-    /// Lists what a job downloads and the files it changes, on one pane (or in Recommendations: `None`), and waits
-    /// for Go ahead.
-    Confirm {
-        pane: Option<EntityId>,
-        job: Job,
-        plan: Vec<(String, PathBuf)>,
-    },
     Working,
     Failed(String),
 }
 
-/// What a confirmed card runs.
+/// What the card runs.
 #[derive(Clone, Copy)]
 pub enum Job {
     /// Every recommendation, and the shell setup's files.
@@ -142,19 +135,8 @@ pub fn remove(cx: &mut App) {
     }
 }
 
-/// Shows on `pane` (or in Recommendations) what a job will download and change, and waits for Go ahead.
-pub fn ask(pane: Option<EntityId>, job: Job, cx: &mut App) {
-    let (Some(home), Some(data)) = (std::env::var_os("HOME"), kit::data_dir()) else {
-        return;
-    };
-    let plan = match job {
-        Job::Kit => kit::install_plan(&live::design(cx).shell, &data),
-        Job::Agents | Job::RemoveAgents => kit::agents_plan(&PathBuf::from(home), &data),
-    };
-    set(Card::Confirm { pane, job, plan }, cx);
-}
-
-fn run(job: Job, cx: &mut App) {
+/// Does it, at once; the card says how it goes.
+pub fn run(job: Job, cx: &mut App) {
     let (Some(home), Some(data)) = (std::env::var_os("HOME").map(PathBuf::from), kit::data_dir())
     else {
         return;
@@ -170,26 +152,15 @@ fn run(job: Job, cx: &mut App) {
     }
 }
 
-/// `~` for the home folder, so a path reads short.
-fn short(path: &std::path::Path) -> String {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let p = path.display().to_string();
-    match p.strip_prefix(&home) {
-        Some(rest) if !home.is_empty() => format!("~{rest}"),
-        _ => p,
-    }
-}
-
 /// The row for this pane, if it has one. `full_screen` is a program holding the alternate screen.
 pub fn row(
-    pane: EntityId,
     host: &str,
     full_screen: bool,
     open: Box<dyn Fn(&mut App)>,
     look: &Look,
     cx: &mut App,
 ) -> Option<AnyElement> {
-    if full_screen || !cx.has_global::<Offers>() || !live::design(cx).shell.offer {
+    if full_screen || !cx.has_global::<Offers>() {
         return None;
     }
     let words = live::design(cx).shell.card.clone();
@@ -219,7 +190,7 @@ pub fn row(
             )
             .child(
                 div()
-                    .flex_1()
+                    .flex_initial()
                     .min_w_0()
                     .truncate()
                     .text_color(hsla(r.ink))
@@ -251,27 +222,6 @@ pub fn row(
     };
     let card = cx.global::<Offers>().card.clone();
     let rows: Vec<AnyElement> = match card {
-        Card::Confirm { pane: on, .. } if on != Some(pane) => return None,
-        Card::Confirm { job, plan, .. } => plan
-            .into_iter()
-            .map(|(what, path)| {
-                line("", format!("{what}: {}", short(&path)).into()).into_any_element()
-            })
-            .chain([line("", "".into())
-                .child(button(
-                    "card-go",
-                    words.go,
-                    true,
-                    Box::new(move |cx| run(job, cx)),
-                ))
-                .child(button(
-                    "card-cancel",
-                    words.cancel,
-                    false,
-                    Box::new(|cx| set(Card::Quiet, cx)),
-                ))
-                .into_any_element()])
-            .collect(),
         Card::Working => vec![line("package", words.working.into()).into_any_element()],
         Card::Failed(why) => vec![
             line("package", words.failed.replace("{why}", &why).into())
@@ -283,6 +233,7 @@ pub fn row(
                 ))
                 .into_any_element(),
         ],
+        Card::Quiet if !live::design(cx).shell.offer => return None,
         Card::Quiet => {
             let found = offer(host, cx)?;
             let (yes, no) = (host.to_string(), host.to_string());
@@ -294,7 +245,7 @@ pub fn row(
                         true,
                         Box::new(move |cx| {
                             answer(&yes, Answer::Switched, cx);
-                            ask(Some(pane), Job::Kit, cx)
+                            run(Job::Kit, cx)
                         }),
                     ))
                     .child(button("card-more", words.more, false, open))
@@ -312,7 +263,7 @@ pub fn row(
         div()
             .absolute()
             .left(g(m.margin))
-            .right(g(m.margin))
+            .max_w_full()
             .bottom(g(m.margin))
             .occlude()
             .p(g(m.pad))
@@ -381,8 +332,8 @@ pub fn recommendations(
             )
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .w(g(look.ui.settings.label))
+                    .flex_none()
                     .truncate()
                     .text_color(hsla(r.ink))
                     .child(text),
@@ -452,35 +403,6 @@ pub fn recommendations(
         .try_global::<Offers>()
         .map_or(Card::Quiet, |o| o.card.clone());
     let foot: Vec<AnyElement> = match card {
-        Card::Confirm {
-            pane: None,
-            job,
-            plan,
-        } => plan
-            .into_iter()
-            .map(|(what, path)| {
-                line(
-                    SharedString::from(format!("rec-plan-{what}")),
-                    div().into_any_element(),
-                    format!("{what}: {}", short(&path)).into(),
-                )
-                .into_any_element()
-            })
-            .chain([line("rec-go".into(), div().into_any_element(), "".into())
-                .child(button(
-                    "rec-go-button".into(),
-                    words.go.clone(),
-                    true,
-                    Box::new(move |cx| run(job, cx)),
-                ))
-                .child(button(
-                    "rec-cancel".into(),
-                    words.cancel.clone(),
-                    false,
-                    Box::new(|cx| set(Card::Quiet, cx)),
-                ))
-                .into_any_element()])
-            .collect(),
         Card::Working => vec![
             line(
                 "rec-working".into(),
@@ -503,7 +425,7 @@ pub fn recommendations(
                     "rec-all-button".into(),
                     words.set_up_all.clone(),
                     true,
-                    Box::new(|cx| ask(None, Job::Kit, cx)),
+                    Box::new(|cx| run(Job::Kit, cx)),
                 ))
                 .into_any_element(),
         ],

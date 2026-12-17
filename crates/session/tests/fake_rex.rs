@@ -2,7 +2,7 @@
 //! second hello carries the first welcome's token), and a pane's data stream resumes by byte count.
 
 use futures_util::{SinkExt, StreamExt};
-use seesaw_session::{Backend, Link, LinkState, Output, Tuning, open};
+use seesaw_session::{Backend, Link, LinkState, On, Output, Tuning, open};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -228,7 +228,7 @@ fn data_stream_resumes_by_byte_count() {
     let backend = Backend::Rex {
         socket: path.clone(),
         label: "lane-rex-fake".into(),
-        block: None,
+        on: On::Focused,
         tuning: tuning(),
     };
     let pane = open(&backend, 80, 24).expect("pane");
@@ -247,6 +247,7 @@ fn data_stream_resumes_by_byte_count() {
         Output::Link(LinkState::Reconnecting { attempt: 1 }),
         Output::Link(LinkState::Connected),
         Output::Bytes(b"def".to_vec()),
+        Output::Exited(None),
         Output::Link(LinkState::Gone("the program ended".into())),
         Output::Closed("the program ended".into()),
     ];

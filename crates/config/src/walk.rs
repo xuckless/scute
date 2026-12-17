@@ -78,6 +78,24 @@ pub struct Settings {
     pub general: String,
     /// Paths listed first in their section, in this order (what a person looks for first).
     pub first: Vec<String>,
+    /// What the first start offers, all of it off until turned on.
+    pub choices: Vec<Choices>,
+}
+
+/// Choices that belong together, under one switch.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Choices {
+    pub name: String,
+    pub choices: Vec<Choice>,
+}
+
+/// One thing a person can turn on, said in plain words.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Choice {
+    pub name: String,
+    pub about: String,
+    /// Each setting it changes, with its value off and on.
+    pub set: std::collections::BTreeMap<String, [Value; 2]>,
 }
 
 /// One line of the pane.

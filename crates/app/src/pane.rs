@@ -59,6 +59,8 @@ pub enum PaneEvent {
     Notify { title: String, body: String },
     /// The program's progress (OSC 9;4) changed; `Done` when it's gone.
     Progress(Progress),
+    /// The program ended: its pane goes.
+    Ended,
     /// A command ended, after running this long (OSC 133 marks).
     Finished(Duration),
 }
@@ -355,6 +357,11 @@ impl TermPane {
     }
 
     /// The Rex block behind this pane, for files, status and the rest; `None` for a local shell.
+    /// Ends its shell and every program in it.
+    pub fn kill(&self) -> std::sync::mpsc::Receiver<()> {
+        self.pane.kill()
+    }
+
     pub fn remote(&self) -> Option<&Remote> {
         self.pane.remote.as_ref()
     }
@@ -428,6 +435,11 @@ impl TermPane {
             .into_iter()
             .max_by_key(|(_, n)| *n)
             .map(|(c, _)| vt(c))
+    }
+
+    /// What its session is called, or `local`.
+    pub fn place(&self) -> &str {
+        &self.place
     }
 
     /// What the tab is called and what is under its name. A shell's own `user@host:path` title becomes the folder,
@@ -641,7 +653,11 @@ impl TermPane {
                     _ => self.life.clone(),
                 }
             }
-            Output::Exited(code) => self.life = Life::Exited(code),
+            Output::Exited(code) => {
+                self.life = Life::Exited(code);
+                self.pane.pid = None;
+                cx.emit(PaneEvent::Ended)
+            }
             Output::Closed(why) => {
                 if matches!(self.life, Life::Running | Life::Reconnecting(_)) {
                     self.life = Life::Closed(why);
@@ -1168,16 +1184,26 @@ impl TermPane {
         let first = self.grid == (0, 0);
         self.grid = (cols, rows);
         let (w, h) = (cell_w.round() as u16, line.round() as u16);
-        // A drag sends one resize once it settles (`scroll.settle` ms).
-        let settle = Duration::from_millis(self.look.ui.scroll.settle as u64);
-        if first || settle.is_zero() {
+        // While an edge is dragged the program follows at a beat of `scroll.settle` ms, always to the newest size.
+        let beat = Duration::from_millis(self.look.ui.scroll.settle as u64);
+        if first || beat.is_zero() {
             self.resize_now(cols, rows, w, h);
             return;
         }
+        if self._settle.is_some() {
+            return;
+        }
         self._settle = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(settle).await;
+            cx.background_executor().timer(beat).await;
             let _ = this.update(cx, |p, cx| {
-                p.resize_now(cols, rows, w, h);
+                p._settle = None;
+                let ((cols, rows), (w, h)) = (p.grid, p.cell_size);
+                p.resize_now(
+                    cols,
+                    rows,
+                    f32::from(w).round() as u16,
+                    f32::from(h).round() as u16,
+                );
                 cx.notify()
             });
         }));
@@ -1707,7 +1733,6 @@ impl Render for TermPane {
                     .children(scrollbar)
                     .children(bar)
                     .children(crate::card::row(
-                        id,
                         &self.place,
                         self.term.alternate_screen(),
                         {

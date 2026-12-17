@@ -64,8 +64,6 @@ enum Mode {
     },
     /// Waiting for a chord to find what it does.
     FindKey,
-    /// Asking before a reset of everything (`""`) or a section.
-    Confirm(String),
 }
 
 pub struct Settings {
@@ -713,9 +711,10 @@ impl Settings {
             .corner_shape(CornerShape::Continuous)
             .hover(|d| d.bg(wash(look, 0.04)))
             .child(
+                // The names make one column and each control starts right after it, never across the window.
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .flex_none()
+                    .w(g(look.ui.settings.label - 4. * depth as f32))
                     .truncate()
                     .map(|d| {
                         if heading {
@@ -776,11 +775,9 @@ impl Settings {
                 let me = cx.entity().downgrade();
                 Some(
                     div()
-                        .pl(g(3.))
+                        .pl(g(5. + look.ui.settings.label))
                         .pb(g(2.))
                         .flex()
-                        .justify_end()
-                        .pr(g(4.))
                         .child(
                             div()
                                 .flex()
@@ -824,9 +821,8 @@ impl Settings {
                 Some(
                     div()
                         .pb(g(2.))
-                        .pr(g(2.))
+                        .pl(g(5. + look.ui.settings.label))
                         .flex()
-                        .justify_end()
                         .child(
                             pad(SharedString::from(format!("bezier-pad {}", p)), drag)
                                 .size(g(40.))
@@ -1145,7 +1141,13 @@ impl Settings {
                                     )
                                 }),
                         )
-                        .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(g(look.ui.settings.label))
+                                .truncate()
+                                .child(label.clone()),
+                        )
                         .children(note.map(|n| {
                             div()
                                 .text_size(px(look.ui.kind.size) - px(1.))
@@ -1429,7 +1431,7 @@ impl Render for Settings {
             .sections
             .iter()
             .filter(|s| {
-                s.path == crate::card::RECOMMEND
+                [crate::card::RECOMMEND, crate::choices::CHOICES].contains(&s.path.as_str())
                     || all.iter().any(|(row, ..)| {
                         self.meta.section(&row.path).0 == s.path && row.path != s.path
                     })
@@ -1453,17 +1455,11 @@ impl Render for Settings {
                 .into_any_element()
             })
             .collect();
-        let confirm = matches!(&self.mode, Mode::Confirm(p) if p.is_empty());
         let whole: Vec<AnyElement> = WHOLE
             .iter()
             .map(|(glyph_name, label, what)| {
                 let what = *what;
-                let label = if confirm && matches!(what, Whole::Reset) {
-                    "Press again to confirm"
-                } else {
-                    label
-                };
-                rail_row(&look, *glyph_name, glyph_name, label.to_owned(), false)
+                rail_row(&look, *glyph_name, glyph_name, (*label).to_owned(), false)
                     .on_click(cx.listener(move |s, _, window, cx| match what {
                         Whole::Copy => cx.write_to_clipboard(ClipboardItem::new_string(format!(
                             "{:#}",
@@ -1493,15 +1489,10 @@ impl Render for Settings {
                                 cx.open_with_system(&dir)
                             }
                         }
-                        Whole::Reset if confirm => {
-                            s.mode = Mode::Idle;
+                        Whole::Reset => {
                             for (file, _) in FILES {
                                 s.reset(file, cx)
                             }
-                        }
-                        Whole::Reset => {
-                            s.mode = Mode::Confirm(String::new());
-                            cx.notify()
                         }
                     }))
                     .into_any_element()
@@ -1537,6 +1528,24 @@ impl Render for Settings {
         }
         let searching = !query.is_empty();
         let show_keys = searching || self.found.is_some() || self.section == SHORTCUTS;
+        if self.section == crate::choices::CHOICES && !searching && self.found.is_none() {
+            let me = cx.entity().downgrade();
+            let fold = move |name: String, cx: &mut App| {
+                let _ = me.update(cx, |s, cx| {
+                    if !s.open.remove(&name) {
+                        s.open.insert(name);
+                    }
+                    cx.notify()
+                });
+            };
+            body.extend(crate::choices::rows(
+                &self.meta.choices,
+                &self.open,
+                &look,
+                fold,
+                cx,
+            ));
+        }
         if self.section == crate::card::RECOMMEND && !searching && self.found.is_none() {
             let tip_look = look.clone();
             let tip = move |help: String, cx: &mut App| -> AnyView {
@@ -1647,11 +1656,17 @@ impl Render for Settings {
             .pl(g(3.))
             .pr(g(1.))
             .child(icon("sliders").color(hsla(r.ink3)))
-            .child(div().flex_1().min_w_0().truncate().child(if finding {
-                "Press the keys to find".into()
-            } else {
-                title
-            }))
+            .child(
+                div()
+                    .flex_none()
+                    .w(g(ui.settings.label / 2.))
+                    .truncate()
+                    .child(if finding {
+                        "Press the keys to find".into()
+                    } else {
+                        title
+                    }),
+            )
             .child(div().w(g(64.)).child(self.search.clone()))
             .child(glyph("find-key", &look, "keyboard", "Find by key", {
                 let me = me.clone();
@@ -1672,16 +1687,7 @@ impl Render for Settings {
                 {
                     let me = me.clone();
                     move |_, cx| {
-                        let _ = me.update(cx, |s, cx| match &s.mode {
-                            Mode::Confirm(p) if *p == section => {
-                                s.mode = Mode::Idle;
-                                s.reset(&section, cx)
-                            }
-                            _ => {
-                                s.mode = Mode::Confirm(section.clone());
-                                cx.notify()
-                            }
-                        });
+                        let _ = me.update(cx, |s, cx| s.reset(&section, cx));
                     }
                 },
             ))
@@ -1694,15 +1700,6 @@ impl Render for Settings {
                     let _ = me.update(cx, |_, cx| cx.emit(SettingsEvent::Close));
                 },
             ));
-        let asking = matches!(&self.mode, Mode::Confirm(p) if *p == self.section && !p.is_empty());
-        let ask = asking.then(|| {
-            div()
-                .px(g(3.))
-                .text_color(hsla(r.ink2))
-                .child("Press reset again to put this section back as shipped")
-                .into_any_element()
-        });
-
         div()
             .id("settings")
             .key_context("Settings")
@@ -1736,7 +1733,6 @@ impl Render for Settings {
                 }),
             )
             .child(header)
-            .children(ask)
             .child(
                 div().flex_1().min_h_0().flex().child(rail).child(
                     div()

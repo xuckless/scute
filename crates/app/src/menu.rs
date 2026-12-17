@@ -37,14 +37,26 @@ pub enum Row<T> {
         lit: bool,
         pick: T,
     },
-    /// A row whose right click picks the second value instead, such as a menu about the row's thing.
-    Alt(Box<Row<T>>, T),
+    /// A row with actions of its own at its end.
+    With(Box<Row<T>>, Tail<T>),
+    /// A row that destroys something, in red.
+    Red(Box<Row<T>>),
     /// A row whose pick opens a second step, marked with a chevron.
     More(Box<Row<T>>),
     /// A text field on a row of its own (`field.rs`), such as the answer to a question.
     Field(AnyView),
     /// A quiet last row of what keys do here, right-aligned: (words, keys).
     Hints(Vec<(SharedString, String)>),
+}
+
+/// What a row can do beside being picked. The panel stays open for all of it (the owner of the menu sees to that).
+pub struct Tail<T> {
+    /// Opens the row's own small menu: a chevron at its end, or a right click anywhere on it.
+    pub more: Option<T>,
+    /// That menu while it is open: its rows, and where the pointer opened it (nothing nested is far from the hand).
+    pub open: Option<(Vec<Row<T>>, Point<Pixels>)>,
+    /// A cross at the row's end that ends or closes its thing at once, with what it is called.
+    pub kill: Option<(SharedString, T)>,
 }
 
 /// Where the panel goes.
@@ -65,6 +77,44 @@ pub fn panel<T: Clone + 'static>(
     pick: impl Fn(T, &mut Window, &mut App) + 'static,
     close: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    let m = &look.ui.menu;
+    let g = |n: f32| look.g(n);
+    let body = list(id, look, rows, Rc::new(pick));
+    let hang = anchored().snap_to_window_with_margin(g(m.margin));
+    let hang = match place {
+        Place::Hang(corner) => hang.anchor(corner),
+        Place::At(at) => hang.position(at),
+    };
+    // Under the panel, the whole window: a press there (either button) closes the menu and goes nowhere else.
+    let close = Rc::new(close);
+    let shut = |close: Rc<dyn Fn(&mut Window, &mut App)>| {
+        move |_: &parallax::gpui::MouseDownEvent, window: &mut Window, cx: &mut App| {
+            cx.stop_propagation();
+            close(window, cx)
+        }
+    };
+    let scrim = anchored().position(point(px(0.), px(0.))).child(
+        div()
+            .id((id, usize::MAX))
+            .w(px(1e5))
+            .h(px(1e5))
+            .occlude()
+            .on_mouse_down(MouseButton::Left, shut(close.clone()))
+            .on_mouse_down(MouseButton::Right, shut(close)),
+    );
+    div()
+        .child(deferred(scrim).with_priority(1))
+        .child(deferred(hang.child(body)).with_priority(2))
+        .into_any_element()
+}
+
+/// A menu's frosted panel of rows; `panel` hangs it, and a row may nest one more.
+fn list<T: Clone + 'static>(
+    id: &'static str,
+    look: &Look,
+    rows: Vec<Row<T>>,
+    pick: Rc<dyn Fn(T, &mut Window, &mut App)>,
+) -> AnyElement {
     let r = &look.roles;
     let m = &look.ui.menu;
     let g = |n: f32| look.g(n);
@@ -72,11 +122,10 @@ pub fn panel<T: Clone + 'static>(
     let small = size - px(m.smaller);
     let wash = |a: f32| look.wash(a);
     let squircle = CornerShape::Continuous;
-    let pick = Rc::new(pick);
     // The icon column shows only when some row has an icon.
     let icons = rows.iter().any(|r| {
         let r: &Row<T> = match r {
-            Row::Alt(inner, _) | Row::More(inner) => inner.as_ref(),
+            Row::With(inner, _) | Row::More(inner) | Row::Red(inner) => inner.as_ref(),
             _ => r,
         };
         matches!(r, Row::Item { icon, .. } if !icon.is_empty())
@@ -86,9 +135,17 @@ pub fn panel<T: Clone + 'static>(
             Row::More(row) => (*row, true),
             row => (row, false),
         };
-        let (row, alt) = match row {
-            Row::Alt(row, alt) => (*row, Some(alt)),
+        let (row, tail) = match row {
+            Row::With(row, tail) => (*row, Some(tail)),
             row => (row, None),
+        };
+        let (row, red) = match row {
+            Row::Red(row) => (*row, true),
+            row => (row, false),
+        };
+        let (more_of, open, kill) = match tail {
+            Some(t) => (t.more, t.open, t.kill),
+            None => (None, None, None),
         };
         match row {
             Row::Head(words) => div()
@@ -141,8 +198,8 @@ pub fn panel<T: Clone + 'static>(
                     })
                 })
                 .into_any_element(),
-            // Alt is unwrapped above; one inside another isn't drawn.
-            Row::Alt(..) | Row::More(..) => div().into_any_element(),
+            // The wrappers are unwrapped above; one inside its own kind isn't drawn.
+            Row::With(..) | Row::More(..) | Row::Red(..) => div().into_any_element(),
             Row::Hints(hints) => div()
                 .h(g(m.head))
                 .px(g(m.pad_x))
@@ -178,14 +235,66 @@ pub fn panel<T: Clone + 'static>(
                 lit,
                 pick: value,
             } => {
-                let (pick, pick_alt) = (pick.clone(), pick.clone());
+                let (ink, quiet) = match red {
+                    true => (r.red, r.red),
+                    false => (r.ink, r.ink2),
+                };
+                let tint = move |a: f32| match red {
+                    true => hsla(r.red).opacity(a),
+                    false => wash(a),
+                };
+                // A small target at the row's end: an icon in a square as tall as the row allows.
+                let end = |name: &'static str, words: SharedString, colour, over, value: T| {
+                    let pick = pick.clone();
+                    div()
+                        .id(name)
+                        .flex_none()
+                        .size(g(m.end))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(g(m.radius))
+                        .corner_shape(squircle)
+                        .hover(move |d| d.bg(over))
+                        .role(Role::Button)
+                        .aria_label(words)
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            pick(value.clone(), window, cx)
+                        })
+                        .child(sign(look, name, colour))
+                };
+                let ends = [
+                    more_of.clone().map(|v| {
+                        end(
+                            "chevron-right",
+                            label.clone(),
+                            hsla(r.ink3),
+                            wash(m.press),
+                            v,
+                        )
+                    }),
+                    kill.map(|(words, v)| {
+                        let over = hsla(r.red).opacity(m.press + m.hover);
+                        end("x", words, hsla(r.red), over, v)
+                    }),
+                ];
+                let nested = open.map(|(rows, at)| {
+                    let body = list("nested", look, rows, pick.clone());
+                    let hang = anchored()
+                        .snap_to_window_with_margin(g(m.margin))
+                        .position(at);
+                    deferred(hang.child(body)).with_priority(3)
+                });
+                let (pick, pick_more) = (pick.clone(), pick.clone());
                 div()
-                    .when_some(alt, |d, alt| {
+                    .when_some(more_of, |d, more| {
                         d.on_mouse_down(MouseButton::Right, move |_, window, cx| {
                             cx.stop_propagation();
-                            pick_alt(alt.clone(), window, cx)
+                            pick_more(more.clone(), window, cx)
                         })
                     })
+                    .children(nested)
                     .id((id, i))
                     .h(g(m.row))
                     .px(g(m.pad_x))
@@ -195,9 +304,9 @@ pub fn panel<T: Clone + 'static>(
                     .rounded(g(m.radius))
                     .corner_shape(squircle)
                     .cursor_pointer()
-                    .when(lit, |d| d.bg(wash(m.hover)))
-                    .hover(|d| d.bg(wash(m.hover)))
-                    .active(|d| d.bg(wash(m.press)))
+                    .when(lit, |d| d.bg(tint(m.hover)))
+                    .hover(|d| d.bg(tint(m.hover)))
+                    .active(|d| d.bg(tint(m.press)))
                     .role(Role::MenuItem)
                     .aria_label(label.clone())
                     .on_click(move |_, window, cx| {
@@ -213,7 +322,7 @@ pub fn panel<T: Clone + 'static>(
                                 .items_center()
                                 .justify_center()
                                 .when(!glyph.is_empty(), |d| {
-                                    d.child(sign(look, &glyph, hsla(r.ink2)))
+                                    d.child(sign(look, &glyph, hsla(quiet)))
                                 }),
                         )
                     })
@@ -222,7 +331,7 @@ pub fn panel<T: Clone + 'static>(
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_color(hsla(r.ink))
+                            .text_color(hsla(ink))
                             .when(on, |d| d.font_weight(FontWeight::MEDIUM))
                             .child(label),
                     )
@@ -240,11 +349,12 @@ pub fn panel<T: Clone + 'static>(
                         }
                     })
                     .when(more, |d| d.child(icon("chevron-right").color(hsla(r.ink3))))
+                    .children(ends.into_iter().flatten())
                     .into_any_element()
             }
         }
     });
-    let body = div()
+    div()
         .id(id)
         .occlude()
         .min_w(g(m.width[0]))
@@ -260,31 +370,6 @@ pub fn panel<T: Clone + 'static>(
         .backdrop(look.milk(m.milk))
         .text_size(size)
         .role(Role::Menu)
-        .children(rows);
-    let hang = anchored().snap_to_window_with_margin(g(m.margin));
-    let hang = match place {
-        Place::Hang(corner) => hang.anchor(corner),
-        Place::At(at) => hang.position(at),
-    };
-    // Under the panel, the whole window: a press there (either button) closes the menu and goes nowhere else.
-    let close = Rc::new(close);
-    let shut = |close: Rc<dyn Fn(&mut Window, &mut App)>| {
-        move |_: &parallax::gpui::MouseDownEvent, window: &mut Window, cx: &mut App| {
-            cx.stop_propagation();
-            close(window, cx)
-        }
-    };
-    let scrim = anchored().position(point(px(0.), px(0.))).child(
-        div()
-            .id((id, usize::MAX))
-            .w(px(1e5))
-            .h(px(1e5))
-            .occlude()
-            .on_mouse_down(MouseButton::Left, shut(close.clone()))
-            .on_mouse_down(MouseButton::Right, shut(close)),
-    );
-    div()
-        .child(deferred(scrim).with_priority(1))
-        .child(deferred(hang.child(body)).with_priority(2))
+        .children(rows)
         .into_any_element()
 }

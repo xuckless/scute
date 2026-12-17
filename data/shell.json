@@ -1,5 +1,5 @@
 {
-  "offer": true,
+  "offer": false,
   "card": {
     "found": "Found {found}",
     "plain": "A plain {shell}",
@@ -8,8 +8,6 @@
     "later": "Not now",
     "working": "Setting up Starship and Sheldon",
     "failed": "Couldn't set up the shell: {why}",
-    "go": "Go ahead",
-    "cancel": "Cancel",
     "setUp": "Set up",
     "more": "Recommendations",
     "setUpAll": "Set up all",
