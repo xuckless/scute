@@ -485,6 +485,7 @@ pub fn draw(
         .corner_shape(CornerShape::Continuous)
         .overflow_hidden()
         .bg(hsla(r.well))
+        .occlude()
         .on_mouse_down(MouseButton::Right, open_menu)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(body)
