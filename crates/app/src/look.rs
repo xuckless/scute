@@ -3,8 +3,8 @@
 //! ours wear one theme.
 
 use parallax::gpui::{
-    App, BackdropMaterial, Font, FontFallbacks, FontStyle, FontWeight, Hsla, LineCap, LineJoin,
-    Pixels, font, px, rgb,
+    App, BackdropMaterial, Font, FontFallbacks, FontFeatureTag, FontFeatures, FontStyle,
+    FontWeight, Hsla, LineCap, LineJoin, Pixels, font, px, rgb,
 };
 use parallax::motion::curves::Cubic;
 use parallax::motion::{Timing, Transition};
@@ -52,14 +52,29 @@ impl Look {
         }
     }
 
-    pub fn mono(&self, weight: FontWeight, style: FontStyle) -> Font {
+    /// The grid's face, bold or italic, at `type` `weight`/`bold`, with its features (`type.features`; ligatures
+    /// off unless `type.ligatures`).
+    pub fn mono(&self, bold: bool, italic: bool) -> Font {
+        let t = &self.ui.kind;
+        let switch = |on: bool| u32::from(on);
+        let features = ["calt", "liga"]
+            .into_iter()
+            .map(|tag| (tag.to_owned(), switch(t.ligatures)))
+            .chain(t.features.iter().map(|f| match f.split_once('=') {
+                Some((tag, v)) => (tag.trim().to_owned(), v.trim().parse().unwrap_or(1)),
+                None => (f.trim().to_owned(), 1),
+            }))
+            .filter_map(|(tag, v)| Some((tag.parse::<FontFeatureTag>().ok()?, v)));
         Font {
-            fallbacks: Some(FontFallbacks::from_fonts(
-                self.ui.kind.mono_fallbacks.clone(),
-            )),
-            weight,
-            style,
-            ..font(self.ui.kind.mono.clone())
+            fallbacks: Some(FontFallbacks::from_fonts(t.mono_fallbacks.clone())),
+            weight: FontWeight(if bold { t.bold } else { t.weight }),
+            style: if italic {
+                FontStyle::Italic
+            } else {
+                FontStyle::Normal
+            },
+            features: FontFeatures::new(features),
+            ..font(t.mono.clone())
         }
     }
 
@@ -269,15 +284,25 @@ const CAPS: &[(fn(&Chord) -> bool, &str)] = &[
     (|c| c.super_, "⌘"),
 ];
 
-/// The keycaps for an action's binding, as `ui.json` names it; none when it has no binding.
-pub fn caps(chords: &[(String, Chord)], action: &str) -> Vec<String> {
-    let Some((_, chord)) = chords.iter().find(|(n, _)| n == action) else {
-        return Vec::new();
-    };
+/// The keycaps for one chord: its modifiers in order, then the key.
+pub fn keycaps(chord: &Chord) -> Vec<String> {
+    let mut key = chord.key.chars();
     CAPS.iter()
         .filter(|(on, _)| on(chord))
         .map(|(_, cap)| (*cap).to_owned())
         // A key's name as written on its cap: a letter as one capital, a word in sentence case ("Tab", "Enter").
-        .chain([chord.key[..1].to_uppercase() + &chord.key[1..]])
+        .chain(
+            key.next()
+                .map(|first| first.to_uppercase().chain(key).collect()),
+        )
         .collect()
+}
+
+/// The keycaps for an action's first binding, as `ui.json` names it; none when it has no binding.
+pub fn caps(chords: &[(String, Chord)], action: &str) -> Vec<String> {
+    chords
+        .iter()
+        .find(|(n, _)| n == action)
+        .map(|(_, chord)| keycaps(chord))
+        .unwrap_or_default()
 }

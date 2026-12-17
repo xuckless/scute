@@ -182,6 +182,9 @@ pub fn panel<T: Clone + 'static>(
         .occlude()
         .min_w(g(m.width[0]))
         .max_w(g(m.width[1]))
+        // A long list (every installed font) scrolls.
+        .max_h(g(110.))
+        .overflow_y_scroll()
         .p(g(m.pad))
         .flex()
         .flex_col()

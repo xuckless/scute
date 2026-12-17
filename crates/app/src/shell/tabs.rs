@@ -51,6 +51,7 @@ impl Seesaw {
             move |window, cx| {
                 let _ = close.update(cx, |s, cx| {
                     (s.menu, s.typing) = (None, None);
+                    s.answer(serde_json::json!({ "cancelled": true }), cx);
                     s.refocus(window, cx)
                 });
             },
@@ -325,7 +326,9 @@ impl Seesaw {
         ) -> Option<Split> {
             let (axis, kids) = match s {
                 Saved::Pane(dir) => {
-                    return me.open_pane(Some(real(dir)), window, cx).map(Split::Pane);
+                    return me
+                        .open_pane(None, Some(real(dir)), window, cx)
+                        .map(Split::Pane);
                 }
                 Saved::Across(kids) => (Axis::Across, kids),
                 Saved::Down(kids) => (Axis::Down, kids),
@@ -430,7 +433,7 @@ impl Seesaw {
     }
 
     /// Moves the focused pane's edge toward `toward` (+1 right or down, -1 left or up) along `axis` by `splits.step`.
-    pub(super) fn grow(
+    pub(super) fn grow_pane(
         &mut self,
         axis: Axis,
         toward: isize,
@@ -667,14 +670,15 @@ impl Seesaw {
         cx.notify();
     }
 
-    /// Opens a new tab in `folder`.
+    /// Opens a new tab on the Rex block `at`, or a new session in `folder`.
     pub(super) fn tab_in(
         &mut self,
+        at: Option<(std::path::PathBuf, String, Option<String>)>,
         folder: Option<std::path::PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(pane) = self.open_pane(folder, window, cx) {
+        if let Some(pane) = self.open_pane(at, folder, window, cx) {
             self.tabs.push(Tab {
                 root: Split::Pane(pane.clone()),
                 focused: pane,

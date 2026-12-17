@@ -171,5 +171,6 @@ pub fn open(
         output: out_rx,
         answers: Answers::Us,
         place: "local".into(),
+        remote: None,
     })
 }
