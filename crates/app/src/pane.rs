@@ -6,9 +6,9 @@ use crate::menu::{Place, Row};
 use base64::Engine as _;
 use parallax::gpui::{
     App, Bounds, Context, EventEmitter, FocusHandle, FontStyle, FontWeight, Hsla, IntoElement,
-    KeyDownEvent, MouseButton, ObjectFit, ParentElement, Pixels, Point, Render, ScrollEvent,
-    SharedString, Size, StrikethroughStyle, Styled, StyledImage, Task, TextAlign, TextRun,
-    UnderlineStyle, Window, canvas, div, fill, img, point, px, size,
+    KeyDownEvent, MouseButton, ObjectFit, ParentElement, PathBuilder, Pixels, Point, Render,
+    ScrollEvent, SharedString, Size, StrikethroughStyle, Styled, StyledImage, Task, TextAlign,
+    TextRun, UnderlineStyle, Window, canvas, div, fill, img, point, px, size,
 };
 use parallax::motion::{Curves, Timing};
 use parallax::prelude::*;
@@ -632,6 +632,109 @@ impl Render for TermPane {
 
 /// Draw one frame: backgrounds, the cursor, then text. Runs are placed at their own columns, so a glyph from a
 /// fallback font of another width can't push the rest of the row out of the grid.
+/// How a Powerline glyph fills its cell. Drawn by us, not the font, so it fills the cell edge to edge and meets the
+/// segment beside it (a font's glyph is shrunk to fit and leaves a stub).
+enum Sprite {
+    /// A filled polygon, in fractions of the cell.
+    Fill(&'static [(f32, f32)]),
+    /// A one-pixel line through these points.
+    Line(&'static [(f32, f32)]),
+    /// A half disc bulging right (or left), filled or as a line: radius the smaller of the width and half the height.
+    Round { right: bool, filled: bool },
+}
+
+/// Ported from Ghostty's `src/font/sprite/draw/powerline.zig` (MIT, Mitchell Hashimoto and Ghostty contributors; see
+/// NOTICE): the geometric Powerline and Powerline Extra glyphs. Add a row to draw another.
+const SPRITES: &[(char, Sprite)] = &[
+    ('\u{E0B0}', Sprite::Fill(&[(0., 0.), (1., 0.5), (0., 1.)])),
+    ('\u{E0B1}', Sprite::Line(&[(0., 0.), (1., 0.5), (0., 1.)])),
+    ('\u{E0B2}', Sprite::Fill(&[(1., 0.), (0., 0.5), (1., 1.)])),
+    ('\u{E0B3}', Sprite::Line(&[(1., 0.), (0., 0.5), (1., 1.)])),
+    (
+        '\u{E0B4}',
+        Sprite::Round {
+            right: true,
+            filled: true,
+        },
+    ),
+    (
+        '\u{E0B5}',
+        Sprite::Round {
+            right: true,
+            filled: false,
+        },
+    ),
+    (
+        '\u{E0B6}',
+        Sprite::Round {
+            right: false,
+            filled: true,
+        },
+    ),
+    (
+        '\u{E0B7}',
+        Sprite::Round {
+            right: false,
+            filled: false,
+        },
+    ),
+    ('\u{E0B8}', Sprite::Fill(&[(0., 0.), (1., 1.), (0., 1.)])),
+    ('\u{E0B9}', Sprite::Line(&[(0., 0.), (1., 1.)])),
+    ('\u{E0BA}', Sprite::Fill(&[(1., 0.), (1., 1.), (0., 1.)])),
+    ('\u{E0BB}', Sprite::Line(&[(1., 0.), (0., 1.)])),
+    ('\u{E0BC}', Sprite::Fill(&[(0., 0.), (1., 0.), (0., 1.)])),
+    ('\u{E0BD}', Sprite::Line(&[(1., 0.), (0., 1.)])),
+    ('\u{E0BE}', Sprite::Fill(&[(0., 0.), (1., 0.), (1., 1.)])),
+    ('\u{E0BF}', Sprite::Line(&[(0., 0.), (1., 1.)])),
+];
+
+/// Draws `ch` in the cell at `o` when it is one of ours; false when the font should.
+fn sprite(
+    ch: char,
+    o: Point<Pixels>,
+    cell: Size<Pixels>,
+    colour: Hsla,
+    window: &mut Window,
+) -> bool {
+    let Some((_, shape)) = SPRITES.iter().find(|(c, _)| *c == ch) else {
+        return false;
+    };
+    let (w, h) = (f32::from(cell.width), f32::from(cell.height));
+    let at = |(x, y): (f32, f32)| point(o.x + px(x * w), o.y + px(y * h));
+    let line = px(1. / window.scale_factor()).max(px(1.));
+    let mut path = match shape {
+        Sprite::Fill(_) | Sprite::Round { filled: true, .. } => PathBuilder::fill(),
+        Sprite::Line(_) | Sprite::Round { filled: false, .. } => PathBuilder::stroke(line),
+    };
+    match shape {
+        Sprite::Fill(points) => {
+            path.add_polygon(&points.iter().map(|p| at(*p)).collect::<Vec<_>>(), true)
+        }
+        Sprite::Line(points) => {
+            path.add_polygon(&points.iter().map(|p| at(*p)).collect::<Vec<_>>(), false)
+        }
+        Sprite::Round { right, filled } => {
+            // Two quarter arcs joined by a straight side, as Ghostty draws it, mirrored for the left-facing ones.
+            let r = w.min(h / 2.);
+            let k = (std::f32::consts::SQRT_2 - 1.) * 4. / 3.;
+            let x = |v: f32| if *right { v } else { w - v };
+            let p = |a: f32, b: f32| point(o.x + px(x(a)), o.y + px(b));
+            path.move_to(p(0., 0.));
+            path.cubic_bezier_to(p(r, r), p(r * k, 0.), p(r, r - r * k));
+            path.line_to(p(r, h - r));
+            path.cubic_bezier_to(p(0., h), p(r, h - r + r * k), p(r * k, h));
+            if *filled {
+                path.close();
+            }
+        }
+    }
+    match path.build() {
+        Ok(path) => window.paint_path(path, colour),
+        Err(e) => log::warn!("sprite {ch:?}: {e:?}"),
+    }
+    true
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint(
     frame: &Frame,
@@ -816,6 +919,12 @@ fn paint(
                 } else {
                     fg
                 };
+                let mut chars = text.chars();
+                if let (Some(ch), None) = (chars.next(), chars.next())
+                    && sprite(ch, at(col, y), size(cell_w, line), colour, window)
+                {
+                    continue;
+                }
                 let shaped = window.text_system().shape_line(
                     text.clone().into(),
                     font_size,

@@ -1,7 +1,10 @@
 //! `seesaw-twin out.png [width height scale seconds]`: the real window, drawn offscreen by the wgpu renderer, after
-//! `seconds` of life. `seesaw-twin roles`: every theme's colour roles as JSON, for design mockups (design/).
+//! `seconds` of life, then a left click at each `x,y` that follows (logical px). `seesaw-twin roles`: every theme's colour roles as JSON, for design mockups (design/).
 
-use parallax::gpui::{AppContext as _, HeadlessAppContext, px, size};
+use parallax::gpui::{
+    AppContext as _, HeadlessAppContext, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PlatformInput, point, px, size,
+};
 use parallax::widgets::Root;
 use seesaw::shell::{Seesaw, fonts};
 use seesaw_config::Design;
@@ -47,6 +50,44 @@ fn main() -> anyhow::Result<()> {
         cx.run_until_parked();
         cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))?;
         std::thread::sleep(Duration::from_millis(16));
+    }
+    let frames = |cx: &mut HeadlessAppContext| -> anyhow::Result<()> {
+        for _ in 0..20 {
+            cx.run_until_parked();
+            cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))?;
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        Ok(())
+    };
+    for at in args.iter().skip(5) {
+        let Some((x, y)) = at.split_once(',') else {
+            continue;
+        };
+        let position = point(px(x.parse()?), px(y.parse()?));
+        let input = [
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                ..Default::default()
+            }),
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                click_count: 1,
+                ..Default::default()
+            }),
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                click_count: 1,
+                ..Default::default()
+            }),
+        ];
+        for event in input {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.dispatch_event(event, cx)
+            })?;
+            frames(&mut cx)?;
+        }
     }
     cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))?;
     cx.capture_screenshot(window.into())?.save(&out)?;
