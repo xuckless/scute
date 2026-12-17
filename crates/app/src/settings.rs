@@ -417,6 +417,17 @@ impl Settings {
             Kind::Choice | Kind::Font => {
                 let open = matches!(&self.mode, Mode::Choice(p) if *p == path);
                 let text = now.as_str().unwrap_or_default().to_owned();
+                // A choice as settings.json words it; fonts, themes and icons by their own names, as written; our
+                // own values in plain words.
+                let shown = |c: &str| match row.meta.labels.get(c) {
+                    Some(l) => l.clone(),
+                    None if row.kind == Kind::Font
+                        || matches!(row.meta.choices.first().map(String::as_str), Some("@themes" | "@icons")) =>
+                    {
+                        c.to_owned()
+                    }
+                    None => words(c),
+                };
                 let menu = open.then(|| {
                     let choices: Vec<String> = match row.meta.choices.first().map(String::as_str) {
                         _ if row.kind == Kind::Font => self.fonts.clone(),
@@ -440,11 +451,7 @@ impl Settings {
                             } else {
                                 "".into()
                             },
-                            label: if row.kind == Kind::Font {
-                                c.clone().into()
-                            } else {
-                                words(&c).into()
-                            },
+                            label: shown(&c).into(),
                             keys: String::new(),
                             on: c == text,
                             lit: false,
@@ -476,12 +483,7 @@ impl Settings {
                         ))
                 });
                 well(id("choice"), look)
-                    // Fonts and themes by their own names; our own words in plain words.
-                    .child(if row.meta.choices.is_empty() {
-                        text.clone()
-                    } else {
-                        words(&text)
-                    })
+                    .child(shown(&text))
                     .child(icon("chevron-down").color(hsla(r.ink3)))
                     .on_click(cx.listener({
                         let path = path.clone();
@@ -929,7 +931,8 @@ impl Settings {
             .collect();
         for name in design.ui.keys.keys() {
             if !names.iter().any(|(n, ..)| n == name) {
-                names.push((name.clone(), words(name), String::new()));
+                let label = self.meta.meta(&join(SHORTCUTS, name)).name;
+                names.push((name.clone(), label.unwrap_or_else(|| words(name)), String::new()));
             }
         }
         let group_of = |name: &str| {
@@ -1764,4 +1767,23 @@ fn rail_row(
                 })
                 .child(label),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_action_is_in_a_shortcut_group() {
+        let meta = Meta::parse(DEFAULT_SETTINGS).unwrap();
+        let ui: Value = serde_json::from_str(seesaw_config::DEFAULT_UI).unwrap();
+        let bound = ui["keys"].as_object().unwrap().keys().cloned();
+        let actions = crate::shell::ACTIONS.iter().map(|(n, ..)| (*n).to_owned());
+        for name in actions.chain(bound) {
+            assert!(
+                meta.groups.iter().any(|(_, names)| names.contains(&name)),
+                "{name} is in no shortcut group (settings.json `groups`)"
+            );
+        }
+    }
 }
