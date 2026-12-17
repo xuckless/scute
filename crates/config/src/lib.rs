@@ -1081,6 +1081,18 @@ pub struct Wallpaper {
     pub quality: u8,
     /// The file kinds the picker offers and a drop takes, by extension.
     pub kinds: Vec<String>,
+    /// The file kinds that are films, by extension: played through ffmpeg, as moving pictures are.
+    pub films: Vec<String>,
+    /// Frames a second a film or moving picture plays at.
+    pub fps: f32,
+    /// The longest side a film is converted and played at, px.
+    pub film_most: u32,
+    /// ffmpeg's arguments for reading a film as it plays (before `-i`): threads, hardware decoding (`-hwaccel auto`).
+    pub decode: Vec<String>,
+    /// How a film is converted, tried in turn until one works: (the copy's extension, ffmpeg's arguments for it).
+    pub encoders: Vec<(String, Vec<String>)>,
+    /// What the settings row says when a moving picture can't play because there is no ffmpeg.
+    pub no_player: String,
 }
 
 /// The shader's fixed constants.

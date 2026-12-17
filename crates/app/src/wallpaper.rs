@@ -11,14 +11,15 @@ use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageRead
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
     AnyElement, App, Bounds, CornerShape, InteractiveElement, IntoElement, MouseButton, ObjectFit,
-    ParentElement, PathFilter, Pixels, Size, StatefulInteractiveElement, Styled, StyledImage,
-    Window, div, img, point, px, size,
+    ParentElement, PathFilter, Pixels, RenderImage, Size, StatefulInteractiveElement, Styled,
+    StyledImage, Window, div, img, point, px, size,
 };
 use parallax_system::{FilePick, FileSource, pick_files};
 use seesaw_config::{Fit, Source, Wallpaper};
 use std::hash::Hasher;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// What the frame shows now.
 #[derive(Clone, Debug, PartialEq)]
@@ -27,6 +28,8 @@ pub enum Shown {
     Field,
     /// A picture: its file and its size in device px.
     Picture(PathBuf, Size<f32>),
+    /// A film or moving picture, played by ffmpeg (`Player`): its file, and its still with the still's size.
+    Film(PathBuf, PathBuf, Size<f32>),
     /// A picture was asked for and can't be shown: the field shows, and this is why.
     Broken(String),
 }
@@ -48,14 +51,14 @@ pub fn show(file: Option<&Path>, cx: &mut App) {
 /// Imports pictures off the main thread, then shows the last one that came in.
 pub fn take(files: Vec<PathBuf>, cx: &mut App) {
     let w = live::design(cx).ui.wallpaper.clone();
-    let kinds = w.kinds.clone();
+    let (kinds, films) = (w.kinds.clone(), w.films.clone());
     let ours = |f: &PathBuf| {
         let ext = f
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_lowercase();
-        kinds.contains(&ext)
+        kinds.contains(&ext) || films.contains(&ext)
     };
     let files: Vec<PathBuf> = files.into_iter().filter(ours).collect();
     if files.is_empty() {
@@ -81,9 +84,11 @@ pub fn take(files: Vec<PathBuf>, cx: &mut App) {
 
 /// Asks for pictures with the system's file picker and takes them.
 pub fn choose(window: &mut Window, cx: &mut App) {
-    let kinds = live::design(cx).ui.wallpaper.kinds.clone();
+    let w = &live::design(cx).ui.wallpaper;
+    let (kinds, films) = (w.kinds.clone(), w.films.clone());
     let pick = FilePick::new()
         .filter(PathFilter::new("Pictures").extensions(kinds))
+        .filter(PathFilter::new("Films").extensions(films))
         .multiple(true);
     let picked = pick_files(window, cx, pick);
     cx.spawn(async move |cx| {
@@ -125,6 +130,9 @@ pub fn shelf(look: &Look) -> AnyElement {
     let side = look.g(w.shelf);
     let why = match shown(w) {
         Shown::Broken(why) => Some(why),
+        _ if w.source == Source::Picture && moving(Path::new(&w.file)) && !player() => {
+            Some(w.no_player.clone())
+        }
         _ => None,
     };
     let chosen = (w.source == Source::Picture).then(|| PathBuf::from(&w.file));
@@ -159,6 +167,82 @@ pub fn shelf(look: &Look) -> AnyElement {
         .into_any_element()
 }
 
+/// Whether ffmpeg is there to play films and moving pictures (asked once).
+pub fn player() -> bool {
+    static THERE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *THERE.get_or_init(|| {
+        std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    })
+}
+
+/// A film or moving picture playing: ffmpeg decodes it in a loop at `fps` (with `decode`'s arguments), a thread
+/// reads its frames, and a channel of one holds the newest. Nobody taking frames (the window behind others) blocks
+/// ffmpeg, so memory stays flat. Dropping it ends ffmpeg and waits for it: no process is left behind.
+pub struct Player {
+    pub file: PathBuf,
+    child: std::process::Child,
+    frames: std::sync::mpsc::Receiver<Arc<RenderImage>>,
+}
+
+impl Player {
+    /// Plays `file`, whose still is `still` px, at most `film_most` on its longest side.
+    pub fn start(file: &Path, still: Size<f32>, w: &Wallpaper) -> Result<Self, String> {
+        let k = (w.film_most as f32 / still.width.max(still.height).max(1.)).min(1.);
+        let even = |v: f32| ((v * k / 2.).round() as u32).max(1) * 2;
+        let (fw, fh) = (even(still.width), even(still.height));
+        let mut child = std::process::Command::new("ffmpeg")
+            .args(["-v", "error"])
+            .args(&w.decode)
+            .args(["-re", "-stream_loop", "-1", "-i"])
+            .arg(file)
+            .args(["-an", "-vf"])
+            .arg(format!("scale={fw}:{fh},fps={}", w.fps.max(1.)))
+            .args(["-f", "rawvideo", "-pix_fmt", "bgra", "-"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| format!("ffmpeg: {e}"))?;
+        let mut out = child.stdout.take().ok_or("ffmpeg: no output")?;
+        let (send, frames) = std::sync::mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            // GPUI keeps images as BGRA, as ffmpeg writes them here.
+            let mut buf = vec![0; (fw * fh * 4) as usize];
+            while std::io::Read::read_exact(&mut out, &mut buf).is_ok() {
+                let Some(frame) = image::RgbaImage::from_raw(fw, fh, buf.clone()) else {
+                    break;
+                };
+                let image = Arc::new(RenderImage::new([image::Frame::new(frame)]));
+                if send.send(image).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Player {
+            file: file.to_owned(),
+            child,
+            frames,
+        })
+    }
+
+    /// The newest frame, if one came since the last.
+    pub fn next(&self) -> Option<Arc<RenderImage>> {
+        self.frames.try_recv().ok()
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 /// The library: `$XDG_DATA_HOME/seesaw/wallpapers`, else `~/.local/share/...`, or `%APPDATA%\seesaw\wallpapers`.
 pub fn library() -> Option<PathBuf> {
     let var = |v: &str| {
@@ -177,11 +261,20 @@ pub fn pictures() -> Vec<PathBuf> {
     let Some(Ok(dir)) = library().map(std::fs::read_dir) else {
         return Vec::new();
     };
-    let mut found: Vec<(std::time::SystemTime, PathBuf)> = dir
+    let files: Vec<PathBuf> = dir
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.is_file())
-        .filter(|p| moving(p) || !moving_beside(p))
+        .collect();
+    // A still that stands for a moving picture beside it isn't listed on its own.
+    let stands_for: Vec<PathBuf> = files
+        .iter()
+        .filter(|p| moving(p))
+        .filter_map(|p| still(p))
+        .collect();
+    let mut found: Vec<(std::time::SystemTime, PathBuf)> = files
+        .into_iter()
+        .filter(|p| !stands_for.contains(p))
         .map(|p| (std::fs::metadata(&p).and_then(|m| m.modified()).ok(), p))
         .map(|(t, p)| (t.unwrap_or(std::time::UNIX_EPOCH), p))
         .collect();
@@ -207,22 +300,11 @@ pub fn delete(picture: &Path) {
     }
 }
 
-/// The extensions GPUI draws moving.
-const MOVING: &[&str] = &["gif", "webp", "png"];
-
 /// A moving picture in the library is `<hash>.moving.<ext>`; its still is `<hash>.jpg` or `<hash>.png`.
 fn moving(p: &Path) -> bool {
     p.file_stem()
         .and_then(|s| s.to_str())
         .is_some_and(|s| s.ends_with(".moving"))
-}
-
-/// Whether a still in the library stands for a moving picture beside it.
-fn moving_beside(p: &Path) -> bool {
-    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-    MOVING
-        .iter()
-        .any(|ext| p.with_file_name(format!("{stem}.moving.{ext}")).exists())
 }
 
 /// The still of a moving picture.
@@ -240,12 +322,18 @@ pub fn shown(w: &Wallpaper) -> Shown {
         return Shown::Field;
     }
     let file = PathBuf::from(&w.file);
-    let file = match (w.motion, moving(&file)) {
-        (false, true) => still(&file).unwrap_or(file),
-        _ => file,
+    // An animated WebP is drawn by GPUI itself: ffmpeg has no decoder for it.
+    let webp = file.extension().is_some_and(|e| e == "webp");
+    let film = (w.motion && moving(&file) && !webp && player()).then(|| file.clone());
+    let file = match moving(&file) && (film.is_some() || !w.motion) {
+        true => still(&file).unwrap_or(file),
+        false => file,
     };
     match image::image_dimensions(&file) {
-        Ok((x, y)) => Shown::Picture(file, size(x as f32, y as f32)),
+        Ok((x, y)) => match film {
+            Some(f) => Shown::Film(f, file, size(x as f32, y as f32)),
+            None => Shown::Picture(file, size(x as f32, y as f32)),
+        },
         Err(e) => {
             let why = format!("{}: {e}", file.display());
             log::warn!("wallpaper: {why}");
@@ -259,10 +347,58 @@ pub fn shown(w: &Wallpaper) -> Shown {
 pub fn import(from: &Path, w: &Wallpaper) -> Result<PathBuf, String> {
     let dir = library().ok_or("no data folder")?;
     std::fs::create_dir_all(dir.join("thumbs")).map_err(|e| e.to_string())?;
-    let bytes = std::fs::read(from).map_err(|e| format!("{}: {e}", from.display()))?;
+    let failed = |e: std::io::Error| format!("{}: {e}", from.display());
     let mut hash = std::hash::DefaultHasher::new();
-    hash.write(&bytes);
+    let mut file = std::io::BufReader::new(std::fs::File::open(from).map_err(failed)?);
+    loop {
+        let chunk = std::io::BufRead::fill_buf(&mut file).map_err(failed)?;
+        if chunk.is_empty() {
+            break;
+        }
+        hash.write(chunk);
+        let n = chunk.len();
+        std::io::BufRead::consume(&mut file, n);
+    }
     let stem = format!("{:016x}", hash.finish());
+    let ext = from
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    // A film: converted once to H.264 without sound, at most `film_most`; the original where that fails.
+    let film = w.films.contains(&ext).then(|| {
+        let most = w.film_most;
+        let scale = format!(
+            "scale='min({most},iw)':'min({most},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"
+        );
+        let converted = w.encoders.iter().find_map(|(kind, args)| {
+            let to = dir.join(format!("{stem}.moving.{kind}"));
+            let done = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-y", "-i"])
+                .arg(from)
+                .args(["-an", "-vf", &scale])
+                .args(args)
+                .arg(&to)
+                .status()
+                .is_ok_and(|s| s.success());
+            if !done {
+                let _ = std::fs::remove_file(&to);
+            }
+            done.then_some(to)
+        });
+        match converted {
+            Some(to) => Ok(to),
+            None => {
+                let to = dir.join(format!("{stem}.moving.{ext}"));
+                std::fs::copy(from, &to).map(|_| to).map_err(failed)
+            }
+        }
+    });
+    let film = film.transpose()?;
+    let bytes = match film {
+        Some(_) => Vec::new(),
+        None => std::fs::read(from).map_err(failed)?,
+    };
     // What `image` can't read (AVIF, HEIC, a film's first frame) goes through ffmpeg when there is one.
     let (mut picture, format) = upright(&bytes).or_else(|why| {
         let frame = std::process::Command::new("ffmpeg")
@@ -275,7 +411,7 @@ pub fn import(from: &Path, w: &Wallpaper) -> Result<PathBuf, String> {
             .map(|(p, _)| (p, None))
             .map_err(|_| why)
     })?;
-    let shown = match format.filter(|f| animated(*f, &bytes)) {
+    let shown = match format.filter(|f| film.is_none() && animated(*f, &bytes)) {
         Some(f) => {
             let ext = f.extensions_str().first().copied().unwrap_or("gif");
             let path = dir.join(format!("{stem}.moving.{ext}"));
@@ -301,7 +437,7 @@ pub fn import(from: &Path, w: &Wallpaper) -> Result<PathBuf, String> {
         false,
         w.quality,
     )?;
-    Ok(shown.unwrap_or(still))
+    Ok(film.or(shown).unwrap_or(still))
 }
 
 /// A picture's first frame turned as its EXIF says, and the format it came in.
@@ -378,6 +514,51 @@ pub fn place(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_player_plays_and_leaves_no_ffmpeg_behind() {
+        if !player() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("seesaw-player-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let film = dir.join("film.gif");
+        let made = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=64x36:rate=10",
+                "-t",
+                "1",
+            ])
+            .arg(&film)
+            .status()
+            .expect("ffmpeg runs");
+        assert!(made.success());
+        let w = seesaw_config::Design::defaults()
+            .expect("the bundled design")
+            .ui
+            .wallpaper;
+        let playing = Player::start(&film, size(64., 36.), &w).expect("ffmpeg starts");
+        let pid = playing.child.id();
+        let first = (0..100).find_map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            playing.next()
+        });
+        let first = first.expect("a frame within five seconds");
+        assert_eq!(first.size(0), size(64.into(), 36.into()));
+        drop(playing);
+        assert!(
+            !Path::new(&format!("/proc/{pid}")).exists(),
+            "ffmpeg is gone"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn a_picture_lies_by_its_fit() {

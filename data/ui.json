@@ -33,5 +33,5 @@
   "notify": {"desktop": true, "attention": true, "finishedAfter": 30, "finished": "Finished after {} s", "waiting": "Waiting for you", "reply": "Reply", "choiceRows": 14},
   "restore": {"window": true, "tabs": true},
   "activity": {"now": "now", "minutes": "{}m", "hours": "{}h", "days": "{}d", "filter": "Filter"},
-  "wallpaper": {"source": "field", "file": "", "fit": "cover", "position": [0.5, 0.5], "blur": 0, "dim": 0.3, "saturation": 1, "field": 0.5, "motion": true, "most": 3840, "thumb": 160, "shelf": 12, "quality": 90, "kinds": ["png", "jpg", "jpeg", "webp", "gif", "avif", "bmp", "tif", "tiff", "qoi", "heic", "heif"]}
+  "wallpaper": {"source": "field", "file": "", "fit": "cover", "position": [0.5, 0.5], "blur": 0, "dim": 0.3, "saturation": 1, "field": 0.5, "motion": true, "most": 3840, "thumb": 160, "shelf": 12, "quality": 90, "kinds": ["png", "jpg", "jpeg", "webp", "gif", "avif", "bmp", "tif", "tiff", "qoi", "heic", "heif"], "films": ["mp4", "webm", "mov", "mkv", "m4v"], "fps": 24, "filmMost": 1920, "decode": ["-threads", "2"], "encoders": [["mp4", ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"]], ["webm", ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-row-mt", "1", "-crf", "33", "-b:v", "0"]]], "noPlayer": "Moving pictures need ffmpeg: the still shows"}
 }
