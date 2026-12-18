@@ -688,12 +688,14 @@ impl Seesaw {
         let total: f32 = kids.iter().map(|(w, _)| *w).sum();
         let before: f32 = kids[..i].iter().map(|(w, _)| *w).sum();
         let pair = kids[i].0 + kids[i + 1].0;
-        let want =
-            ((at - from) / length * total - before).clamp(least * total, pair - least * total);
-        if pair > 2. * least * total {
-            kids[i].0 = want;
-            kids[i + 1].0 = pair - want;
+        let lo = least * total;
+        // A pair too small for two least-shares cannot move; clamp would panic (min > max).
+        if pair <= 2. * lo || !lo.is_finite() {
+            return;
         }
+        let want = ((at - from) / length * total - before).clamp(lo, pair - lo);
+        kids[i].0 = want;
+        kids[i + 1].0 = pair - want;
         cx.notify();
     }
 
