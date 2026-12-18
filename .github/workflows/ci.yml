@@ -5,6 +5,10 @@ on:
     branches: [main, v1]
   pull_request:
 
+# CI reads the repo and nothing else; no job here writes back.
+permissions:
+  contents: read
+
 # One run per branch; a new push stops the old one.
 concurrency:
   group: ci-${{ github.ref }}

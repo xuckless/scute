@@ -1265,9 +1265,16 @@ impl Term {
         });
         let r = self.term.grid_ref(at).ok()?;
         let mut buf = vec![0u8; 2048];
-        if let Ok(n) = r.hyperlink_uri(&mut buf)
-            && n > 0
-        {
+        // A URI longer than the buffer comes back with the size it needs: retry at that size.
+        let n = match r.hyperlink_uri(&mut buf) {
+            Ok(n) => n,
+            Err(Error::OutOfSpace { required }) if required > buf.len() && required <= (1 << 20) => {
+                buf.resize(required, 0);
+                r.hyperlink_uri(&mut buf).unwrap_or(0)
+            }
+            _ => 0,
+        };
+        if n > 0 {
             return Some(String::from_utf8_lossy(&buf[..n]).into_owned());
         }
         let top = self.viewport_top();
@@ -1389,11 +1396,21 @@ impl Term {
             let Ok(cell) = self.term.grid_ref(Point::Screen(Coordinate { x, y: row })) else {
                 break;
             };
-            let n = cell.graphemes(&mut buf).unwrap_or(0);
-            if n == 0 {
-                text.push(' ');
+            // A cluster longer than the buffer comes back with the size it needs: retry at that size
+            // instead of blanking the cell.
+            match cell.graphemes(&mut buf) {
+                Ok(0) => text.push(' '),
+                Ok(n) => text.extend(&buf[..n]),
+                Err(Error::OutOfSpace { required }) if required <= 4096 => {
+                    let mut big = vec!['\0'; required];
+                    match cell.graphemes(&mut big) {
+                        Ok(0) => text.push(' '),
+                        Ok(n) => text.extend(&big[..n.min(big.len())]),
+                        Err(_) => text.push(' '),
+                    }
+                }
+                Err(_) => text.push(' '),
             }
-            text.extend(&buf[..n]);
         }
         text.trim_end().to_owned()
     }

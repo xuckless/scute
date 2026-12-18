@@ -24,7 +24,21 @@ fn main() -> anyhow::Result<()> {
     unsafe { std::env::set_var("REX_SERVER", "") };
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let arg = |i: usize, d: f32| args.get(i).and_then(|a| a.parse().ok()).unwrap_or(d);
+    // A number that isn't one (or isn't sane) is a usage error, never a silent default: the twin
+    // exists to judge by screenshot, and a mistyped step must not pass as a good picture.
+    let arg = |i: usize, d: f32| -> anyhow::Result<f32> {
+        match args.get(i) {
+            None => Ok(d),
+            Some(s) => {
+                let v: f32 = s.parse().map_err(|_| anyhow::anyhow!("{s} is not a number"))?;
+                anyhow::ensure!(
+                    v.is_finite() && v > 0. && v <= 100_000.,
+                    "{s} is out of range"
+                );
+                Ok(v)
+            }
+        }
+    };
     let out = args.first().cloned().unwrap_or_else(|| "twin.png".into());
     if out == "roles" {
         let design = Design::defaults()?;
@@ -41,7 +55,7 @@ fn main() -> anyhow::Result<()> {
         println!("{}", serde_json::Value::Object(all));
         return Ok(());
     }
-    let (w, h, scale, secs) = (arg(1, 1180.), arg(2, 760.), arg(3, 1.25), arg(4, 1.5));
+    let (w, h, scale, secs) = (arg(1, 1180.)?, arg(2, 760.)?, arg(3, 1.25)?, arg(4, 1.5)?);
 
     let text = Arc::new(gpui_wgpu::CosmicTextSystem::new("Geist Plus"));
     let mut cx = HeadlessAppContext::with_platform(
@@ -127,13 +141,16 @@ fn main() -> anyhow::Result<()> {
             continue;
         }
         if let Some(wait) = at.strip_prefix("wait:") {
-            for _ in 0..wait.parse::<u32>().unwrap_or(1) {
+            let n: u32 = wait
+                .parse()
+                .map_err(|_| anyhow::anyhow!("{at}: wait count is not a number"))?;
+            for _ in 0..n {
                 frames(&mut cx)?;
             }
             continue;
         }
         let Some((x, y)) = at.split_once(',') else {
-            continue;
+            anyhow::bail!("{at}: unknown step (steps are x,y | key:… | type:… | wait:n | inspect)");
         };
         let position = point(px(x.parse()?), px(y.parse()?));
         let input = [
