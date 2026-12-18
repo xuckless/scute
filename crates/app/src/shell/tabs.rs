@@ -142,14 +142,14 @@ impl Seesaw {
                 ),
             )
         });
-        let tabs = self.tabs.iter().enumerate().map(|(i, t)| {
+        let tabs = self.tabs.iter().map(|t| {
             let name = self.tab_name(t, cx);
             let sign = if p.icons {
                 glyph(&self.look.ui.programs, &t.focused.read(cx).program())
             } else {
                 SharedString::default()
             };
-            (name, (sign, String::new(), Pick::Tab(i)))
+            (name, (sign, String::new(), Pick::Tab(t.id)))
         });
         let themes = design.themes.iter().enumerate().map(|(i, t)| {
             (

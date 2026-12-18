@@ -148,6 +148,8 @@ pub struct TermPane {
     command: String,
     /// When we last asked which program is in front.
     looked: Option<Instant>,
+    /// Which look is the newest: a slower older `process()` reply must not overwrite it.
+    look_gen: u64,
     /// The look owed for output that came before the last one's wait was over.
     look_later: Option<Task<()>>,
     pub life: Life,
@@ -285,6 +287,7 @@ impl TermPane {
             ran: None,
             command: String::new(),
             looked: None,
+            look_gen: 0,
             look_later: None,
             find: None,
             hand_keys: None,
@@ -557,6 +560,8 @@ impl TermPane {
         let Some(remote) = self.remote().cloned() else {
             return self.send(Input::Look);
         };
+        self.look_gen += 1;
+        let stamp = self.look_gen;
         cx.spawn(async move |this, cx| {
             let Ok(process) = remote.process().await else {
                 return;
@@ -569,13 +574,16 @@ impl TermPane {
                 f["script"].as_str(),
             ];
             let words: Vec<String> = words.into_iter().flatten().map(str::to_owned).collect();
-            let _ = this.update(cx, |p, cx| p.front(words, cx));
+            let _ = this.update(cx, |p, cx| p.front(words, stamp, cx));
         })
         .detach();
     }
 
-    /// The program in front is the one `words` runs.
-    fn front(&mut self, words: Vec<String>, cx: &mut Context<Self>) {
+    /// The program in front is the one `words` runs — unless this look was already superseded.
+    fn front(&mut self, words: Vec<String>, stamp: u64, cx: &mut Context<Self>) {
+        if stamp != self.look_gen {
+            return;
+        }
         let command = (self.look.ui.programs).command(words.iter().map(String::as_str));
         if command != self.command {
             self.command = command;
@@ -681,7 +689,9 @@ impl TermPane {
                 let words = words
                     .filter_map(|w| w.as_str().map(str::to_owned))
                     .collect();
-                self.front(words, cx)
+                // Synchronous with the stream, so always the newest look.
+                let stamp = self.look_gen;
+                self.front(words, stamp, cx)
             }
             Output::Event { .. } => {}
             Output::Link(link) => {
@@ -1038,10 +1048,13 @@ impl TermPane {
         match (what, &self.mouse) {
             (Pointer::Down(Press::Left), Mouse::Idle(_)) if held(&self.look.ui.links.open, m) => {
                 if let Some(link) = self.link_under(at) {
+                    // Through the table like every press: the button is down whatever it did.
+                    self.mouse = self.mouse.after(what).0;
                     return self.go(&link.to_url, cx);
                 }
             }
             (Pointer::Down(Press::Right), Mouse::Idle(_)) if ours => {
+                self.mouse = self.mouse.after(what).0;
                 self.popup = Popup::Menu {
                     at,
                     link: self.link_under(at).map(|l| l.to_url),
@@ -1051,6 +1064,7 @@ impl TermPane {
             (Pointer::Down(Press::Middle), Mouse::Idle(_))
                 if ours && self.look.ui.mouse.middle_paste =>
             {
+                self.mouse = self.mouse.after(what).0;
                 // Only X11 and Wayland have a primary selection; elsewhere a middle press has nothing to paste.
                 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
                 let text = cx.read_from_primary().and_then(|c| c.text());

@@ -714,7 +714,10 @@ impl Render for Dragless {
 enum Pick {
     Act(&'static str),
     Place(Side),
-    Tab(usize),
+    /// Goes to the tab with this id (ids, not places: the tab may have moved since the menu drew).
+    Tab(u64),
+    /// "Keep": only closes the menu; going anywhere is the Tab row's business.
+    Keep,
     Theme(usize),
     /// A command from `commands.json`, typed at the prompt.
     Type(usize),
@@ -1948,7 +1951,7 @@ impl Seesaw {
                                         keys: self.ago(i),
                                         on: i == self.active,
                                         lit: false,
-                                        pick: Pick::Tab(i),
+                                        pick: Pick::Tab(t.id),
                                     }),
                                     Tail {
                                         more: None,
@@ -2032,7 +2035,7 @@ impl Seesaw {
                         keys: String::new(),
                         on: false,
                         lit: false,
-                        pick: Pick::Tab(self.active),
+                        pick: Pick::Keep,
                     },
                 ]
             }
@@ -2160,6 +2163,7 @@ impl Seesaw {
             Pick::Act(_)
             | Pick::Place(_)
             | Pick::Tab(_)
+            | Pick::Keep
             | Pick::Theme(_)
             | Pick::Type(_)
             | Pick::Folder(_)
@@ -2197,7 +2201,12 @@ impl Seesaw {
                 (self.side, self.tabs_open) = (side, true);
                 cx.notify()
             }
-            Pick::Tab(i) => self.select(i, window, cx),
+            Pick::Tab(id) => {
+                if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
+                    self.select(i, window, cx)
+                }
+            }
+            Pick::Keep => {}
             Pick::Theme(i) => self.use_theme(i, cx),
             Pick::Type(i) => self.type_command(i, window, cx),
             Pick::Folder(i) => {
