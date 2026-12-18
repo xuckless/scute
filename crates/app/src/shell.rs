@@ -316,6 +316,8 @@ pub struct Seesaw {
     _design: Subscription,
     /// The settings pane, shown in place of the sheets while open.
     settings: Option<(Entity<crate::settings::Settings>, Subscription)>,
+    /// Whether Rex serving (`serve_rex`) is already running for a pane's link in this window.
+    rex_served: bool,
     /// The short word in the corner (`toast.rs`).
     toast: crate::toast::Toast<Task<()>>,
 }
@@ -975,6 +977,16 @@ impl Seesaw {
         let shown = wallpaper::shown(&look.ui.wallpaper);
         let picture = !matches!(shown, wallpaper::Shown::Field | wallpaper::Shown::Broken(_));
         let (frame_source, rail_w) = (look.frame_shader(picture), look.g(look.ui.tabs.rail));
+        // Only a registered source counts as current, or a failed registration is never retried.
+        let frame_shader = cx
+            .register_material_shader(&frame_source)
+            .inspect_err(|e| log::warn!("frame shader: {e}"))
+            .ok();
+        let frame_source = if frame_shader.is_some() {
+            frame_source
+        } else {
+            String::new()
+        };
         // A tight window starts with the side rail shut, so the terminal keeps its room.
         let viewport = window.viewport_size().map(f32::from);
         let tabs_open = match room(viewport, look.ui.grid, &look.ui.fit).0 {
@@ -1003,10 +1015,7 @@ impl Seesaw {
             launch: None,
             host_sessions: HashMap::new(),
             followed: HashMap::new(),
-            frame_shader: cx
-                .register_material_shader(&frame_source)
-                .inspect_err(|e| log::warn!("frame shader: {e}"))
-                .ok(),
+            frame_shader,
             frame_source,
             wallpaper: shown,
             film: None,
@@ -1017,21 +1026,14 @@ impl Seesaw {
             _bounds: None,
             _design: cx.observe_global_in::<Live>(window, Self::wear),
             settings: None,
+            rex_served: false,
             toast: crate::toast::Toast::Quiet,
         };
         // A word said anywhere in the app shows in the window in front, and goes by itself.
         cx.observe_global_in::<crate::toast::Said>(window, |s, window, cx| {
-            if !window.is_window_active() {
-                return;
+            if window.is_window_active() {
+                s.show_said(cx);
             }
-            let crate::toast::Said(said, word) = cx.global::<crate::toast::Said>();
-            let (said, word) = (*said, word.clone());
-            let wait = std::time::Duration::from_millis(s.look.ui.toast.ms);
-            let timer = cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(wait).await;
-                let _ = this.update(cx, |s, cx| s.toasted(crate::toast::Event::Over(said), cx));
-            });
-            s.toasted(crate::toast::Event::Say { said, word, timer }, cx);
         })
         .detach();
         // A Rex terminal takes its size from the client that owns it, and another window (or device) on the same
@@ -1039,6 +1041,8 @@ impl Seesaw {
         this._activation = Some(cx.observe_window_activation(window, |s, window, cx| {
             if window.is_window_active() {
                 s.claim(cx);
+                // A word said while another app was in front shows now, not never.
+                s.show_said(cx);
             }
         }));
         this._bounds = Some(cx.observe_window_bounds(window, |s, window, cx| {
@@ -1140,7 +1144,7 @@ impl Seesaw {
         if this.tabs.is_empty() {
             window.remove_window();
         }
-        this.serve_rex(window, cx);
+        this.serve_rex(window, cx, None);
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 let Ok(every) = this.update(cx, |s, _| s.look.ui.restore.every) else {
@@ -1255,6 +1259,8 @@ impl Seesaw {
             }
         })
         .detach();
+        // A Rex pane may be the first in this window (Rex started after the window did).
+        self.serve_rex(window, cx, Some(pane));
     }
 
     /// A new tab: on the Rex block `at`, else a new session in the active pane's folder.
@@ -1515,6 +1521,25 @@ impl Seesaw {
             .map(|p| (p, None));
     }
 
+    /// Shows the last word said anywhere, unless this window already shows that very saying.
+    fn show_said(&mut self, cx: &mut Context<Self>) {
+        let crate::toast::Said(said, word) = cx.global::<crate::toast::Said>();
+        let (said, word) = (*said, word.clone());
+        if said == 0
+            || matches!(&self.toast, crate::toast::Toast::Saying { said: shown, .. } if *shown == said)
+        {
+            return;
+        }
+        let wait = std::time::Duration::from_millis(self.look.ui.toast.ms);
+        let timer = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |s, cx| s.toasted(crate::toast::Event::Over(said), cx));
+        });
+        self.toast = std::mem::replace(&mut self.toast, crate::toast::Toast::Quiet)
+            .next(crate::toast::Event::Say { said, word, timer });
+        cx.notify();
+    }
+
     /// The one place the toast changes.
     fn toasted(&mut self, ev: crate::toast::Event<Task<()>>, cx: &mut Context<Self>) {
         let toast = std::mem::replace(&mut self.toast, crate::toast::Toast::Quiet);
@@ -1536,14 +1561,22 @@ impl Seesaw {
         self.play(window, cx);
         let source = self.look.frame_shader(picture);
         if source != self.frame_source {
-            self.frame_shader = cx
-                .register_material_shader(&source)
-                .inspect_err(|e| log::warn!("frame shader: {e}"))
-                .ok();
-            self.frame_source = source;
+            match cx.register_material_shader(&source) {
+                Ok(id) => {
+                    self.frame_shader = Some(id);
+                    self.frame_source = source;
+                }
+                Err(e) => log::warn!("frame shader: {e}"),
+            }
         }
         if self.look.ui.tabs.side != side {
             self.side = self.look.ui.tabs.side;
+            // A rail moved to a new side starts as a fresh window's would: open, room permitting.
+            let viewport = window.viewport_size().map(f32::from);
+            self.tabs_open = matches!(
+                room(viewport, self.look.ui.grid, &self.look.ui.fit).0,
+                Room::Regular | Room::Wide
+            );
         }
         for p in self.tabs.iter().flat_map(|t| t.root.panes()) {
             let (look, chords) = (self.look.clone(), grid_chords(&self.chords));
@@ -1566,6 +1599,10 @@ impl Seesaw {
     /// Opens settings on what `open` asks for (a section, the welcome), or shuts them when they already show it: the
     /// same press opens and shuts.
     fn settings(&mut self, open: Open, window: &mut Window, cx: &mut Context<Self>) {
+        // One overlay at a time: opening settings ends whatever sheet was up (Rex questions answered
+        // cancelled), so the two never stack with keys going to the hidden one.
+        self.answer(serde_json::json!({ "cancelled": true }), cx);
+        self.over = Over::None;
         match &self.settings {
             Some((s, _)) if !s.read(cx).shows(open) => s.update(cx, |s, cx| s.open(open, cx)),
             Some(_) => {
@@ -1656,6 +1693,7 @@ impl Seesaw {
     /// else back to the terminal (the palette, a name and the filter are typed through the window, `typed`).
     fn open(&mut self, over: Over, window: &mut Window, cx: &mut Context<Self>) {
         self.answer(serde_json::json!({ "cancelled": true }), cx);
+        self.settings = None;
         self.over = over;
         match &self.over {
             Over::Sessions { field, .. }
@@ -2244,11 +2282,20 @@ impl Seesaw {
     /// (`rex open`, and `$BROWSER` in Rex terminals): a web page opens in the browser, a file on the terminal's
     /// machine comes over through its block first; and Rex's questions: a pick of one item shows as a menu, the
     /// rest get `not_supported`, so other apps keep showing them.
-    fn serve_rex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn serve_rex(&mut self, window: &mut Window, cx: &mut Context<Self>, extra: Option<&Entity<TermPane>>) {
         const OPEN: &str = "client.url.open";
-        let link = (self.tabs.iter().flat_map(|t| t.root.panes()))
-            .find_map(|p| p.read(cx).remote().map(|r| r.link.clone()));
+        if self.rex_served {
+            return;
+        }
+        // The pane being wired counts too: it is not in a tab yet when `wire` calls this.
+        let link = extra
+            .and_then(|p| p.read(cx).remote().map(|r| r.link.clone()))
+            .or_else(|| {
+                (self.tabs.iter().flat_map(|t| t.root.panes()))
+                    .find_map(|p| p.read(cx).remote().map(|r| r.link.clone()))
+            });
         let Some(link) = link else { return };
+        self.rex_served = true;
         cx.spawn_in(window, async move |this, cx| {
             let names: Vec<(String, &str)> = (ACTIONS.iter())
                 .map(|(n, l, ..)| (format!("seesaw.{n}"), *l))
