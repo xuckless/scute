@@ -23,6 +23,15 @@ fn a_patch_round_trips() {
 }
 
 #[test]
+fn merge_diff_nulls() {
+    // A null addition is no change; a null over a key removes it; nulls never leak through merge.
+    assert_eq!(diff(&json!({}), &json!({"a": null})), None);
+    assert_eq!(merge(&json!(5), &json!({"a": null, "b": 1})), json!({"b": 1}));
+    let patch = diff(&json!({"a": 1}), &json!({"a": null, "b": 2})).unwrap();
+    assert_eq!(merge(&json!({"a": 1}), &patch), json!({"b": 2}));
+}
+
+#[test]
 fn settings_change_save_and_reset() {
     let dir = std::env::temp_dir().join(format!("seesaw-store-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -30,7 +39,7 @@ fn settings_change_save_and_reset() {
     let (mut s, bad) = open();
     assert!(bad.is_empty());
     // (path, value, taken?)
-    let rows: [(&str, Value, bool); 22] = [
+    let rows: [(&str, Value, bool); 24] = [
         ("ui/type/size", json!(15.5), true),
         ("ui/type/size", json!("big"), false),
         ("ui/type/size", json!(1e300), false),
@@ -53,6 +62,8 @@ fn settings_change_save_and_reset() {
         ("themes/0/accent", json!("red"), false),
         ("ui/nothing/here", json!(1), false),
         ("nofile/x", json!(1), false),
+        ("ui/tabs/railMin", json!(10000), false),
+        ("ui/tabs/railMin", json!(8), true),
     ];
     for (path, value, taken) in rows {
         assert_eq!(

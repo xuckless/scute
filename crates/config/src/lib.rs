@@ -116,7 +116,11 @@ pub fn legible(c: Rgb, on: Rgb, ink: Rgb, want: f64, walk: f64) -> Rgb {
     let mut t = 0.0;
     while t <= 1.0 && contrast(out, on) < want {
         out = mix(c, ink, t);
-        t += walk.max(0.001);
+        if t >= 1.0 {
+            break;
+        }
+        // Land exactly on ink: a walk that does not divide 1 must still reach the endpoint.
+        t = (t + walk.max(0.001)).min(1.0);
     }
     out
 }

@@ -54,7 +54,15 @@ pub const CELLS: std::ops::RangeInclusive<u16> = 1..=1000;
 /// A size in cells as the escape writes it, kept inside `CELLS`; any whole number is taken, so `0` and `70000`
 /// still show (at the nearest size) instead of dropping the whole thing.
 fn cells(v: &str) -> Option<u16> {
-    let n = v.parse::<u64>().ok()?;
+    // Saturating fold: a digit string past u64 still clamps to the nearest size instead of
+    // dropping the whole shown thing.
+    let n = v
+        .bytes()
+        .try_fold(0u64, |a, b| {
+            b.is_ascii_digit()
+                .then(|| a.saturating_mul(10).saturating_add(u64::from(b - b'0')))
+        })
+        .filter(|_| !v.is_empty())?;
     let most = u64::from(*CELLS.end());
     Some(
         u16::try_from(n.min(most))
@@ -108,7 +116,13 @@ impl Show {
             cols: cells(get("cols")?)?,
             rows: cells(get("rows")?)?,
             argv: text("argv")
-                .map(|a| a.split('\0').map(str::to_owned).collect())
+                .map(|a| {
+                    if a.is_empty() {
+                        Vec::new()
+                    } else {
+                        a.split('\0').map(str::to_owned).collect()
+                    }
+                })
                 .unwrap_or_default(),
         })
     }
@@ -229,6 +243,7 @@ impl Table {
     /// Text as a table: a JSON array of objects (or of arrays), else separated values, `\t` when the first line has
     /// a tab and `,` otherwise. Quoted fields (`"a, b"`, `""` for a quote) are read as one.
     pub fn parse(text: &str) -> Table {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         if let Ok(serde_json::Value::Array(items)) = serde_json::from_str(text) {
             return Table::from_json(&items);
         }
@@ -294,6 +309,10 @@ impl Table {
                 }
                 _ => {}
             }
+        }
+        // An array of scalars has no keys to name its one column; name it "1" like arrays of arrays.
+        if head.is_empty() && !items.is_empty() {
+            head.push("1".to_string());
         }
         let width = head.len().max(1);
         let rows = items
@@ -658,5 +677,28 @@ mod tests {
         assert_eq!(t.numeric(), Vec::<usize>::new());
         let t = Table::parse("v\nNaN\n1\n");
         assert_eq!(t.numeric(), Vec::<usize>::new());
+        // A BOM does not shred a JSON array into CSV, and a scalar array names its one column.
+        assert_eq!(Table::parse("\u{feff}[[1,2]]").head, words("1 2"));
+        let t = Table::parse("[3,4]");
+        assert_eq!(t.head, words("1"));
+        assert_eq!(t.numeric(), vec![0]);
+        // Cell sizes saturate instead of overflowing away.
+        assert_eq!(cells("99999999999999999999999"), Some(1000));
+        assert_eq!(cells("0"), Some(1));
+        assert_eq!(cells("-5"), None);
+        // Empty argv round-trips as empty, not as one empty word.
+        let show = Show {
+            kind: Kind::Image,
+            src: "a.png".into(),
+            cols: 10,
+            rows: 5,
+            argv: Vec::new(),
+        };
+        let body = show.encode();
+        let fields: Vec<(String, String)> = body
+            .split(':')
+            .filter_map(|kv| kv.split_once('=').map(|(k, v)| (k.to_owned(), v.to_owned())))
+            .collect();
+        assert_eq!(Show::decode(&fields), Some(show));
     }
 }

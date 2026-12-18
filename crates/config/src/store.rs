@@ -17,12 +17,16 @@ pub const FILES: [(&str, &str); 6] = [
     ("shell", crate::DEFAULT_SHELL),
 ];
 
-/// `patch` laid over `base`.
+/// `patch` laid over `base`. A non-object base counts as `{}` (RFC 7386), so nulls in the patch
+/// strip keys that were never there instead of leaking into the result.
 pub fn merge(base: &Value, patch: &Value) -> Value {
-    let (Value::Object(base), Value::Object(patch)) = (base, patch) else {
+    let Value::Object(patch) = patch else {
         return patch.clone();
     };
-    let mut out = base.clone();
+    let mut out = match base {
+        Value::Object(base) => base.clone(),
+        _ => Map::new(),
+    };
     for (k, v) in patch {
         if v.is_null() {
             out.remove(k);
@@ -36,12 +40,21 @@ pub fn merge(base: &Value, patch: &Value) -> Value {
 
 /// The patch that turns `base` into `want`; `None` when they are the same.
 pub fn diff(base: &Value, want: &Value) -> Option<Value> {
-    if base == want {
+    let (Value::Object(b), Value::Object(w)) = (base, want) else {
+        return (base != want).then(|| want.clone());
+    };
+    // Null-valued keys are absent (merge removes with them), on both sides, or a null addition
+    // would round-trip to nothing while diff claims a change.
+    let live = |m: &Map<String, Value>| -> Map<String, Value> {
+        m.iter()
+            .filter(|(_, v)| !v.is_null())
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    };
+    let (b, w) = (live(b), live(w));
+    if b == w {
         return None;
     }
-    let (Value::Object(b), Value::Object(w)) = (base, want) else {
-        return Some(want.clone());
-    };
     let gone = b
         .keys()
         .filter(|k| !w.contains_key(*k))
@@ -64,11 +77,13 @@ pub struct Store {
     pub design: Design,
 }
 
-/// A variable's value as a folder; unset and empty are the same.
+/// A variable's value as a folder; unset, empty and relative are the same (the XDG spec: a relative
+/// value is invalid, and honouring it would make the folder depend on the launch directory).
 fn var(name: &str) -> Option<PathBuf> {
     std::env::var_os(name)
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
 }
 
 /// The person's home folder: `$HOME`, or `%USERPROFILE%` on Windows.
@@ -150,6 +165,20 @@ const CANNOT: &[(fn(&Design) -> bool, &str)] = &[
         |d| !(d.ui.fit.most.is_finite() && d.ui.fit.most >= d.ui.fit.least),
         "the biggest size must be at least the smallest",
     ),
+    (
+        |d| d.ui.tabs.rail_max < d.ui.tabs.rail_min,
+        "the rail's narrowest must not exceed its widest",
+    ),
+    (
+        |d| {
+            d.commands.values().any(|c| {
+                c.flags
+                    .values()
+                    .any(|f| matches!((f.min, f.max), (Some(lo), Some(hi)) if lo > hi))
+            })
+        },
+        "a flag's smallest must not exceed its biggest",
+    ),
 ];
 
 /// A number past what the design's `f32`s hold: it would turn into infinity there.
@@ -212,7 +241,18 @@ impl Store {
         for i in 0..FILES.len() {
             let Some(path) = self.file(i) else { break };
             self.stamps[i] = stamp(&path);
-            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            // Only a missing file means "no patch yet". An unreadable one is named and left
+            // unstamped, so a later save can never silently overwrite what we failed to read.
+            let text = match std::fs::read_to_string(&path) {
+                Ok(t) => t,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(e) => {
+                    bad.push(format!("{}: {e}", path.display()));
+                    self.stamps[i] = None;
+                    continue;
+                }
+            };
+            let text = text.strip_prefix('\u{feff}').map(str::to_owned).unwrap_or(text);
             let patch = if text.trim().is_empty() {
                 Ok(Value::Object(Map::new()))
             } else {
@@ -317,11 +357,13 @@ impl Store {
         Ok(())
     }
 
-    /// Writes every file changed since the last flush.
+    /// Writes every file changed since the last flush. A file that fails to save stays dirty,
+    /// so the next flush (or drop) retries it instead of forgetting the change.
     pub fn flush(&mut self) -> Result<(), String> {
         for i in 0..FILES.len() {
-            if std::mem::take(&mut self.dirty[i]) {
+            if self.dirty[i] {
                 self.save(i)?;
+                self.dirty[i] = false;
             }
         }
         Ok(())
