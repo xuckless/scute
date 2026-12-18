@@ -26,15 +26,21 @@ const SIZES: &[(f64, f64, &str)] = &[
 ];
 
 /// A folder as a table: name, size (bytes, so it sorts as a number) and when it changed (as text that sorts).
-pub fn files(dir: &Path, show: &Show) -> Body {
+/// Names first, sorted and cut to `cap`, and only those are statted: a huge folder must not freeze the window.
+pub fn files(dir: &Path, show: &Show, cap: usize) -> Body {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Body::Broken(format!("Can't read {}", dir.display()));
     };
-    let rows = entries
+    let mut named: Vec<(String, std::path::PathBuf)> = entries
         .flatten()
-        .map(|e| {
-            let meta = e.metadata().ok();
-            let name = e.file_name().to_string_lossy().into_owned();
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+        .collect();
+    named.sort();
+    named.truncate(cap.max(1));
+    let rows = named
+        .into_iter()
+        .map(|(name, path)| {
+            let meta = std::fs::metadata(&path).ok();
             let dir = meta.as_ref().is_some_and(|m| m.is_dir());
             let size = meta
                 .as_ref()
@@ -213,24 +219,31 @@ fn plot(t: &Table, show: &Show, look: &Look) -> AnyElement {
         .find(|i| !numeric.contains(i))
         .unwrap_or(usize::MAX);
     let colours = [r.accent, r.green, r.magenta, r.cyan, r.yellow, r.red];
+    // Sampled to a bounded count: a plot redraws per frame and must not re-read every row to do it.
+    let step = ((to - from) / 400).max(1);
+    let shown: Vec<usize> = (from..to).step_by(step).collect();
+    let cell = |row: &Vec<String>, c: usize| {
+        row.get(c)
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .filter(|v| v.is_finite())
+    };
     // Every line on one scale, so they read against each other.
-    let values = t.numeric().into_iter().flat_map(|c| {
-        t.rows[from..to]
-            .iter()
-            .filter_map(move |row| row[c].trim().parse::<f64>().ok())
-    });
+    let values = t
+        .numeric()
+        .into_iter()
+        .flat_map(|c| shown.iter().filter_map(move |&i| cell(&t.rows[i], c)));
     let (lo, hi) = values.fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
     let (lo, hi) = if lo <= hi { (lo.min(0.), hi) } else { (0., 1.) };
     let lines = t.numeric().into_iter().enumerate().map(|(n, c)| {
-        let rows: Vec<(String, f64)> = t.rows[from..to]
+        let rows: Vec<(String, f64)> = shown
             .iter()
-            .enumerate()
-            .map(|(i, row)| {
+            .map(|&i| {
                 (
-                    row.get(label)
+                    t.rows[i]
+                        .get(label)
                         .cloned()
-                        .unwrap_or_else(|| (from + i + 1).to_string()),
-                    row[c].trim().parse().unwrap_or(0.),
+                        .unwrap_or_else(|| (i + 1).to_string()),
+                    cell(&t.rows[i], c).unwrap_or(0.),
                 )
             })
             .collect();
@@ -244,7 +257,7 @@ fn plot(t: &Table, show: &Show, look: &Look) -> AnyElement {
                 .y_domain(lo, hi)
                 .grid(n == 0)
                 .x_axis(n == 0)
-                .name(SharedString::from(t.head[c].clone())),
+                .name(SharedString::from(t.head.get(c).cloned().unwrap_or_default())),
         )
     });
     div()

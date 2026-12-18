@@ -35,6 +35,19 @@ pub enum Pdf {
 /// What an engine says when it isn't there at all, lowercased: such a failure reads as the install hint instead.
 const MISSING_ENGINE: &[&str] = &["no os view", "pdfium", "wpe"];
 
+/// A local page's address: `#`, `?`, `%`, controls and non-ASCII bytes percent-encoded, so a file named
+/// `a#b.html` loads itself and not the fragment before it. `/` stays the separator.
+fn file_url(path: &str) -> String {
+    let mut out = String::from("file://");
+    for b in path.bytes() {
+        match b {
+            b'#' | b'?' | b'%' | 0..=0x1f | 0x7f..=0xff => out.push_str(&format!("%{b:02X}")),
+            _ => out.push(b as char),
+        }
+    }
+    out
+}
+
 /// A failure in words, with the install hint for `kind` from `ui.json` when the engine isn't there at all. The one
 /// place failures turn into words.
 pub fn why(kind: &str, said: &str, look: &Look) -> String {
@@ -103,7 +116,7 @@ pub fn draw(
         // A page on this computer is a file URL to the engine; `load` let only http(s) and paths through.
         let url = match source(&show.src) {
             Source::Url => show.src.clone(),
-            Source::Path | Source::Refused => format!("file://{}", show.src),
+            Source::Path | Source::Refused => file_url(&show.src),
         };
         *page = match NativeObject::new(WebSession::new(url), window, cx) {
             Ok(s) => {

@@ -421,7 +421,7 @@ impl Shown {
             (Kind::Files | Kind::Table | Kind::Plot | Kind::Page | Kind::Diff, Source::Url) => {
                 Body::Broken("Only files on this computer show here for now".into())
             }
-            (Kind::Files, Source::Path) => table::files(Path::new(src), &self.show),
+            (Kind::Files, Source::Path) => table::files(Path::new(src), &self.show, ui.max_rows),
             (Kind::Table | Kind::Plot, Source::Path) => match read() {
                 Ok(text) => {
                     let mut t = Table::parse(&text);
@@ -574,11 +574,20 @@ impl Shown {
             Do::Page(by) => {
                 let page = self.show.page().saturating_add_signed(by).max(1);
                 self.show.argv = self.show.rewrite("page", Some(&page.to_string()));
+                // Turning a page is the retry: a document that failed to load tries again.
+                if let Body::Pdf(p) = &mut self.body {
+                    *p = web::Pdf::Showing;
+                }
             }
             Do::Fail(said) => {
                 let kind = self.show.kind.name();
                 match &mut self.body {
-                    Body::Web(page) => *page = web::Web::Failed(web::why(kind, &said, look)),
+                    // Only the first load failing fails the widget; a followed link to a dead host
+                    // stays in-page instead of taking the whole page down with it.
+                    Body::Web(page) if matches!(page, web::Web::Opening(_) | web::Web::Unmade) => {
+                        *page = web::Web::Failed(web::why(kind, &said, look))
+                    }
+                    Body::Web(_) => {}
                     Body::Pdf(page) => *page = web::Pdf::Failed(web::why(kind, &said, look)),
                     // Only a page or a document says this; anything else has nothing to fail.
                     Body::Unread
@@ -627,7 +636,12 @@ impl Shown {
                     .unwrap_or_default()
                     .to_lowercase();
                 let format = FORMATS.iter().find(|(e, _)| *e == ext).map(|(_, f)| *f);
-                match (format, std::fs::read(&path)) {
+                // A clipboard picture is read whole, here, now: refuse what would hang the window.
+                let read = match std::fs::metadata(&path) {
+                    Ok(m) if m.len() <= 64 << 20 => std::fs::read(&path),
+                    _ => Err(std::io::Error::other("too big to copy")),
+                };
+                match (format, read) {
                     (Some(f), Ok(bytes)) => crate::toast::copy(
                         cx,
                         ClipboardItem::new_image(&Image::from_bytes(f, bytes)),
@@ -698,7 +712,10 @@ fn keep(bytes: &[u8], ending: &str, limit: u64) -> std::io::Result<PathBuf> {
             total = total.saturating_sub(len);
         }
     }
-    std::fs::write(&path, bytes)?;
+    // Published by rename: a concurrent fetch of the same bytes never sees a half-written file.
+    let fresh = dir.join(format!(".{:016x}.tmp", hash.finish()));
+    std::fs::write(&fresh, bytes)?;
+    std::fs::rename(&fresh, &path)?;
     Ok(path)
 }
 
