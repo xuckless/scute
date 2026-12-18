@@ -103,10 +103,40 @@ fn scanner_splits_streams() {
         ("rex bad nonce dropped", b"\x1b_rex1;abc;{}\x1b\\", b"", &[]),
         ("double esc", b"\x1b\x1b[A", b"\x1b\x1b[A", &[]),
         (
-            "esc inside body kept",
+            "esc not followed by ST cancels the string",
             b"\x1b]7337;a=\x1bb\x07",
+            b"\x1b]7337;a=\x1bb\x07",
+            &[],
+        ),
+        (
+            "CAN cancels the string",
+            b"\x1b]7337;a=\x18b",
+            b"\x1b]7337;a=\x18b",
+            &[],
+        ),
+        (
+            "SUB cancels the string",
+            b"\x1b_rex1;42;{\x1ab",
+            b"\x1b_rex1;42;{\x1ab",
+            &[],
+        ),
+        (
+            "esc [ after a cancelled string opens a CSI",
+            b"\x1bPq#0~\x1b[31mX\x1b]7337;k=1\x07",
+            b"\x1bPq#0~\x1b[31mX",
+            &[(Kind::See, b"k=1")],
+        ),
+        (
+            "BEL inside a DCS body is body",
+            b"\x1bPq\x07~\x1b\\",
             b"",
-            &[(Kind::See, b"a=\x1bb")],
+            &[(Kind::Sixel, b"\x07~")],
+        ),
+        (
+            "DCS head with parameters and a break",
+            b"\x1bP0;1;0q#0~\x1b\\",
+            b"",
+            &[(Kind::Sixel, b"#0~")],
         ),
         ("lone esc at end held", b"ab\x1b", b"ab", &[]),
         (
@@ -1048,6 +1078,17 @@ fn sixel_decodes() {
         "raster bomb"
     );
     assert_eq!(sixel(b"\"1;1;8192;8193#1~"), None, "over the pixel cap");
+    // `$` and `-` rewind or advance without growing the picture, so what is painted is capped, not just its size.
+    for (what, unit) in [
+        ("rewind bomb", &b"!16384~$"[..]),
+        ("band bomb", b"!16384~-"),
+    ] {
+        assert_eq!(sixel(&unit.repeat(200)), None, "{what}");
+    }
+    assert!(
+        sixel(&b"#1;2;100;0;0#1!4~$#2!4~$".repeat(3)).is_some(),
+        "overdraw within the cap"
+    );
 }
 
 #[test]
@@ -1084,6 +1125,8 @@ fn scanner_gives_up_on_a_long_head_and_resets_clean() {
 fn other_protocols_become_kitty_pictures() {
     const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEUlEQVR4nGNgYPj///9/hv8AEvYE/C576RMAAAAASUVORK5CYII=";
     // (what, bytes, the pictures placed as (col, row, cells wide), first pixel)
+    // A real PNG header that claims 40000 x 40000 pixels.
+    const BOMB: &str = "iVBORw0KGgoAAAANSUhEUgAAnEAAAJxACAYAAABRDA4FAAAAC0lEQVR4nGNggAEAAAoAAX+AdF4AAAAASUVORK5CYII=";
     let iterm = |args: &str| format!("ab\x1b]1337;File={args}:{PNG}\x07").into_bytes();
     let rows: Vec<(&str, Vec<u8>, Vec<(i32, i32, u32)>, Option<[u8; 4]>)> = vec![
         (
@@ -1097,6 +1140,12 @@ fn other_protocols_become_kitty_pictures() {
             iterm("inline=1;width=4"),
             vec![(2, 0, 32)],
             Some([0, 0, 255, 255]),
+        ),
+        (
+            "iterm png claiming 40000x40000 is refused",
+            format!("ab\x1b]1337;File=inline=1:{BOMB}\x07").into_bytes(),
+            vec![],
+            None,
         ),
         (
             "iterm not inline is a download",
@@ -1156,4 +1205,189 @@ fn a_click_lands_on_its_cell_at_any_scale() {
         let want = format!("\x1b[<0;{};{}M", col + 1, row + 1);
         assert_eq!(String::from_utf8_lossy(&sent), want, "{name}");
     }
+}
+
+#[test]
+fn a_half_open_sequence_does_not_outlive_its_stream() {
+    // (what, how the stream ends)
+    type End = fn(&mut Term);
+    let rows: [(&str, End); 2] = [("new nonce", |t| t.set_nonce(7)), ("reset", |t| t.reset())];
+    for (what, end) in rows {
+        let mut t = Term::new(20, 3, 10, Replies::Drop).unwrap();
+        t.feed(b"\x1b]7337;kind=im");
+        end(&mut t);
+        t.feed(b"ab");
+        assert_eq!(t.row_text(0), "ab", "{what}");
+    }
+}
+
+#[test]
+fn a_wheel_step_lands_on_its_cell_at_any_scale() {
+    use seesaw_vt::Surface;
+    // (name, cell width, cell height, column, row)
+    let rows = [
+        ("whole cells", 10., 20., 100u16, 30u16),
+        ("1.25x", 9.6, 20.8, 100, 30),
+        ("1.5x", 8.666, 18.666, 149, 39),
+    ];
+    for (name, w, h, col, row) in rows {
+        let surface = Surface {
+            cell_w: w,
+            cell_h: h,
+            width: w * 150.,
+            height: h * 40.,
+        };
+        let mut t = Term::new(150, 40, 100, Replies::Drop).unwrap();
+        t.feed(b"\x1b[?1000h\x1b[?1006h");
+        let at = ((f32::from(col) + 0.5) * w, (f32::from(row) + 0.5) * h);
+        let sent = t.encode_wheel(true, at, surface).unwrap().unwrap();
+        let want = format!(
+            "\x1b[<64;{c};{r}M\x1b[<64;{c};{r}m",
+            c = col + 1,
+            r = row + 1
+        );
+        assert_eq!(String::from_utf8_lossy(&sent), want, "{name}");
+    }
+}
+
+/// A snapshot's records as (tag, start, end) offsets, read the way the format frames them.
+fn records(stream: &[u8]) -> Vec<(u16, usize, usize)> {
+    let mut at = 10;
+    let mut out = Vec::new();
+    while at < stream.len() {
+        let len = u32::from_le_bytes(stream[at + 2..at + 6].try_into().unwrap()) as usize;
+        out.push((
+            u16::from_le_bytes([stream[at], stream[at + 1]]),
+            at,
+            at + 10 + len,
+        ));
+        at += 10 + len;
+    }
+    out
+}
+
+fn snapshot_stream() -> Vec<u8> {
+    let mut source = libghostty_vt::Terminal::new(30, 6).unwrap();
+    source.vt_write(b"before one\r\nbefore two\r\n");
+    let mut stream = Vec::new();
+    source.encode_snapshot(&mut stream).unwrap();
+    stream
+}
+
+#[test]
+fn a_snapshot_is_read_once_and_bad_ones_are_dropped_with_a_reason() {
+    use seesaw_vt::SnapshotFault::{Corrupt, RecordTooLarge, TooLarge, Version};
+    let good = snapshot_stream();
+    let bounds = records(&good);
+    let (finish, finish_end) = {
+        let f = bounds.last().unwrap();
+        (f.1, f.2)
+    };
+    assert_eq!(
+        (bounds.last().unwrap().0, finish_end),
+        (6, good.len()),
+        "FINISH ends it"
+    );
+    let text = |t: &Term| (0..3).map(|r| t.row_text(r)).collect::<Vec<_>>();
+    let after = b"after\r\n";
+    let with_tail = |mut v: Vec<u8>| {
+        v.extend_from_slice(after);
+        v
+    };
+    let record = |tag: u16, len: u32| {
+        let mut r = tag.to_le_bytes().to_vec();
+        r.extend_from_slice(&len.to_le_bytes());
+        r.extend_from_slice(&[0; 4]);
+        r
+    };
+    let mut bad_version = good.clone();
+    bad_version[8] = 2;
+    let mut bad_crc = good.clone();
+    bad_crc[finish_end - 1] ^= 1;
+    // Too big to hold, but whole: passed over record by record, none of it shown, what follows FINISH is.
+    let mut oversized = good[..10].to_vec();
+    oversized.extend(record(3, 16 << 20 | 1));
+    oversized.extend(vec![b'x'; 16 << 20 | 1]);
+    oversized.extend(record(6, 0));
+    let mut total = good[..10].to_vec();
+    for _ in 0..5 {
+        total.extend(record(3, 15 << 20));
+        total.extend(vec![b'x'; 15 << 20]);
+    }
+    total.extend(record(6, 0));
+    let restored = ["before one", "before two", "after"];
+    // (what, stream, the rows after, or None when only the bytes that follow a fault may show, fault)
+    // A wrong version has no framing we can read, so only bytes that come later may show; every other fault ends at
+    // FINISH, so what follows it is exact.
+    type Row = (
+        &'static str,
+        Vec<u8>,
+        Option<[&'static str; 3]>,
+        Option<seesaw_vt::SnapshotFault>,
+    );
+    let rows: Vec<Row> = vec![
+        ("whole", with_tail(good.clone()), Some(restored), None),
+        (
+            "not a snapshot",
+            b"GHOSTX hi\r\nthere".to_vec(),
+            Some(["GHOSTX hi", "there", ""]),
+            None,
+        ),
+        ("bad version", with_tail(bad_version), None, Some(Version)),
+        (
+            "flipped CRC at FINISH",
+            with_tail(bad_crc),
+            Some(["after", "", ""]),
+            Some(Corrupt),
+        ),
+        (
+            "record over its cap",
+            with_tail(oversized),
+            Some(["after", "", ""]),
+            Some(RecordTooLarge),
+        ),
+        (
+            "total over its cap",
+            with_tail(total),
+            Some(["after", "", ""]),
+            Some(TooLarge),
+        ),
+    ];
+    for (what, stream, want, fault) in rows {
+        // Cut in the envelope, in and around the first record header, near the end, and (small ones) at every
+        // record boundary and one byte either side.
+        let n = stream.len();
+        let mut cuts: Vec<usize> = vec![0, 1, 9, 10, 11, 15, 20, 21, n / 2, n - 9, n - 8, n];
+        if n < 1 << 20 {
+            cuts.extend(
+                bounds
+                    .iter()
+                    .flat_map(|b| [b.1.saturating_sub(1), b.1, b.1 + 1]),
+            );
+        }
+        for cut in cuts.into_iter().filter(|c| *c <= stream.len()) {
+            let mut t = Term::new(30, 6, 100, Replies::Drop).unwrap();
+            t.feed(&stream[..cut]);
+            t.feed(&stream[cut..]);
+            match want {
+                Some(rows) => assert_eq!(text(&t), rows, "{what}: cut at {cut}"),
+                None => assert!(!text(&t)[0].contains("before"), "{what}: cut at {cut}"),
+            }
+            assert_eq!(t.take_snapshot_fault(), fault, "{what}: cut at {cut}");
+            assert_eq!(t.take_snapshot_fault(), None, "{what}: said once");
+        }
+    }
+    // Byte by byte through a good snapshot decodes once, at the end.
+    let mut t = Term::new(30, 6, 100, Replies::Drop).unwrap();
+    for b in with_tail(good.clone()) {
+        t.feed(&[b]);
+    }
+    assert_eq!(text(&t), restored, "byte by byte");
+    // A new stream (nonce) mid-snapshot throws the half away and waits for the next one.
+    let mut t = Term::new(30, 6, 100, Replies::Drop).unwrap();
+    t.feed(&good[..finish]);
+    t.set_nonce(9);
+    t.feed(&with_tail(good));
+    assert_eq!(text(&t), restored, "nonce mid-snapshot");
+    assert_eq!(t.take_snapshot_fault(), None);
 }

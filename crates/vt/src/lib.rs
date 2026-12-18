@@ -457,15 +457,74 @@ impl OnClipboardRead for Effects {
 }
 
 /// Where the stream is: a Rex stream opens with a Ghostty snapshot, held until it is whole.
+/// Every (stage, bytes) pair is a branch of `Term::feed`; a new stage is a new arm there.
 enum Stage {
-    /// The first bytes, held until they show whether a snapshot comes, and if so until it decodes.
-    Opening(Vec<u8>),
+    /// The first bytes, held until they show whether a snapshot comes (its envelope is whole).
+    Awaiting(Vec<u8>),
+    /// A snapshot arriving: the bytes so far, and `at`, the end of the last whole record. Nothing is decoded
+    /// until the FINISH record is whole, so each byte is read once, however the stream is cut.
+    Receiving {
+        buf: Vec<u8>,
+        at: usize,
+    },
+    /// A snapshot too big to hold, walked record by record without keeping any of it, so that none of its bytes
+    /// reach the screen: `head` is a record header still arriving, `left` the payload bytes still to pass over.
+    Skipping {
+        head: Vec<u8>,
+        left: usize,
+    },
     Live,
 }
 
-/// The most snapshot we hold before giving up on it (Ghostty's own APC limit is 65 MiB).
-const MAX_SNAPSHOT: usize = 256 << 20;
+/// Why a snapshot was thrown away. The screen then starts empty and Rex's live output fills it in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SnapshotFault {
+    /// A record claims more than `MAX_RECORD` bytes.
+    RecordTooLarge,
+    /// The records add up to more than `MAX_SNAPSHOT` bytes.
+    TooLarge,
+    /// Not the format version we read.
+    Version,
+    /// The records are whole but libghostty refuses them (a bad checksum, order or payload).
+    Corrupt,
+}
+
+/// What we hold of a snapshot: one record, and all of them together. Ghostty's own APC limit is 65 MiB.
+const MAX_RECORD: usize = 16 << 20;
+const MAX_SNAPSHOT: usize = 64 << 20;
 const SNAPSHOT_MAGIC: &[u8] = b"GHOSTSNP";
+/// The magic and the u16 version.
+const ENVELOPE: usize = SNAPSHOT_MAGIC.len() + 2;
+const SNAPSHOT_VERSION: u16 = 1;
+/// A record starts with its u16 tag, u32 payload length and u32 CRC32C, little-endian. The tag that ends the
+/// snapshot (ghostty `snapshot/record.zig`).
+const RECORD_HEADER: usize = 10;
+const TAG_FINISH: u16 = 6;
+
+/// Pass over `bytes` of a snapshot we don't hold, record by record; at FINISH the stream is live again and the bytes
+/// after it are output.
+fn skip(mut head: Vec<u8>, mut left: usize, bytes: &[u8]) -> (Stage, Vec<u8>) {
+    let mut i = 0;
+    loop {
+        let passed = left.min(bytes.len() - i);
+        (i, left) = (i + passed, left - passed);
+        let take = (RECORD_HEADER - head.len()).min(bytes.len() - i);
+        head.extend_from_slice(&bytes[i..i + take]);
+        i += take;
+        if left > 0 || head.len() < RECORD_HEADER {
+            return (Stage::Skipping { head, left }, Vec::new());
+        }
+        let tag = u16::from_le_bytes([head[0], head[1]]);
+        left = u32::from_le_bytes([head[2], head[3], head[4], head[5]]) as usize;
+        head.clear();
+        if tag == TAG_FINISH {
+            return (
+                Stage::Live,
+                bytes.get(i + left..).unwrap_or_default().to_vec(),
+            );
+        }
+    }
+}
 
 pub struct Term {
     term: Terminal<'static>,
@@ -478,6 +537,8 @@ pub struct Term {
     replies: Replies,
     setup: Setup,
     stage: Stage,
+    /// The last snapshot thrown away, until `take_snapshot_fault` hands it over.
+    fault: Option<SnapshotFault>,
     /// The find bar's search over the scrollback, while it's open, and the matches read for drawing.
     search: Option<Search<'static>>,
     found: MatchBuffer,
@@ -524,7 +585,8 @@ impl Term {
             scanner: Scanner::new(None),
             replies,
             setup,
-            stage: Stage::Opening(Vec::new()),
+            stage: Stage::Awaiting(Vec::new()),
+            fault: None,
             search: None,
             found: MatchBuffer::new(),
             images: ImageIterator::new()?,
@@ -552,7 +614,7 @@ impl Term {
     pub fn set_nonce(&mut self, nonce: u64) {
         self.scanner.nonce = Some(nonce);
         self.scanner.reset();
-        self.stage = Stage::Opening(Vec::new());
+        self.stage = Stage::Awaiting(Vec::new());
     }
 
     /// Parse program output. Returns the signals in it, each placed where the cursor was when it came.
@@ -560,43 +622,80 @@ impl Term {
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<Signal> {
         let (stage, live) = match std::mem::replace(&mut self.stage, Stage::Live) {
             Stage::Live => (Stage::Live, bytes.to_vec()),
-            Stage::Opening(mut held) => {
+            Stage::Awaiting(mut held) => {
                 held.extend_from_slice(bytes);
-                if held.starts_with(SNAPSHOT_MAGIC) {
-                    self.restore(held)
-                } else if SNAPSHOT_MAGIC.starts_with(&held) {
-                    (Stage::Opening(held), Vec::new()) // too short to tell yet
+                let shown = &held[..held.len().min(SNAPSHOT_MAGIC.len())];
+                if held.starts_with(SNAPSHOT_MAGIC) && held.len() >= ENVELOPE {
+                    let version = u16::from_le_bytes([held[ENVELOPE - 2], held[ENVELOPE - 1]]);
+                    if version == SNAPSHOT_VERSION {
+                        self.receive(held, ENVELOPE)
+                    } else {
+                        self.drop_snapshot(SnapshotFault::Version, Vec::new())
+                    }
+                } else if SNAPSHOT_MAGIC.starts_with(shown) && held.len() < ENVELOPE {
+                    (Stage::Awaiting(held), Vec::new()) // too short to tell yet
                 } else {
                     (Stage::Live, held)
                 }
             }
+            Stage::Receiving { mut buf, at } => {
+                buf.extend_from_slice(bytes);
+                self.receive(buf, at)
+            }
+            Stage::Skipping { head, left } => skip(head, left, bytes),
         };
         self.stage = stage;
         self.write_live(&live)
     }
 
-    /// Try to decode the held snapshot. On success the terminal is replaced and the bytes after it are live.
-    fn restore(&mut self, held: Vec<u8>) -> (Stage, Vec<u8>) {
-        let decoded = Decoder::new_buf(&held).and_then(|d| {
-            let mut inc = d.ready()?;
-            while inc.next()?.is_some() {}
-            let used = inc.decoder().source_offset()?;
-            Ok((inc.into_terminal(), used))
-        });
-        match decoded {
-            // The snapshot carries the server's size; Rex follows with a resize message and we send ours.
-            Ok((term, used)) => match configure(term, &self.setup, self.replies) {
-                Ok(t) => {
-                    self.term = t;
-                    self.search = None;
-                    self.scanner.reset();
-                    (Stage::Live, held.get(used..).unwrap_or_default().to_vec())
-                }
-                Err(_) => (Stage::Live, held.get(used..).unwrap_or_default().to_vec()),
-            },
-            Err(_) if held.len() < MAX_SNAPSHOT => (Stage::Opening(held), Vec::new()),
-            Err(_) => (Stage::Live, Vec::new()), // never decoded: drop it rather than print binary
+    /// The reason the last snapshot was thrown away, once. The app can tell the person their history did not load.
+    pub fn take_snapshot_fault(&mut self) -> Option<SnapshotFault> {
+        self.fault.take()
+    }
+
+    fn drop_snapshot(&mut self, why: SnapshotFault, live: Vec<u8>) -> (Stage, Vec<u8>) {
+        self.fault = Some(why);
+        (Stage::Live, live)
+    }
+
+    /// Walk the whole records after `at`. Their sizes are checked before anything is held or decoded; at FINISH
+    /// the snapshot is decoded once and the bytes after it are live.
+    fn receive(&mut self, buf: Vec<u8>, mut at: usize) -> (Stage, Vec<u8>) {
+        while let Some(head) = buf.get(at..at + RECORD_HEADER) {
+            let tag = u16::from_le_bytes([head[0], head[1]]);
+            let len = u32::from_le_bytes([head[2], head[3], head[4], head[5]]) as usize;
+            let end = at + RECORD_HEADER + len;
+            let too_big = match (len > MAX_RECORD, end > MAX_SNAPSHOT) {
+                (true, _) => Some(SnapshotFault::RecordTooLarge),
+                (false, true) => Some(SnapshotFault::TooLarge),
+                (false, false) => None,
+            };
+            if let Some(why) = too_big {
+                self.fault = Some(why);
+                return skip(Vec::new(), 0, &buf[at..]);
+            }
+            if end > buf.len() {
+                break;
+            }
+            at = end;
+            if tag == TAG_FINISH {
+                let tail = buf[at..].to_vec();
+                // The snapshot carries the server's size; Rex follows with a resize message and we send ours.
+                let restored = Decoder::new_buf(&buf[..at])
+                    .and_then(Decoder::decode)
+                    .and_then(|term| configure(term, &self.setup, self.replies));
+                return match restored {
+                    Ok(term) => {
+                        self.term = term;
+                        self.search = None;
+                        self.scanner.reset();
+                        (Stage::Live, tail)
+                    }
+                    Err(_) => self.drop_snapshot(SnapshotFault::Corrupt, tail),
+                };
+            }
         }
+        (Stage::Receiving { buf, at }, Vec::new())
     }
 
     fn write_live(&mut self, bytes: &[u8]) -> Vec<Signal> {

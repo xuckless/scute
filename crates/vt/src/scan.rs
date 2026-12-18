@@ -80,6 +80,8 @@ pub struct Scanner {
 
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
+const CAN: u8 = 0x18;
+const SUB: u8 = 0x1a;
 
 /// The longest head we will hold: the longest route prefix (10) plus generous DCS parameters.
 const HEAD_MAX: usize = 64;
@@ -190,22 +192,23 @@ impl Scanner {
             } => {
                 // BEL ends OSC only; APC and DCS end at ST, so a BEL inside them is body, not terminator.
                 let end = (esc && b == b'\\') || (!esc && b == BEL && intro == Intro::Osc);
+                // Like a real terminal's parser: CAN, SUB and an ESC that is not ST cancel the string, and the
+                // byte is read again from Ground (`ESC [` opens a CSI). A body over its row's cap is given up
+                // the same way. Either hands the held bytes back, in order, for libghostty to read.
+                let abort = matches!(b, CAN | SUB) || (esc && b != b'\\');
                 if end {
                     self.finish(intro, row, body, b == BEL, out);
                     State::Ground
-                } else if body.len() >= ROUTES[row].4 {
+                } else if abort || body.len() >= ROUTES[row].4 {
                     out.bytes(&[ESC, intro_byte(intro)]);
                     out.bytes(ROUTES[row].1);
                     out.bytes(&body);
-                    if esc {
-                        out.bytes(&[ESC]);
-                    }
                     self.state = State::Ground;
+                    if esc {
+                        self.step(ESC, out);
+                    }
                     return self.step(b, out);
                 } else if b == ESC {
-                    if esc {
-                        body.push(ESC);
-                    }
                     State::Body {
                         intro,
                         row,
@@ -213,9 +216,6 @@ impl Scanner {
                         esc: true,
                     }
                 } else {
-                    if esc {
-                        body.push(ESC);
-                    }
                     body.push(b);
                     State::Body {
                         intro,

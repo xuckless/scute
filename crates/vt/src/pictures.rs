@@ -61,20 +61,16 @@ pub fn iterm(body: &[u8]) -> Option<Vec<u8>> {
         .ok()?;
     // Dimensions first: a small compressed file can declare gigapixels, and decoding it before
     // checking would materialise the whole RGBA just to reject it.
-    let (dw, dh) = image::ImageReader::new(std::io::Cursor::new(&bytes))
-        .with_guessed_format()
-        .ok()?
-        .into_dimensions()
-        .ok()?;
+    let reader = || {
+        image::ImageReader::new(std::io::Cursor::new(&bytes))
+            .with_guessed_format()
+            .ok()
+    };
+    let (dw, dh) = reader()?.into_dimensions().ok()?;
     if dw as usize > MAX_DIM || dh as usize > MAX_DIM || dw as usize * dh as usize > MAX_PIXELS {
         return None;
     }
-    let rgba = image::ImageReader::new(std::io::Cursor::new(&bytes))
-        .with_guessed_format()
-        .ok()?
-        .decode()
-        .ok()?
-        .into_rgba8();
+    let rgba = reader()?.decode().ok()?.into_rgba8();
     let (w, h) = rgba.dimensions();
     Some(kitty(
         w,
@@ -119,7 +115,8 @@ pub fn sixel(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
         .chain(std::iter::repeat_n([0, 0, 0], 256 - 16))
         .collect();
     let (mut x, mut band, mut colour, mut repeat) = (0usize, 0usize, 0usize, 1usize);
-    let mut px: Vec<(usize, usize, [u8; 3])> = Vec::new();
+    // Compact on purpose: MAX_PIXELS of them is 128 MB, not 400.
+    let mut px: Vec<(u16, u16, [u8; 3])> = Vec::new();
     let (mut w, mut h) = (0usize, 0usize);
     let mut i = 0;
     // Numbers after an introducer, `;`-separated.
@@ -166,10 +163,19 @@ pub fn sixel(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
                     return None;
                 }
                 let bits = b - b'?';
+                // `$` rewinds x, so repeats can paint forever inside the width and height bounds: cap what is
+                // painted, overdraw included.
+                if px.len() + repeat * bits.count_ones() as usize > MAX_PIXELS {
+                    return None;
+                }
                 for dx in 0..repeat {
                     for bit in 0..6 {
                         if bits & (1 << bit) != 0 {
-                            px.push((x + dx, band * 6 + bit, palette[colour]));
+                            px.push((
+                                u16::try_from(x + dx).ok()?,
+                                u16::try_from(band * 6 + bit).ok()?,
+                                palette[colour],
+                            ));
                         }
                     }
                 }
@@ -180,13 +186,17 @@ pub fn sixel(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
             _ => {}
         }
     }
-    h = h.max(px.iter().map(|p| p.1 + 1).max().unwrap_or(0));
+    h = h.max(px.iter().map(|p| usize::from(p.1) + 1).max().unwrap_or(0));
     // checked: a raster header alone can claim u32::MAX × u32::MAX.
     if w == 0 || h == 0 || w.checked_mul(h).is_none_or(|px| px > MAX_PIXELS) {
         return None;
     }
     let mut rgba = vec![0u8; w * h * 4];
-    for (x, y, [r, g, b]) in px.into_iter().filter(|p| p.0 < w && p.1 < h) {
+    for (x, y, [r, g, b]) in px
+        .into_iter()
+        .map(|(x, y, c)| (usize::from(x), usize::from(y), c))
+        .filter(|p| p.0 < w && p.1 < h)
+    {
         rgba[(y * w + x) * 4..][..4].copy_from_slice(&[r, g, b, 255]);
     }
     Some((w as u32, h as u32, rgba))
