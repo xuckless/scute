@@ -34,8 +34,13 @@ pub enum Shown {
     Broken(String),
 }
 
+/// The newest choice of picture: every `show` is one, so an import finishing late cannot
+/// overwrite a click that came after it started (last choice wins, not last finisher).
+static CHOICE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Shows a picture (`None`: the field again). The file stays in the settings for when the picture comes back.
 pub fn show(file: Option<&Path>, cx: &mut App) {
+    CHOICE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let file = file.map(|f| ("ui/wallpaper/file", f.to_string_lossy().into_owned().into()));
     let source = if file.is_some() { "picture" } else { "field" };
     for (path, value) in [("ui/wallpaper/source", source.into())]
@@ -64,6 +69,7 @@ pub fn take(files: Vec<PathBuf>, cx: &mut App) {
     if files.is_empty() {
         return;
     }
+    let choice = CHOICE.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     let work = cx.background_executor().spawn(async move {
         let done = files.iter().map(|f| import(f, &w));
         done.inspect(|r| {
@@ -75,7 +81,9 @@ pub fn take(files: Vec<PathBuf>, cx: &mut App) {
         .last()
     });
     cx.spawn(async move |cx| {
-        if let Some(file) = work.await {
+        if let Some(file) = work.await
+            && CHOICE.load(std::sync::atomic::Ordering::SeqCst) == choice
+        {
             cx.update(|cx| show(Some(&file), cx));
         }
     })
@@ -196,7 +204,13 @@ impl Player {
     pub fn start(file: &Path, still: Size<f32>, w: &Wallpaper) -> Result<Self, String> {
         let k = (w.film_most as f32 / still.width.max(still.height).max(1.)).min(1.);
         let even = |v: f32| ((v * k / 2.).round() as u32).max(1) * 2;
-        let (fw, fh) = (even(still.width), even(still.height));
+        // Bounded before any multiplication: a huge `filmMost` setting must not overflow the frame size.
+        let (fw, fh) = (even(still.width).min(16_384), even(still.height).min(16_384));
+        let frame_bytes = (fw as usize)
+            .checked_mul(fh as usize)
+            .and_then(|n| n.checked_mul(4))
+            .filter(|n| *n <= (1 << 28))
+            .ok_or("wallpaper film is too large to play")?;
         let mut child = std::process::Command::new("ffmpeg")
             .args(["-v", "error"])
             .args(&w.decode)
@@ -210,11 +224,18 @@ impl Player {
             .stderr(std::process::Stdio::null())
             .spawn()
             .map_err(|e| format!("ffmpeg: {e}"))?;
-        let mut out = child.stdout.take().ok_or("ffmpeg: no output")?;
+        let mut out = match child.stdout.take() {
+            Some(out) => out,
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("ffmpeg: no output".into());
+            }
+        };
         let (send, frames) = std::sync::mpsc::sync_channel(1);
         std::thread::spawn(move || {
             // GPUI keeps images as BGRA, as ffmpeg writes them here.
-            let mut buf = vec![0; (fw * fh * 4) as usize];
+            let mut buf = vec![0; frame_bytes];
             while std::io::Read::read_exact(&mut out, &mut buf).is_ok() {
                 let Some(frame) = image::RgbaImage::from_raw(fw, fh, buf.clone()) else {
                     break;
@@ -351,6 +372,31 @@ pub fn shown(w: &Wallpaper) -> Shown {
     }
 }
 
+/// Runs a command to completion, killing it past `wait`: a stuck ffmpeg must not hang an import for ever.
+fn run_bounded(
+    cmd: &mut std::process::Command,
+    wait: std::time::Duration,
+) -> std::io::Result<std::process::ExitStatus> {
+    let mut child = cmd.spawn()?;
+    let end = std::time::Instant::now() + wait;
+    loop {
+        match child.try_wait()? {
+            Some(s) => return Ok(s),
+            None if std::time::Instant::now() < end => {
+                std::thread::sleep(std::time::Duration::from_millis(50))
+            }
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "gave up waiting",
+                ));
+            }
+        }
+    }
+}
+
 /// Copies a picture into the library (see the top of this file) and answers the file to show. Slow: run it off the
 /// main thread.
 pub fn import(from: &Path, w: &Wallpaper) -> Result<PathBuf, String> {
@@ -401,13 +447,14 @@ pub fn import(from: &Path, w: &Wallpaper) -> Result<PathBuf, String> {
             );
             let converted = w.encoders.iter().find_map(|(kind, args)| {
                 let to = dir.join(format!("{stem}.moving.{kind}"));
-                let done = std::process::Command::new("ffmpeg")
-                    .args(["-v", "error", "-y", "-i"])
+                let mut cmd = std::process::Command::new("ffmpeg");
+                cmd.args(["-v", "error", "-y", "-i"])
                     .arg(from)
                     .args(["-an", "-vf", &scale])
                     .args(args)
                     .arg(&to)
-                    .status()
+                    .stdin(std::process::Stdio::null());
+                let done = run_bounded(&mut cmd, std::time::Duration::from_secs(1800))
                     .is_ok_and(|s| s.success());
                 if !done {
                     let _ = std::fs::remove_file(&to);
@@ -425,19 +472,44 @@ pub fn import(from: &Path, w: &Wallpaper) -> Result<PathBuf, String> {
         let film = film.transpose()?;
         let bytes = match film {
             Some(_) => Vec::new(),
-            None => std::fs::read(from).map_err(failed)?,
+            None => {
+                // Whole into memory, so only up to a sane size: a multi-GB TIFF must not abort the app.
+                let size = std::fs::metadata(from).map(|m| m.len()).unwrap_or(0);
+                if size > (512 << 20) {
+                    return Err(format!("{}: too big to import as a picture", from.display()));
+                }
+                std::fs::read(from).map_err(failed)?
+            }
         };
         // What `image` can't read (AVIF, HEIC, a film's first frame) goes through ffmpeg when there is one.
         let (mut picture, format) = upright(&bytes).or_else(|why| {
-            let frame = std::process::Command::new("ffmpeg")
-                .args(["-v", "error", "-i"])
-                .arg(from)
-                .args(["-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "-"])
-                .output()
-                .map_err(|_| why.clone())?;
-            upright(&frame.stdout)
-                .map(|(p, _)| (p, None))
-                .map_err(|_| why)
+            // Scaled to `most` and written to a file: the grab is bounded in time, size and memory.
+            let frame_path = dir.join(format!("{stem}.frame.png"));
+            let grabbed = (|| -> Option<Vec<u8>> {
+                let scale = format!(
+                    "scale='min({},iw)':'min({},ih)':force_original_aspect_ratio=decrease",
+                    w.most, w.most
+                );
+                let mut cmd = std::process::Command::new("ffmpeg");
+                cmd.args(["-v", "error", "-i"])
+                    .arg(from)
+                    .args(["-frames:v", "1", "-vf", &scale, "-f", "image2pipe", "-c:v", "png"])
+                    .arg(&frame_path)
+                    .stdin(std::process::Stdio::null());
+                if !run_bounded(&mut cmd, std::time::Duration::from_secs(120))
+                    .map(|s| s.success())
+                    .unwrap_or(false)
+                {
+                    return None;
+                }
+                let bytes = std::fs::read(&frame_path).ok()?;
+                (bytes.len() <= (128 << 20)).then_some(bytes)
+            })();
+            let _ = std::fs::remove_file(&frame_path);
+            match grabbed {
+                Some(bytes) => upright(&bytes).map(|(p, _)| (p, None)).map_err(|_| why),
+                None => Err(why),
+            }
         })?;
         let shown = match format.filter(|f| film.is_none() && animated(*f, &bytes)) {
             Some(f) => {
