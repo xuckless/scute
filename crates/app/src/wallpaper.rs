@@ -177,16 +177,19 @@ pub fn shelf(look: &Look) -> AnyElement {
         .into_any_element()
 }
 
-/// Whether ffmpeg is there to play films and moving pictures (asked once).
+/// How long ffmpeg has to say its version before it counts as not there.
+const PROBE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether ffmpeg is there to play films and moving pictures (asked once, and never for longer than `PROBE`).
 pub fn player() -> bool {
     static THERE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *THERE.get_or_init(|| {
-        std::process::Command::new("ffmpeg")
-            .arg("-version")
+        let mut cmd = std::process::Command::new("ffmpeg");
+        cmd.arg("-version")
+            .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
+            .stderr(std::process::Stdio::null());
+        run_bounded(&mut cmd, PROBE).is_ok_and(|s| s.success())
     })
 }
 

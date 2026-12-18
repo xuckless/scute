@@ -1500,6 +1500,8 @@ pub struct InlayUi {
     pub tick: f64,
     /// Rows of a table or page drawn at most; the rest says how many more.
     pub max_rows: usize,
+    /// The last row of a table that shows less than it holds: the rows shown, then all of them (`{}`, `{}`).
+    pub cut: String,
     /// Bytes read from a text, table or diff file at most.
     pub max_bytes: u64,
     /// Bars in a song's waveform.

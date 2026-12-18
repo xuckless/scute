@@ -20,7 +20,7 @@ use parallax::motion::{Curves, Timing};
 use parallax::prelude::*;
 use seesaw_config::see::Show;
 use seesaw_config::{Allow, Chord, Platform};
-use seesaw_session::{Answers, Colours, Input, LinkState, Output, Pane, Remote};
+use seesaw_session::{Answers, Colours, Input, Killed, LinkState, Output, Pane, Remote};
 use seesaw_vt::keys::Stroke;
 use seesaw_vt::links::path_and_place;
 use seesaw_vt::scan::{Kind, fields};
@@ -400,7 +400,7 @@ impl TermPane {
 
     /// The Rex block behind this pane, for files, status and the rest; `None` for a local shell.
     /// Ends its shell and every program in it.
-    pub fn kill(&self) -> std::sync::mpsc::Receiver<()> {
+    pub fn kill(&self) -> std::sync::mpsc::Receiver<Killed> {
         self.pane.kill()
     }
 
@@ -558,7 +558,7 @@ impl TermPane {
         // Dropping the task that is calling us is fine: it has nothing left to do.
         self.look_later = None;
         let Some(remote) = self.remote().cloned() else {
-            return self.send(Input::Look);
+            return self.send(cx, Input::Look);
         };
         self.look_gen += 1;
         let stamp = self.look_gen;
@@ -605,7 +605,13 @@ impl TermPane {
                 if self.look.ui.scroll.idle > 0.0 {
                     self.rest(cx);
                 }
-                for s in self.term.feed(&b) {
+                let signals = self.term.feed(&b);
+                // A Rex snapshot that could not be taken: the screen starts empty, and the person is told why.
+                if let Some(why) = self.term.take_snapshot_fault() {
+                    log::warn!("the session's history was dropped: {why:?}");
+                    crate::toast::say(cx, "historyLost");
+                }
+                for s in signals {
                     match s.kind {
                         Kind::See => {
                             if let Some(mut show) = Show::decode(&fields(&s.body)) {
@@ -641,7 +647,7 @@ impl TermPane {
                 }
                 let reply = self.term.take_replies();
                 if !reply.is_empty() {
-                    self.send(Input::Bytes(reply));
+                    self.send(cx, Input::Bytes(reply));
                 }
                 for news in self.term.take_news() {
                     match news {
@@ -710,6 +716,11 @@ impl TermPane {
                     }
                 }
             }
+            // Typing Rex could not take (it was away too long, or a write went unanswered): never sent twice, so said.
+            Output::InputLost { bytes } => {
+                log::warn!("{bytes} bytes of typing did not reach the session");
+                crate::toast::say(cx, "typingLost");
+            }
             Output::Exited(code) => {
                 self.life = Life::Exited(code);
                 self.pane.pid = None;
@@ -726,13 +737,13 @@ impl TermPane {
     }
 
     /// Takes the terminal back from any other client of its session, at this pane's size.
-    pub fn claim(&self) {
-        self.send(Input::Claim);
+    pub fn claim(&self, cx: &mut App) {
+        self.send(cx, Input::Claim);
     }
 
     /// Types `text` into the program, as if keyed (a palette command at the prompt, an agent's answer).
-    pub fn put(&self, text: &str) {
-        self.send(Input::Bytes(text.as_bytes().to_vec()));
+    pub fn put(&self, text: &str, cx: &mut App) {
+        self.send(cx, Input::Bytes(text.as_bytes().to_vec()));
     }
 
     /// The screen's last `n` rows as text, for an agent's choices.
@@ -748,9 +759,15 @@ impl TermPane {
             .collect()
     }
 
-    fn send(&self, input: Input) {
-        if self.pane.input.try_send(input).is_err() {
-            log::warn!("the session is gone; input dropped");
+    /// Hands input to the session. A full queue loses it, and the person is told; a closed one is a session
+    /// already gone, which the pane shows by itself.
+    fn send(&self, cx: &mut App, input: Input) {
+        match self.pane.input.try_send(input) {
+            Ok(()) => {}
+            Err(async_channel::TrySendError::Full(_)) => crate::toast::say(cx, "typingLost"),
+            Err(async_channel::TrySendError::Closed(_)) => {
+                log::warn!("the session is gone; input dropped")
+            }
         }
     }
 
@@ -774,7 +791,7 @@ impl TermPane {
         match self.term.paste(&text, primary, sure) {
             Ok(Pasted::Bytes(bytes)) => {
                 let _ = self.term.scroll_to_bottom();
-                self.send(Input::Bytes(bytes))
+                self.send(cx, Input::Bytes(bytes))
             }
             Ok(Pasted::Unsafe) => self.popup = Popup::Ask { text, primary },
             Err(e) => log::warn!("paste: {e:?}"),
@@ -820,7 +837,7 @@ impl TermPane {
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.term.clear_history();
         if !self.term.alternate_screen() {
-            self.send(Input::Bytes(b"\x0c".to_vec()));
+            self.send(cx, Input::Bytes(b"\x0c".to_vec()));
         }
         self.shown.clear();
         cx.notify();
@@ -1000,7 +1017,7 @@ impl TermPane {
             // Our own words (quoted), so no question first.
             self.paste_text(Some(line), false, true, cx);
             if enter {
-                self.send(Input::Bytes(b"\r".to_vec()));
+                self.send(cx, Input::Bytes(b"\r".to_vec()));
             }
         }
     }
@@ -1097,7 +1114,7 @@ impl TermPane {
             mods,
             self.surface(),
         ) {
-            Ok(bytes) if !bytes.is_empty() => self.send(Input::Bytes(bytes)),
+            Ok(bytes) if !bytes.is_empty() => self.send(cx, Input::Bytes(bytes)),
             Ok(_) => {}
             Err(e) => log::warn!("pointer: {e:?}"),
         }
@@ -1172,7 +1189,7 @@ impl TermPane {
                     let _ = self.term.scroll_to_bottom();
                     let _ = self.term.clear_selection();
                 }
-                self.send(Input::Bytes(bytes));
+                self.send(cx, Input::Bytes(bytes));
                 cx.stop_propagation();
             }
             Ok(_) => {}
@@ -1198,7 +1215,7 @@ impl TermPane {
         let at = (f32::from(at.x), f32::from(at.y));
         for _ in 0..rows.abs() as usize {
             match self.term.encode_wheel(rows > 0.0, at, self.surface()) {
-                Ok(Some(b)) => self.send(Input::Bytes(b)),
+                Ok(Some(b)) => self.send(cx, Input::Bytes(b)),
                 Ok(None) => {
                     if let Err(e) = self.term.scroll(-(rows.signum() as isize)) {
                         log::warn!("scroll: {e:?}");
@@ -1274,7 +1291,7 @@ impl TermPane {
         // While an edge is dragged the program follows at a beat of `scroll.settle` ms, always to the newest size.
         let beat = Duration::from_millis(self.look.ui.scroll.settle as u64);
         if first || beat.is_zero() {
-            self.resize_now(cols, rows, w, h);
+            self.resize_now(cols, rows, w, h, cx);
             return;
         }
         if self._settle.is_some() {
@@ -1290,6 +1307,7 @@ impl TermPane {
                     rows,
                     f32::from(w).round() as u16,
                     f32::from(h).round() as u16,
+                    cx,
                 );
                 cx.notify()
             });
@@ -1297,18 +1315,21 @@ impl TermPane {
     }
 
     /// Sizes the screen (a local one at once, a Rex one when Rex says so) and tells the session.
-    fn resize_now(&mut self, cols: u16, rows: u16, w: u16, h: u16) {
+    fn resize_now(&mut self, cols: u16, rows: u16, w: u16, h: u16, cx: &mut App) {
         if self.pane.answers != Answers::Server
             && let Err(e) = self.term.resize(cols, rows, u32::from(w), u32::from(h))
         {
             log::warn!("resize: {e:?}");
         }
-        self.send(Input::Resize {
-            cols,
-            rows,
-            cell_w: w,
-            cell_h: h,
-        });
+        self.send(
+            cx,
+            Input::Resize {
+                cols,
+                rows,
+                cell_w: w,
+                cell_h: h,
+            },
+        );
     }
 }
 
@@ -1351,7 +1372,7 @@ impl Render for TermPane {
             // Seen, once, as the keys arrive: marking it unread while it has them holds until they come back.
             self.unread &= !focused;
             match self.term.encode_focus(focused) {
-                Ok(bytes) if !bytes.is_empty() => self.send(Input::Bytes(bytes)),
+                Ok(bytes) if !bytes.is_empty() => self.send(cx, Input::Bytes(bytes)),
                 Ok(_) => {}
                 Err(e) => log::warn!("focus: {e:?}"),
             }
@@ -1946,7 +1967,7 @@ impl EntityInputHandler for TermPane {
         if !text.is_empty() {
             let _ = self.term.scroll_to_bottom();
             let _ = self.term.clear_selection();
-            self.send(Input::Bytes(text.as_bytes().to_vec()));
+            self.send(cx, Input::Bytes(text.as_bytes().to_vec()));
         }
         cx.notify()
     }

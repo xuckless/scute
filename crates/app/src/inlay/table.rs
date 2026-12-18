@@ -2,7 +2,7 @@
 //! again the other way, and the command gets `--sort`. A plot draws each number column as a line over the rows
 //! `--from` to `--to`.
 
-use super::{Body, Do, tell};
+use super::{Do, tell};
 use crate::look::{Look, hsla};
 use crate::pane::TermPane;
 use parallax::gpui::prelude::FluentBuilder as _;
@@ -26,17 +26,19 @@ const SIZES: &[(f64, f64, &str)] = &[
 ];
 
 /// A folder as a table: name, size (bytes, so it sorts as a number) and when it changed (as text that sorts).
-/// Names first, sorted and cut to `cap`, and only those are statted: a huge folder must not freeze the window.
-pub fn files(dir: &Path, show: &Show, cap: usize) -> Body {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Body::Broken(format!("Can't read {}", dir.display()));
-    };
-    let mut named: Vec<(String, std::path::PathBuf)> = entries
-        .flatten()
-        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
-        .collect();
-    named.sort();
-    named.truncate(cap.max(1));
+/// Only the `cap` smallest names are kept while reading (a bounded heap), and only those are statted: a huge folder
+/// costs a pass over its names, not a sort or a stat of each.
+pub fn files(dir: &Path, sort: &str, cap: usize) -> Result<Table, String> {
+    let entries = std::fs::read_dir(dir).map_err(|_| format!("Can't read {}", dir.display()))?;
+    let cap = cap.max(1);
+    let mut kept = std::collections::BinaryHeap::with_capacity(cap + 1);
+    for e in entries.flatten() {
+        kept.push((e.file_name().to_string_lossy().into_owned(), e.path()));
+        if kept.len() > cap {
+            kept.pop();
+        }
+    }
+    let named = kept.into_sorted_vec();
     let rows = named
         .into_iter()
         .map(|(name, path)| {
@@ -56,9 +58,10 @@ pub fn files(dir: &Path, show: &Show, cap: usize) -> Body {
     let mut t = Table {
         head: ["name", "size", "changed"].map(str::to_owned).to_vec(),
         rows,
+        ..Table::default()
     };
-    t.sort(show.flag("sort").unwrap_or("name"));
-    Body::Table(t)
+    t.sort(sort);
+    Ok(t)
 }
 
 /// Seconds since 1970 as `2026-12-17 03:20` (UTC), by the civil-from-days rule.
@@ -155,6 +158,22 @@ fn grid(
             })
             .into_any_element()
     });
+    // What was left out, by the parser's caps (`cut`) or by drawing at most `max_rows`, is said in the last row.
+    let shown = t.rows.len().min(ui.inlay.max_rows);
+    let total = t.cut.map_or(t.rows.len(), |c| c.rows.max(t.rows.len()));
+    let cut = (shown < total).then(|| {
+        let words = (ui.inlay.cut)
+            .replacen("{}", &shown.to_string(), 1)
+            .replacen("{}", &total.to_string(), 1);
+        div()
+            .h(row_h)
+            .flex_none()
+            .flex()
+            .items_center()
+            .px(px(ui.inlay.gap))
+            .text_color(hsla(r.ink3))
+            .child(SharedString::from(words))
+    });
     let rows = t.rows.iter().take(ui.inlay.max_rows).map(|row| {
         div()
             .h(row_h)
@@ -200,7 +219,8 @@ fn grid(
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .children(rows),
+                .children(rows)
+                .children(cut),
         )
         .into_any_element()
 }
@@ -269,4 +289,33 @@ fn plot(t: &Table, show: &Show, look: &Look) -> AnyElement {
         .text_size(px(look.ui.kind.size - 1.))
         .child(div().relative().size_full().children(lines))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_lists_its_least_names_to_the_cap() {
+        let dir = std::env::temp_dir().join(format!("seesaw-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        for name in ["e", "b", "d", "a", "c"] {
+            std::fs::write(dir.join(name), name).unwrap();
+        }
+        // name, cap, the names listed
+        let rows: &[(&str, usize, &[&str])] = &[
+            ("all", 10, &["a", "b", "c", "d", "e", "sub/"]),
+            ("cut", 3, &["a", "b", "c"]),
+            ("one", 1, &["a"]),
+            ("zero is one", 0, &["a"]),
+        ];
+        for (name, cap, want) in rows {
+            let t = files(&dir, "name", *cap).unwrap();
+            let got: Vec<&str> = t.rows.iter().map(|r| r[0].as_str()).collect();
+            assert_eq!(&got, want, "{name}");
+        }
+        assert!(files(&dir.join("nope"), "name", 3).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

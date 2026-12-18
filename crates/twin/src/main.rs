@@ -17,6 +17,9 @@ use seesaw_config::Design;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// Most `wait:n` steps one run takes (n x 20 frames each): a typo like `wait:99999999` is refused, not hung on.
+const MAX_WAIT: u32 = 1000;
+
 fn main() -> anyhow::Result<()> {
     // The twin draws a local shell, never the owner's Rex sessions: attaching would take their terminal over at the
     // twin's size. An empty socket path doesn't exist, so the session falls back to local.
@@ -146,6 +149,7 @@ fn main() -> anyhow::Result<()> {
             let n: u32 = wait
                 .parse()
                 .map_err(|_| anyhow::anyhow!("{at}: wait count is not a number"))?;
+            anyhow::ensure!(n <= MAX_WAIT, "{at}: wait count is at most {MAX_WAIT}");
             for _ in 0..n {
                 frames(&mut cx)?;
             }

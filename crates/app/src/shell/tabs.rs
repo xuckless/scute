@@ -93,7 +93,7 @@ impl Seesaw {
             .cd
             .replace("{}", &folder.replace('\'', "'\\''"));
         if let Some(p) = self.focused(window, cx) {
-            p.read(cx).put(&line);
+            p.update(cx, |p, cx| p.put(&line, cx));
         }
     }
 
@@ -248,12 +248,14 @@ impl Seesaw {
             // Their fields have the keys, and hear Escape and Enter themselves, one layer at a time.
             Over::Sessions { .. } | Over::Prompt { field: Some(_), .. } => return,
             // A menu alone keeps only its own Close key; the rest go on to the terminal.
-            Over::Commands | Over::Tab(_) | Over::Confirm(_) | Over::Prompt { field: None, .. } => {
-                match hit {
-                    Some((name, run)) if *name == "menuClose" => run(self, window, cx),
-                    Some(_) | None => return,
-                }
-            }
+            Over::Commands
+            | Over::Tab(_)
+            | Over::Confirm(_)
+            | Over::Quit(_)
+            | Over::Prompt { field: None, .. } => match hit {
+                Some((name, run)) if *name == "menuClose" => run(self, window, cx),
+                Some(_) | None => return,
+            },
             // Typed through the window: the table's keys, else a character into the text.
             Over::Palette { .. } | Over::Rename { .. } | Over::Activity { .. } => match hit {
                 Some((_, run)) => run(self, window, cx),
@@ -339,6 +341,7 @@ impl Seesaw {
             | Over::Commands
             | Over::Tab(_)
             | Over::Confirm(_)
+            | Over::Quit(_)
             | Over::Prompt { .. } => {}
         }
     }
@@ -442,8 +445,10 @@ impl Seesaw {
         }
     }
 
-    pub(super) fn duplicate(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(mut saved) = self.tabs.get(i).map(|t| self.saved_tab(t, cx)) {
+    pub(super) fn duplicate(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(mut saved) =
+            (self.tabs.iter().find(|t| t.id == id)).map(|t| self.saved_tab(t, cx))
+        {
             saved.panes = saved.panes.anew();
             self.open_saved(&saved, window, cx);
         }
@@ -688,12 +693,10 @@ impl Seesaw {
         let total: f32 = kids.iter().map(|(w, _)| *w).sum();
         let before: f32 = kids[..i].iter().map(|(w, _)| *w).sum();
         let pair = kids[i].0 + kids[i + 1].0;
-        let lo = least * total;
-        // A pair too small for two least-shares cannot move; clamp would panic (min > max).
-        if pair <= 2. * lo || !lo.is_finite() {
+        let Some(want) = gap_share((at - from) / length * total - before, pair, least * total)
+        else {
             return;
-        }
-        let want = ((at - from) / length * total - before).clamp(lo, pair - lo);
+        };
         kids[i].0 = want;
         kids[i + 1].0 = pair - want;
         cx.notify();
@@ -881,7 +884,7 @@ impl Seesaw {
         self.select(i, window, cx);
         self.focus_pane(pane.clone(), window, cx);
         if let Some(text) = reply {
-            pane.read(cx).put(&format!("{text}\r"));
+            pane.update(cx, |p, cx| p.put(&format!("{text}\r"), cx));
         }
     }
 
@@ -945,7 +948,7 @@ impl Seesaw {
     pub(super) fn type_command(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let name = live::design(cx).commands.keys().nth(i).cloned();
         if let (Some(name), Some(p)) = (name, self.focused(window, cx)) {
-            p.read(cx).put(&format!("{name} "));
+            p.update(cx, |p, cx| p.put(&format!("{name} "), cx));
         }
     }
 
@@ -955,6 +958,34 @@ impl Seesaw {
             && let Err(e) = live::set(cx, "ui/theme", name.into())
         {
             log::warn!("theme: {e}");
+        }
+    }
+}
+
+/// The weight a gap's first side takes when dragged to `want` within a `pair` of weights, each side keeping `least`.
+/// A pair too small for two least shares (or a share that is no number) cannot move: `clamp` would panic.
+fn gap_share(want: f32, pair: f32, least: f32) -> Option<f32> {
+    (least.is_finite() && want.is_finite() && pair > 2. * least)
+        .then(|| want.clamp(least, pair - least))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gap_drags_stay_inside_the_pair() {
+        for (name, want, pair, least, got) in [
+            ("inside", 0.4, 1., 0.1, Some(0.4)),
+            ("past the start", -3., 1., 0.1, Some(0.1)),
+            ("past the end", 9., 1., 0.1, Some(0.9)),
+            ("a tiny pair", 0.01, 0.15, 0.1, None),
+            ("just too small", 0.1, 0.2, 0.1, None),
+            ("a zero pair", 0., 0., 0.1, None),
+            ("no least", 0.5, 1., f32::NAN, None),
+            ("no pointer", f32::NAN, 1., 0.1, None),
+        ] {
+            assert_eq!(gap_share(want, pair, least), got, "{name}");
         }
     }
 }

@@ -6,7 +6,7 @@ mod media;
 mod page;
 mod picture;
 mod table;
-mod web;
+pub(crate) mod web;
 
 use crate::live;
 use crate::look::{Look, hsla};
@@ -23,7 +23,9 @@ use parallax::icons::icon;
 use seesaw_config::see::{CELLS, Kind, Show, Table, quote};
 use seesaw_config::{Allow, InlayUi, TrustRules};
 use seesaw_session::Remote;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 /// Something shown in the scrollback, anchored to the screen row it arrived on.
 pub struct Shown {
@@ -40,6 +42,23 @@ pub struct Shown {
     pub hand: Hand,
     /// Its first cell, followed through scrolling, reflow and trim; `None` where the terminal couldn't track it.
     pub anchor: Option<seesaw_vt::Anchor>,
+    /// Which file read is the one awaited: a `Loading` body answers only to its own.
+    stamp: u64,
+    /// The cached file it shows, held so the cache won't drop it.
+    lease: Lease,
+}
+
+/// The cache file a shown thing stands on. Its pin keeps eviction off it while it shows; a file that vanishes anyway
+/// is fetched again once, and a second loss is a broken body.
+pub enum Lease {
+    /// It stands on no cache file.
+    Own,
+    /// A fetched file (its pin), and the path on the Rex host it came from.
+    Cached { pin: Pin, from: String },
+    /// Its file vanished: fetched again, once, and not yet here.
+    Gone,
+    /// The file fetched again after it vanished once, and where from.
+    Again { pin: Pin, from: String },
 }
 
 /// Where a shown thing is in its life: one value, with what each state holds. Every move is a row in `Body::next`.
@@ -54,6 +73,12 @@ pub enum Body {
     Allowed,
     /// Coming over from the Rex host it is on. Dropping the task (removed, or the pane gone) stops the download.
     Fetching(Task<()>),
+    /// Being read from this computer, off the window's thread. `stamp` names the read: another one (or none) makes
+    /// an answer late, and it is dropped. Dropping the task (removed, or the pane gone) stops the wait.
+    Loading {
+        task: Task<()>,
+        stamp: u64,
+    },
     /// It can't show, and why, in a few plain words.
     Broken(String),
     /// The person took it out: it draws nothing and nothing brings it back.
@@ -74,7 +99,13 @@ pub enum Life {
     /// The person clicked the placeholder.
     Click,
     /// A file from the Rex host arrived in the cache (its path), or didn't (why).
-    Fetched(Result<PathBuf, String>),
+    Fetched(Result<Pin, String>),
+    /// A read off the window's thread ended (the stamp it was started with, and what it read or why not).
+    Loaded(u64, Result<Read, String>),
+    /// The file it stands on is gone from the cache, the first time.
+    Vanished,
+    /// The file it stands on is gone again after being fetched a second time.
+    Lost,
     /// The person picked Remove.
     Remove,
 }
@@ -87,8 +118,12 @@ pub enum Next {
     Allow,
     /// Read it here, or fetch it first when it is a file on the Rex host.
     Open,
-    /// The fetched file, to read from the cache.
-    Arrive(PathBuf),
+    /// The fetched file (pinned), to read from the cache.
+    Arrive(Pin),
+    /// What the read found.
+    Read(Read),
+    /// Fetch the vanished file again.
+    Refetch,
     Break(String),
     Remove,
 }
@@ -103,25 +138,66 @@ impl Body {
             (Body::Unread, Life::Trust(_, Let)) => Some(Next::Open),
             (Body::Unread, Life::Trust(_, Ask)) => Some(Next::Ask),
             (Body::Unread, Life::Trust(rule, Never)) => Some(Next::KeepOut(rule)),
-            (Body::Unread, Life::Click | Life::Fetched(_)) => None,
+            (
+                Body::Unread,
+                Life::Click | Life::Fetched(_) | Life::Loaded(..) | Life::Vanished | Life::Lost,
+            ) => None,
 
             (Body::Asking, Life::Trust(_, Let)) => Some(Next::Open),
             (Body::Asking, Life::Trust(_, Ask)) => None,
             (Body::Asking, Life::Trust(rule, Never)) => Some(Next::KeepOut(rule)),
             (Body::Asking, Life::Click) => Some(Next::Allow),
-            (Body::Asking, Life::Fetched(_)) => None,
+            (Body::Asking, Life::Fetched(_) | Life::Loaded(..) | Life::Vanished | Life::Lost) => {
+                None
+            }
 
             (Body::KeptOut(_), Life::Trust(_, Let)) => Some(Next::Open),
             (Body::KeptOut(_), Life::Trust(_, Ask)) => Some(Next::Ask),
-            (Body::KeptOut(_), Life::Trust(_, Never) | Life::Click | Life::Fetched(_)) => None,
+            (
+                Body::KeptOut(_),
+                Life::Trust(_, Never)
+                | Life::Click
+                | Life::Fetched(_)
+                | Life::Loaded(..)
+                | Life::Vanished
+                | Life::Lost,
+            ) => None,
 
             // The click let it in: whatever the rule says now, it opens.
             (Body::Allowed, Life::Trust(..)) => Some(Next::Open),
-            (Body::Allowed, Life::Click | Life::Fetched(_)) => None,
+            (
+                Body::Allowed,
+                Life::Click | Life::Fetched(_) | Life::Loaded(..) | Life::Vanished | Life::Lost,
+            ) => None,
 
-            (Body::Fetching(_), Life::Fetched(Ok(path))) => Some(Next::Arrive(path)),
+            (Body::Fetching(_), Life::Fetched(Ok(pin))) => Some(Next::Arrive(pin)),
             (Body::Fetching(_), Life::Fetched(Err(why))) => Some(Next::Break(why)),
-            (Body::Fetching(_), Life::Trust(..) | Life::Click) => None,
+            (
+                Body::Fetching(_),
+                Life::Trust(..) | Life::Click | Life::Loaded(..) | Life::Vanished | Life::Lost,
+            ) => None,
+
+            // Only the read that was started answers: a late one (a read since replaced) is dropped.
+            (Body::Loading { stamp, .. }, Life::Loaded(by, got)) => match *stamp == by {
+                true => Some(got.map_or_else(Next::Break, Next::Read)),
+                false => None,
+            },
+            (
+                Body::Loading { .. },
+                Life::Trust(..) | Life::Click | Life::Fetched(_) | Life::Vanished | Life::Lost,
+            ) => None,
+
+            // A file the body stands on is fetched again once, then it is broken.
+            (Body::Picture | Body::Media(_) | Body::Web(_) | Body::Pdf(_), Life::Vanished) => {
+                Some(Next::Refetch)
+            }
+            (Body::Picture | Body::Media(_) | Body::Web(_) | Body::Pdf(_), Life::Lost) => {
+                Some(Next::Break(GONE.into()))
+            }
+            // What is read into memory doesn't need its file any more.
+            (Body::Broken(_) | Body::Table(_) | Body::Lines(_), Life::Vanished | Life::Lost) => {
+                None
+            }
 
             (
                 Body::Unread
@@ -129,6 +205,7 @@ impl Body {
                 | Body::KeptOut(_)
                 | Body::Allowed
                 | Body::Fetching(_)
+                | Body::Loading { .. }
                 | Body::Broken(_)
                 | Body::Picture
                 | Body::Media(_)
@@ -147,12 +224,19 @@ impl Body {
                 | Body::Pdf(_)
                 | Body::Table(_)
                 | Body::Lines(_),
-                Life::Trust(..) | Life::Click | Life::Fetched(_),
+                Life::Trust(..) | Life::Click | Life::Fetched(_) | Life::Loaded(..),
             ) => None,
 
-            (Body::Removed, Life::Trust(..) | Life::Click | Life::Fetched(_) | Life::Remove) => {
-                None
-            }
+            (
+                Body::Removed,
+                Life::Trust(..)
+                | Life::Click
+                | Life::Fetched(_)
+                | Life::Loaded(..)
+                | Life::Vanished
+                | Life::Lost
+                | Life::Remove,
+            ) => None,
         }
     }
 }
@@ -257,8 +341,10 @@ pub enum Do {
     Return,
     /// A page finished loading this address (its first, or a followed link).
     Went(String),
-    /// A file from the Rex host arrived in the cache (its path), or didn't (why).
-    Fetched(Result<PathBuf, String>),
+    /// A file from the Rex host arrived in the cache (pinned), or didn't (why).
+    Fetched(Result<Pin, String>),
+    /// A read off the window's thread ended: the stamp it was started with, and what it read or why not.
+    Loaded(u64, Result<Read, String>),
 }
 
 /// The rows of a shown thing's menu.
@@ -313,6 +399,9 @@ const SCHEMES: &[&str] = &["http", "https"];
 /// What a refused address says.
 const REFUSED: &str = "Only http and https addresses show here";
 
+/// What a body says when the file it stands on is gone for the second time.
+const GONE: &str = "The file is gone";
+
 /// What a shown thing's source is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -336,7 +425,7 @@ pub fn source(src: &str) -> Source {
 /// an allowed address that differs from `src` by more than a trailing slash or the `file://` a path is opened as.
 pub fn followed(src: &str, url: &str) -> bool {
     let bare = |a: &str| a.trim_end_matches('/').to_owned();
-    let here = format!("file://{src}");
+    let here = web::file_url(src);
     source(url) == Source::Url && bare(url) != bare(src) && bare(url) != bare(&here)
 }
 
@@ -362,6 +451,8 @@ impl Shown {
             body,
             hand: Hand::Idle,
             anchor,
+            stamp: 0,
+            lease: Lease::Own,
         }
     }
 
@@ -388,65 +479,48 @@ impl Shown {
         }
     }
 
-    /// Reads what it shows. Native views (films, pages) are made at their first draw, which has the window. A path
-    /// must be a plain file (a folder for `see .`): a FIFO or a device would block the window forever.
-    fn load(&self, ui: &InlayUi) -> Body {
-        let src = self.show.src.as_str();
-        let at = source(src);
-        if at == Source::Path {
-            let folder = self.show.kind == Kind::Files;
-            match std::fs::metadata(src) {
-                Err(e) => return Body::Broken(e.to_string()),
-                Ok(m) if folder && !m.is_dir() => return Body::Broken("Not a folder".into()),
-                Ok(m) if !folder && !m.is_file() => return Body::Broken("Not a file".into()),
-                Ok(_) => {}
-            }
-        }
-        let read = || -> Result<String, String> {
-            use std::io::Read as _;
-            let mut text = String::new();
-            std::fs::File::open(src)
-                .and_then(|f| f.take(ui.max_bytes).read_to_string(&mut text))
-                .map_err(|e| e.to_string())?;
-            Ok(text)
-        };
-        match (self.show.kind, at) {
-            (_, Source::Refused) => Body::Broken(REFUSED.into()),
-            (Kind::Image, Source::Path | Source::Url) => Body::Picture,
-            (Kind::Pdf, Source::Path | Source::Url) => Body::Pdf(web::Pdf::Showing),
-            (Kind::Film | Kind::Audio, Source::Path | Source::Url) => {
-                Body::Media(media::Media::new(&self.show))
-            }
-            (Kind::Web, Source::Path | Source::Url) => Body::Web(web::Web::Unmade),
-            (Kind::Files | Kind::Table | Kind::Plot | Kind::Page | Kind::Diff, Source::Url) => {
+    /// What it shows when nothing is read: native views (films, pages) are made at their first draw, which has the
+    /// window. A kind that needs a file on this computer and has none says so.
+    fn shape(&self) -> Body {
+        match self.show.kind {
+            Kind::Image => Body::Picture,
+            Kind::Pdf => Body::Pdf(web::Pdf::Showing),
+            Kind::Film | Kind::Audio => Body::Media(media::Media::new(&self.show)),
+            Kind::Web => Body::Web(web::Web::Unmade),
+            Kind::Files | Kind::Table | Kind::Plot | Kind::Page | Kind::Diff => {
                 Body::Broken("Only files on this computer show here for now".into())
             }
-            (Kind::Files, Source::Path) => table::files(Path::new(src), &self.show, ui.max_rows),
-            (Kind::Table | Kind::Plot, Source::Path) => match read() {
-                Ok(text) => {
-                    let mut t = Table::parse(&text);
-                    if let Some(by) = self.show.flag("sort") {
-                        t.sort(by)
-                    }
-                    Body::Table(t)
-                }
-                Err(e) => Body::Broken(e),
-            },
-            (Kind::Page | Kind::Diff, Source::Path) => match read() {
-                Ok(text) => {
-                    Body::Lines(text.lines().take(ui.max_rows).map(str::to_owned).collect())
-                }
-                Err(e) => Body::Broken(e),
-            },
         }
     }
 
-    /// Moves its life on: `Body::next` decides, this does. `fetch` is the Rex link and the pane, at a draw.
+    /// What to read for a file on this computer: no I/O here, `Job::run` does it off the window's thread.
+    fn job(&self, ui: &InlayUi) -> Job {
+        Job {
+            src: self.show.src.clone(),
+            kind: self.show.kind,
+            sort: self.show.flag("sort").map(str::to_owned),
+            max_bytes: ui.max_bytes,
+            max_rows: ui.max_rows,
+        }
+    }
+
+    /// The first thing wrong with the cache file it stands on, if any: a stat of a file that is ours.
+    fn vanished(&self) -> Option<Life> {
+        let gone = || !Path::new(&self.show.src).exists();
+        match &self.lease {
+            Lease::Cached { .. } => gone().then_some(Life::Vanished),
+            Lease::Again { .. } => gone().then_some(Life::Lost),
+            Lease::Own | Lease::Gone => None,
+        }
+    }
+
+    /// Moves its life on: `Body::next` decides, this does. `link` is the Rex link (if any) and the pane, at a draw:
+    /// only a draw opens things.
     fn live(
         &mut self,
         life: Life,
         ui: &InlayUi,
-        fetch: Option<(&Remote, &WeakEntity<TermPane>)>,
+        link: Option<(&Option<Remote>, &WeakEntity<TermPane>)>,
         cx: &mut App,
     ) {
         let Some(next) = self.body.next(life) else {
@@ -456,44 +530,93 @@ impl Shown {
             Next::Ask => Body::Asking,
             Next::KeepOut(rule) => Body::KeptOut(rule),
             Next::Allow => Body::Allowed,
-            Next::Break(why) => Body::Broken(why),
             Next::Remove => {
                 self.hand = Hand::Idle;
+                self.lease = Lease::Own;
                 Body::Removed
             }
-            Next::Arrive(path) => {
-                self.show.src = path.display().to_string();
-                self.load(ui)
+            Next::Break(why) => {
+                self.lease = Lease::Own;
+                Body::Broken(why)
             }
-            Next::Open => match fetch {
-                // A file that isn't on this computer comes over from the Rex host, once, into the cache.
-                Some((remote, pane))
-                    if source(&self.show.src) == Source::Path
-                        && !Path::new(&self.show.src).exists() =>
-                {
-                    let (remote, src, pane, id) =
-                        (remote.clone(), self.show.src.clone(), pane.clone(), self.id);
-                    // A fetched file is kept in the cache, so the cache's size is the most one may be (`maxBytes` is
-                    // for text read into a page or table, and far too small for a picture or a film).
-                    let limit = ui.cache_bytes;
-                    Body::Fetching(cx.spawn(async move |cx| {
-                        let got = match remote.download(&src, limit).await {
-                            Err(e) => Err(format!("{e:?}")),
-                            Ok(bytes) => {
-                                let ending = Path::new(&src)
-                                    .extension()
-                                    .map_or(String::new(), |e| e.to_string_lossy().into_owned());
-                                cx.background_executor()
-                                    .spawn(async move { keep(&bytes, &ending, limit) })
-                                    .await
-                                    .map_err(|e| e.to_string())
-                            }
-                        };
-                        let _ = pane.update(cx, |p, cx| p.inlay(id, Do::Fetched(got), cx));
-                    }))
+            Next::Arrive(pin) => {
+                let from = std::mem::replace(&mut self.show.src, pin.path().display().to_string());
+                self.lease = match self.lease {
+                    Lease::Gone => Lease::Again { pin, from },
+                    Lease::Own | Lease::Cached { .. } | Lease::Again { .. } => {
+                        Lease::Cached { pin, from }
+                    }
+                };
+                // Opened at its next draw, which has the pane.
+                Body::Allowed
+            }
+            Next::Refetch => {
+                if let Lease::Cached { from, .. } = &self.lease {
+                    self.show.src = from.clone();
                 }
-                Some(_) | None => self.load(ui),
+                self.lease = Lease::Gone;
+                Body::Allowed
+            }
+            Next::Read(read) => match read {
+                Read::Table(t) => Body::Table(t),
+                Read::Lines(l) => Body::Lines(l),
+                Read::Ready => self.shape(),
             },
+            Next::Open => {
+                let Some((remote, pane)) = link else {
+                    return;
+                };
+                match (source(&self.show.src), remote) {
+                    (Source::Refused, _) => Body::Broken(REFUSED.into()),
+                    (Source::Url, _) => self.shape(),
+                    // A file that isn't on this computer comes over from the Rex host, once, into the cache.
+                    (Source::Path, Some(remote)) if !Path::new(&self.show.src).exists() => {
+                        let (remote, src, pane, id) =
+                            (remote.clone(), self.show.src.clone(), pane.clone(), self.id);
+                        // A fetched file is kept in the cache, so the cache's size is the most one may be
+                        // (`maxBytes` is for text read into a page or table, far too small for a picture or film).
+                        let limit = ui.cache_bytes;
+                        Body::Fetching(cx.spawn(async move |cx| {
+                            let got = match remote.download(&src, limit).await {
+                                Err(e) => Err(format!("{e:?}")),
+                                Ok(bytes) => {
+                                    let ending =
+                                        Path::new(&src).extension().map_or(String::new(), |e| {
+                                            e.to_string_lossy().into_owned()
+                                        });
+                                    cx.background_executor()
+                                        .spawn(async move {
+                                            let dir = seesaw_config::store::cache_dir()
+                                                .ok_or_else(|| {
+                                                    std::io::Error::other("no cache folder")
+                                                })?;
+                                            keep(&dir.join("inlay"), &bytes, &ending, limit)
+                                        })
+                                        .await
+                                        .map_err(|e| e.to_string())
+                                }
+                            };
+                            let _ = pane.update(cx, |p, cx| p.inlay(id, Do::Fetched(got), cx));
+                        }))
+                    }
+                    (Source::Path, Some(_) | None) => {
+                        self.stamp += 1;
+                        let (job, stamp, pane, id) =
+                            (self.job(ui), self.stamp, pane.clone(), self.id);
+                        Body::Loading {
+                            stamp,
+                            task: cx.spawn(async move |cx| {
+                                let got = cx
+                                    .background_executor()
+                                    .spawn(async move { job.run() })
+                                    .await;
+                                let _ = pane
+                                    .update(cx, |p, cx| p.inlay(id, Do::Loaded(stamp, got), cx));
+                            }),
+                        }
+                    }
+                }
+            }
         };
     }
 
@@ -541,6 +664,7 @@ impl Shown {
         match what {
             Do::Load => self.live(Life::Click, ui, None, cx),
             Do::Fetched(got) => self.live(Life::Fetched(got), ui, None, cx),
+            Do::Loaded(stamp, got) => self.live(Life::Loaded(stamp, got), ui, None, cx),
             Do::Return => return Effect::Reveal(self.row),
             Do::Went(url) => {
                 if let Body::Web(page) = &mut self.body {
@@ -597,6 +721,7 @@ impl Shown {
                     | Body::KeptOut(_)
                     | Body::Allowed
                     | Body::Fetching(_)
+                    | Body::Loading { .. }
                     | Body::Broken(_)
                     | Body::Removed
                     | Body::Picture
@@ -678,47 +803,170 @@ impl Shown {
     }
 }
 
-/// Keeps `bytes` in the cache folder (`inlay` in `store::cache_dir`) under their content hash and `ending`, first
-/// dropping the oldest files there until the folder stays under `limit` bytes. Gives the path. A file bigger than
-/// the whole cache is refused before anything is dropped, so it can't empty the cache other things show from.
-fn keep(bytes: &[u8], ending: &str, limit: u64) -> std::io::Result<PathBuf> {
-    use std::hash::{Hash as _, Hasher as _};
+/// What a read off the window's thread found.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Read {
+    Table(Table),
+    Lines(Vec<String>),
+    /// The file is fine to show, and its body is made without reading it (a picture, film, page or document).
+    Ready,
+}
+
+/// A file on this computer to read, with everything it needs copied in: it runs where the window isn't.
+pub struct Job {
+    src: String,
+    kind: Kind,
+    sort: Option<String>,
+    max_bytes: u64,
+    max_rows: usize,
+}
+
+impl Job {
+    /// A path must be a plain file (a folder for `see .`): a FIFO or a device would block for ever.
+    fn run(self) -> Result<Read, String> {
+        use std::io::Read as _;
+        let folder = self.kind == Kind::Files;
+        let meta = std::fs::metadata(&self.src).map_err(|e| e.to_string())?;
+        match (folder, meta.is_dir(), meta.is_file()) {
+            (true, false, _) => return Err("Not a folder".into()),
+            (false, _, false) => return Err("Not a file".into()),
+            (true, true, _) | (false, _, true) => {}
+        }
+        let text = || -> Result<String, String> {
+            let mut text = String::new();
+            std::fs::File::open(&self.src)
+                .and_then(|f| f.take(self.max_bytes).read_to_string(&mut text))
+                .map_err(|e| e.to_string())?;
+            Ok(text)
+        };
+        match self.kind {
+            Kind::Files => table::files(
+                Path::new(&self.src),
+                self.sort.as_deref().unwrap_or("name"),
+                self.max_rows,
+            )
+            .map(Read::Table),
+            Kind::Table | Kind::Plot => text().map(|text| {
+                let mut t = Table::parse(&text);
+                if let Some(by) = &self.sort {
+                    t.sort(by)
+                }
+                Read::Table(t)
+            }),
+            Kind::Page | Kind::Diff => text().map(|text| {
+                Read::Lines(
+                    text.lines()
+                        .take(self.max_rows)
+                        .map(str::to_owned)
+                        .collect(),
+                )
+            }),
+            Kind::Image | Kind::Pdf | Kind::Film | Kind::Audio | Kind::Web => Ok(Read::Ready),
+        }
+    }
+}
+
+/// The cache files something is showing, and how many things show each. Eviction leaves these alone.
+static PINS: Mutex<BTreeMap<PathBuf, usize>> = Mutex::new(BTreeMap::new());
+
+fn pins() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, usize>> {
+    PINS.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A cache file in use: it stays while any pin on it lives.
+#[derive(Debug)]
+pub struct Pin(PathBuf);
+
+impl Pin {
+    /// Counts `path` as in use, in the `held` map the caller has locked.
+    fn on(held: &mut BTreeMap<PathBuf, usize>, path: PathBuf) -> Pin {
+        *held.entry(path.clone()).or_default() += 1;
+        Pin(path)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Clone for Pin {
+    fn clone(&self) -> Pin {
+        Pin::on(&mut pins(), self.0.clone())
+    }
+}
+
+impl PartialEq for Pin {
+    fn eq(&self, other: &Pin) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl Drop for Pin {
+    fn drop(&mut self) {
+        let mut held = pins();
+        if let Some(n) = held.get_mut(&self.0) {
+            *n -= 1;
+            if *n == 0 {
+                held.remove(&self.0);
+            }
+        }
+    }
+}
+
+/// Keeps `bytes` in the cache folder `dir` under their content hash (FNV-1a, stable across builds) and `ending`,
+/// first dropping the files there that nothing shows, least recently used first, until the folder stays under
+/// `limit` bytes (when everything left is shown the folder overshoots: nothing blocks). Gives the file, pinned. A
+/// file bigger than the whole cache is refused before anything is dropped. A hit counts as a use. Dotfiles are
+/// other fetches' unfinished work and are never touched.
+fn keep(dir: &Path, bytes: &[u8], ending: &str, limit: u64) -> std::io::Result<Pin> {
+    static TEMPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let size = bytes.len() as u64;
     if size > limit {
         return Err(std::io::Error::other("bigger than the whole cache"));
     }
-    let dir = seesaw_config::store::cache_dir()
-        .ok_or_else(|| std::io::Error::other("no cache folder"))?
-        .join("inlay");
-    std::fs::create_dir_all(&dir)?;
-    let mut hash = std::collections::hash_map::DefaultHasher::new();
-    bytes.hash(&mut hash);
-    let path = dir.join(format!("{:016x}.{ending}", hash.finish()));
-    if path.exists() {
-        return Ok(path);
-    }
-    let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = std::fs::read_dir(&dir)?
-        .flatten()
-        .filter_map(|e| {
-            let m = e.metadata().ok()?;
-            Some((m.modified().ok()?, m.len(), e.path()))
-        })
-        .collect();
-    files.sort();
-    let mut total = files.iter().fold(size, |sum, f| sum.saturating_add(f.1));
-    for (_, len, old) in files {
-        if total <= limit {
-            break;
+    std::fs::create_dir_all(dir)?;
+    let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let path = dir.join(format!("{hash:016x}.{ending}"));
+    let pin = {
+        let mut held = pins();
+        if path.exists() {
+            if let Ok(f) = std::fs::OpenOptions::new().append(true).open(&path) {
+                let _ = f.set_modified(std::time::SystemTime::now());
+            }
+            return Ok(Pin::on(&mut held, path));
         }
-        if std::fs::remove_file(&old).is_ok() {
-            total = total.saturating_sub(len);
+        let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = std::fs::read_dir(dir)?
+            .flatten()
+            .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+            .filter_map(|e| {
+                let m = e.metadata().ok()?;
+                Some((m.modified().ok()?, m.len(), e.path()))
+            })
+            .collect();
+        files.sort();
+        let mut total = files.iter().fold(size, |sum, f| sum.saturating_add(f.1));
+        for (_, len, old) in files {
+            if total <= limit {
+                break;
+            }
+            if !held.contains_key(&old) && std::fs::remove_file(&old).is_ok() {
+                total = total.saturating_sub(len);
+            }
         }
-    }
-    // Published by rename: a concurrent fetch of the same bytes never sees a half-written file.
-    let fresh = dir.join(format!(".{:016x}.tmp", hash.finish()));
-    std::fs::write(&fresh, bytes)?;
-    std::fs::rename(&fresh, &path)?;
-    Ok(path)
+        Pin::on(&mut held, path.clone())
+    };
+    // Published by rename from a name only this write has: a concurrent fetch never sees a half-written file.
+    let n = TEMPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let fresh = dir.join(format!(".{hash:016x}.{}.{n}.tmp", std::process::id()));
+    std::fs::write(&fresh, bytes)
+        .and_then(|()| std::fs::rename(&fresh, &path))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&fresh);
+        })?;
+    Ok(pin)
 }
 
 /// A click that tells the pane, for every control a shown thing has.
@@ -782,7 +1030,11 @@ pub fn draw(
     // Its trust rule, read at every draw so a changed rule (or "Always for this host") takes effect at once.
     let rules = live::design(cx).trust.rules_for(&s.trust_host());
     let (rule, allow) = s.rule(&rules);
-    s.live(Life::Trust(rule, allow), ui, remote.map(|r| (r, pane)), cx);
+    if let Some(gone) = s.vanished() {
+        s.live(gone, ui, None, cx);
+    }
+    let remote = remote.cloned();
+    s.live(Life::Trust(rule, allow), ui, Some((&remote, pane)), cx);
     let (w, h) = (
         f32::from(cw) * f32::from(s.show.cols),
         f32::from(ch) * f32::from(s.show.rows),
@@ -807,6 +1059,7 @@ pub fn draw(
         Body::Asking => placeholder(s, look, &ui.load, Some((pane, Do::Load))),
         Body::Unread | Body::Allowed => placeholder(s, look, &ui.loading, None),
         Body::Fetching(_) => placeholder(s, look, &ui.fetching, None),
+        Body::Loading { .. } => placeholder(s, look, &ui.loading, None),
         Body::KeptOut(rule) => {
             let why = format!("Trust rules keep {rule} out");
             placeholder(s, look, &why, None)
@@ -1040,6 +1293,12 @@ fn resizing(pane: &WeakEntity<TermPane>, id: u64) -> AnyElement {
 mod tests {
     use super::*;
 
+    /// A pin on `path`, taken and released in one statement (a lock held across a table of rows would deadlock).
+    fn pin(path: &str) -> Pin {
+        let mut held = pins();
+        Pin::on(&mut held, path.into())
+    }
+
     /// Every body state, made fresh for each row (a body holds tasks and views, so it can't be copied).
     fn body(name: &str) -> Body {
         match name {
@@ -1048,6 +1307,10 @@ mod tests {
             "kept out" => Body::KeptOut("local_files"),
             "allowed" => Body::Allowed,
             "fetching" => Body::Fetching(Task::ready(())),
+            "loading" => Body::Loading {
+                task: Task::ready(()),
+                stamp: 3,
+            },
             "broken" => Body::Broken("gone".into()),
             "removed" => Body::Removed,
             "picture" => Body::Picture,
@@ -1065,7 +1328,7 @@ mod tests {
         let show = || Life::Trust("web_pages", Allow::Show);
         let ask = || Life::Trust("web_pages", Allow::Click);
         let never = || Life::Trust("web_pages", Allow::Never);
-        let came = || Life::Fetched(Ok(PathBuf::from("/c/a.png")));
+        let came = || Life::Fetched(Ok(pin("/c/a.png")));
         let lost = || Life::Fetched(Err("refused".into()));
         let open = Some(Next::Open);
         let gone = Some(Next::Remove);
@@ -1103,11 +1366,7 @@ mod tests {
             ("fetching", ask(), None),
             ("fetching", never(), None),
             ("fetching", Life::Click, None),
-            (
-                "fetching",
-                came(),
-                Some(Next::Arrive(PathBuf::from("/c/a.png"))),
-            ),
+            ("fetching", came(), Some(Next::Arrive(pin("/c/a.png")))),
             ("fetching", lost(), Some(Next::Break("refused".into()))),
             ("fetching", Life::Remove, gone.clone()),
             ("broken", show(), None),
@@ -1125,6 +1384,44 @@ mod tests {
             ("removed", lost(), None),
             ("removed", Life::Remove, None),
         ];
+        // A read answers only the body that started it: its own stamp (3) moves it, a late one is dropped.
+        let read = Read::Lines(vec!["a".into()]);
+        let rows = rows.into_iter().chain([
+            ("loading", show(), None),
+            ("loading", ask(), None),
+            ("loading", never(), None),
+            ("loading", Life::Click, None),
+            ("loading", came(), None),
+            ("loading", lost(), None),
+            (
+                "loading",
+                Life::Loaded(3, Ok(read.clone())),
+                Some(Next::Read(read.clone())),
+            ),
+            (
+                "loading",
+                Life::Loaded(3, Err("no".into())),
+                Some(Next::Break("no".into())),
+            ),
+            ("loading", Life::Loaded(2, Ok(read.clone())), None),
+            ("loading", Life::Loaded(2, Err("no".into())), None),
+            ("loading", Life::Vanished, None),
+            ("loading", Life::Lost, None),
+            ("loading", Life::Remove, gone.clone()),
+        ]);
+        // Every other state ignores a read's answer; only a body on a cache file reacts to the file going.
+        let every = [
+            "unread", "asking", "kept out", "allowed", "fetching", "broken", "removed", "picture",
+            "media", "web", "pdf", "table", "lines",
+        ];
+        let rows = rows.into_iter().chain(every.iter().flat_map(|s| {
+            let on_file = ["picture", "media", "web", "pdf"].contains(s);
+            [
+                (*s, Life::Loaded(3, Ok(Read::Ready)), None),
+                (*s, Life::Vanished, on_file.then_some(Next::Refetch)),
+                (*s, Life::Lost, on_file.then(|| Next::Break(GONE.into()))),
+            ]
+        }));
         // The shown kinds all live alike: only Remove moves them.
         let shown = ["picture", "media", "web", "pdf", "table", "lines"];
         let rows = rows.into_iter().chain(shown.iter().flat_map(|s| {
@@ -1358,9 +1655,88 @@ mod tests {
                 false,
             ),
             ("to another scheme", "https://x.io/", "ftp://x.io/", false),
+            (
+                "a local page with a hash",
+                "/tmp/a#b.html",
+                "file:///tmp/a%23b.html",
+                false,
+            ),
+            (
+                "a local page with a space",
+                "/tmp/a b.html",
+                "file:///tmp/a b.html",
+                false,
+            ),
+            (
+                "a local page with a percent",
+                "/tmp/100%.html",
+                "file:///tmp/100%25.html",
+                false,
+            ),
+            (
+                "off a local page with a hash",
+                "/tmp/a#b.html",
+                "https://x.io/",
+                true,
+            ),
         ];
         for (name, src, url, want) in links {
             assert_eq!(followed(src, url), *want, "{name}");
         }
+    }
+
+    /// A scratch folder that goes away with the test.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Scratch {
+            let dir = std::env::temp_dir().join(format!("seesaw-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            Scratch(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn the_cache_keeps_by_use_and_never_drops_what_shows() {
+        let dir = Scratch::new("cache");
+        let dir = dir.0.as_path();
+        // FNV-1a of "a" is fixed for good: names must not change between builds.
+        let a = keep(dir, b"a", "png", 10).unwrap();
+        assert_eq!(a.path(), dir.join("af63dc4c8601ec8c.png"));
+        // Another writer's unfinished file is left alone, however full the cache is.
+        let temp = dir.join(".0000.1.0.tmp");
+        std::fs::write(&temp, b"half").unwrap();
+        // `b` is written and let go; `c` is shown. Room for `d` costs the oldest file nothing shows.
+        let b = keep(dir, b"bbbb", "x", 10).unwrap().path().to_owned();
+        let c = keep(dir, b"cccc", "x", 10).unwrap();
+        let d = keep(dir, b"dddddd", "x", 10).unwrap();
+        assert!(!b.exists(), "an unshown file goes first");
+        assert!(a.path().exists() && c.path().exists() && temp.exists());
+        // When everything left is shown, the write still happens (a soft overshoot).
+        let e = keep(dir, b"eeeeee", "x", 10).unwrap();
+        assert!(a.path().exists() && c.path().exists() && d.path().exists() && e.path().exists());
+        // A hit counts as a use: it is the newest now.
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        let file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(c.path())
+            .unwrap();
+        file.set_modified(old).unwrap();
+        let again = keep(dir, b"cccc", "x", 10).unwrap();
+        assert!(std::fs::metadata(again.path()).unwrap().modified().unwrap() > old);
+        // Bigger than the whole cache: refused, and nothing was dropped.
+        assert!(keep(dir, &[0; 11], "x", 10).is_err());
+        assert!(a.path().exists());
+        // A pin is gone with its last holder.
+        let held = pins().get(a.path()).copied();
+        assert_eq!(held, Some(1));
+        drop(a);
+        assert!(pins().get(&dir.join("af63dc4c8601ec8c.png")).is_none());
     }
 }

@@ -19,11 +19,12 @@ const SAVE_AFTER: Duration = Duration::from_millis(300);
 /// Loads the person's config folder and follows changes to its files.
 pub fn start(cx: &mut App) -> Result<(), serde_json::Error> {
     install(config_dir(), cx)?;
-    // A change still waiting to be written goes out as the app quits.
+    // A change still waiting to be written goes out as the app quits, and the ssh tunnels we opened end with it.
     cx.on_app_quit(|cx| {
         if let Err(e) = cx.global_mut::<Live>().0.flush() {
             log::warn!("settings not saved: {e}");
         }
+        seesaw_session::end_forwards();
         async {}
     })
     .detach();
@@ -31,6 +32,11 @@ pub fn start(cx: &mut App) -> Result<(), serde_json::Error> {
         loop {
             cx.background_executor().timer(LOOK_EVERY).await;
             cx.update(|cx| {
+                let store = &mut cx.global_mut::<Live>().0;
+                // A save that failed was said once (`set`); it is tried again here until it lands.
+                if store.save_failure().is_some() {
+                    let _ = store.flush();
+                }
                 if cx.global::<Live>().0.stale() {
                     warn(cx.update_global::<Live, _>(|s, _| s.0.read()));
                 }
@@ -73,6 +79,7 @@ pub fn set(cx: &mut App, path: &str, value: Value) -> Result<(), String> {
         cx.update(|cx| {
             if let Err(e) = cx.global_mut::<Live>().0.flush() {
                 log::warn!("settings not saved: {e}");
+                crate::toast::say(cx, "notSaved");
             }
         });
     });

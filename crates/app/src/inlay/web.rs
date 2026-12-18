@@ -37,7 +37,7 @@ const MISSING_ENGINE: &[&str] = &["no os view", "pdfium", "wpe"];
 
 /// A local page's address: `#`, `?`, `%`, controls and non-ASCII bytes percent-encoded, so a file named
 /// `a#b.html` loads itself and not the fragment before it. `/` stays the separator.
-fn file_url(path: &str) -> String {
+pub(crate) fn file_url(path: &str) -> String {
     let mut out = String::from("file://");
     for b in path.bytes() {
         match b {
@@ -221,4 +221,26 @@ pub fn pdf(
                 .child(turn(1, "chevron-right")),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::file_url;
+
+    #[test]
+    fn a_local_page_is_a_url_by_its_table() {
+        let rows: &[(&str, &str, &str)] = &[
+            // name, path, address
+            ("plain", "/tmp/p.html", "file:///tmp/p.html"),
+            ("hash", "/tmp/a#b.html", "file:///tmp/a%23b.html"),
+            ("question", "/tmp/a?b.html", "file:///tmp/a%3Fb.html"),
+            ("percent", "/tmp/100%.html", "file:///tmp/100%25.html"),
+            ("space stays", "/tmp/a b.html", "file:///tmp/a b.html"),
+            ("control", "/tmp/a\nb", "file:///tmp/a%0Ab"),
+            ("non-ascii", "/tmp/\u{e9}", "file:///tmp/%C3%A9"),
+        ];
+        for (name, path, want) in rows {
+            assert_eq!(file_url(path), *want, "{name}");
+        }
+    }
 }

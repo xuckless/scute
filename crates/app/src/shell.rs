@@ -41,6 +41,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 /// How a run of splits lays its panes: side by side, or one above the other.
@@ -231,8 +232,11 @@ enum Over {
     Commands,
     /// A tab's own menu (right click), hung under it.
     Tab(u64),
-    /// Asking before closing what runs a program.
+    /// Asking before closing a tab's program (`Shut::Tab`, `Shut::Others`), hung under the tab.
     Confirm(Shut),
+    /// Asking before the window closes what runs a program, where the pointer was (the press that closes the window
+    /// is the OS's, far from any tab).
+    Quit(Point<Pixels>),
     /// A question from a Rex action: its link, call id and what it asks, with the field a text answer is typed in.
     Prompt {
         link: Link,
@@ -253,6 +257,7 @@ impl Over {
             | Over::Commands
             | Over::Tab(_)
             | Over::Confirm(_)
+            | Over::Quit(_)
             | Over::Prompt { .. } => None,
         }
     }
@@ -474,10 +479,14 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
         s.reopen(w, cx)
     }),
     ("renameTab", "Rename tab", "pen", |s, w, cx| {
-        s.rename(s.active, w, cx)
+        if let Some(id) = s.tabs.get(s.active).map(|t| t.id) {
+            s.rename(id, w, cx)
+        }
     }),
     ("duplicateTab", "Duplicate tab", "copy", |s, w, cx| {
-        s.duplicate(s.active, w, cx)
+        if let Some(id) = s.tabs.get(s.active).map(|t| t.id) {
+            s.duplicate(id, w, cx)
+        }
     }),
     ("endSession", "Delete this session", "x", |s, w, cx| {
         let on = (s.tabs.get(s.active))
@@ -673,8 +682,26 @@ const TYPING: &[(&str, Action)] = &[
     }),
 ];
 
+/// The least and most a Rex split's first side may weigh, and what a number that is no share (NaN) becomes.
+const SPLIT_SHARE: (f32, f32, f32) = (0.05, 0.95, 0.5);
+
+/// A split ratio from server JSON as a share a layout can hold.
+fn split_share(ratio: f32) -> f32 {
+    let (least, most, none) = SPLIT_SHARE;
+    match ratio.is_finite() {
+        true => ratio.clamp(least, most),
+        false => none,
+    }
+}
+
+/// Counts the files Rex has asked to open, for a folder of each.
+static OPENED: AtomicU64 = AtomicU64::new(0);
+
+/// Waits before declaring our actions to a Rex server again after its notices ended, ms; then the socket is let go.
+const REDECLARE_MS: [u64; 4] = [500, 2000, 8000, 30000];
+
 /// The bar's menus.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Menu {
     /// Where the tabs live, new tabs and windows, where the tabs sit.
     Sessions,
@@ -682,8 +709,8 @@ enum Menu {
     Activity,
     /// Every action with its keys.
     Commands,
-    /// A tab's own menu (right click), hung under it.
-    Tab(usize),
+    /// A tab's own menu (right click), hung under it, by the tab's id.
+    Tab(u64),
     /// Asking before closing what runs a program, hung under the tab.
     Confirm(Shut),
     /// A question from a Rex action, hung from the sessions button.
@@ -709,8 +736,10 @@ impl Render for Dragless {
     }
 }
 
-/// What a menu row does when picked.
-#[derive(Clone, Copy)]
+/// What a menu row does when picked. Rows over a list that refreshes while the menu is open (tabs, Rex sessions) carry
+/// ids, resolved when picked (gone: nothing happens). `Theme`, `Type`, `Folder`, `Cd`, `Host`'s machine and `Reply` index
+/// lists that only the menu's own picks change (or that are fixed for the menu's life), so their places hold.
+#[derive(Clone)]
 enum Pick {
     Act(&'static str),
     Place(Side),
@@ -723,27 +752,28 @@ enum Pick {
     Type(usize),
     /// A new tab in a recent folder.
     Folder(usize),
-    Rename(usize),
-    Duplicate(usize),
+    Rename(u64),
+    Duplicate(u64),
     /// Closes what's named, without asking (`true` asks first).
     Shut(Shut, bool),
-    /// Types choice `.1` of the agent in tab `.0`.
-    Answer(usize, usize),
+    /// Types choice `.1` of the agent in the tab with id `.0`.
+    Answer(u64, usize),
     /// Goes to a known folder (`cd`) in the active pane.
     Cd(usize),
-    /// A session on the Rex server, by its place in `Seesaw::rex`.
-    Session(usize),
-    /// A new session on a machine from `ui.json` `rex.hosts`, or (`Some`) one of its sessions.
-    Host(usize, Option<usize>),
+    /// A session on the Rex server, by its id.
+    Session(String),
+    /// A new session on a machine from `ui.json` `rex.hosts`, or (`Some`) one of its sessions, by id.
+    Host(usize, Option<String>),
     /// Starts this machine's Rex server.
     StartRex,
     /// A right click on a session or machine, or a choice about it.
     Hold(Held),
-    /// Closes tab `.0` from the activity menu, which stays open for the next.
-    CloseHere(usize),
+    /// Closes the tab with this id from the activity menu, which stays open for the next.
+    CloseHere(u64),
     RenameHeld,
     RemoveHost(usize),
-    EndSession(usize),
+    /// Ends the Rex session with this id.
+    EndSession(String),
     /// An item of Rex's question, by its place.
     Reply(usize),
 }
@@ -761,10 +791,10 @@ enum Ask {
 }
 
 /// What a right click in the sessions menu is about.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Held {
-    /// A session of this server's, by its place in `Seesaw::rex`.
-    Session(usize),
+    /// A session of this server's, by its id.
+    Session(String),
     /// A machine, by its place in `ui.json` `rex.hosts`.
     Host(usize),
 }
@@ -1106,7 +1136,7 @@ impl Seesaw {
         window.on_window_should_close(cx, move |window, cx| {
             me.update(cx, |s, cx| {
                 if s.asks(Shut::Window, cx) {
-                    s.open(Over::Confirm(Shut::Window), window, cx);
+                    s.open(Over::Quit(window.mouse_position()), window, cx);
                     return false;
                 }
                 s.save(window, cx);
@@ -1306,6 +1336,7 @@ impl Seesaw {
             | Over::Sessions { .. }
             | Over::Commands
             | Over::Confirm(Shut::Window)
+            | Over::Quit(_)
             | Over::Prompt { .. } => None,
         };
         if about == Some(gone.id) {
@@ -1325,6 +1356,7 @@ impl Seesaw {
             window.remove_window();
             return;
         }
+        Self::tell_ended(dying, cx);
         // The tab being looked at stays the one looked at, and an open menu keeps the typing.
         if i == self.active {
             self.select(i.min(self.tabs.len() - 1), window, cx);
@@ -1358,7 +1390,7 @@ impl Seesaw {
             .map(|t| t.root.panes())
             .unwrap_or_default()
         {
-            p.read(cx).claim();
+            p.update(cx, |p, cx| p.claim(cx));
         }
     }
 
@@ -1438,15 +1470,43 @@ impl Seesaw {
             .detach();
     }
 
+    /// Waits, off the window's thread, for shells being ended, and says so in place when one could not be.
+    fn tell_ended(
+        ends: Vec<std::sync::mpsc::Receiver<seesaw_session::Killed>>,
+        cx: &mut Context<Self>,
+    ) {
+        let wait = cx.background_executor().spawn(async move {
+            (ends.into_iter())
+                .filter_map(
+                    |e| match e.recv_timeout(std::time::Duration::from_secs(60)) {
+                        Ok(seesaw_session::Killed::Failed(why)) => Some(why),
+                        Ok(
+                            seesaw_session::Killed::Closed | seesaw_session::Killed::AlreadyGone,
+                        )
+                        | Err(_) => None,
+                    },
+                )
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |_, cx| {
+            let failed = wait.await;
+            if !failed.is_empty() {
+                log::warn!("not ended: {}", failed.join("; "));
+                cx.update(|cx| crate::toast::say(cx, "notEnded"));
+            }
+        })
+        .detach();
+    }
+
     fn close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(r) = self.followed_remote(window, cx) {
-            return Self::tell_rex(
-                async move {
-                    r.kill().await;
-                    Ok(())
-                },
-                cx,
-            );
+            let (told, ends) = std::sync::mpsc::channel();
+            cx.background_executor()
+                .spawn(async move {
+                    let _ = told.send(r.kill().await);
+                })
+                .detach();
+            return Self::tell_ended(vec![ends], cx);
         }
         if let Some(at) = self.focused(window, cx) {
             self.drop_pane(&at, window, cx);
@@ -1469,7 +1529,8 @@ impl Seesaw {
         }
         t.root.remove(pane.entity_id());
         if self.look.ui.tabs.end_programs {
-            pane.read(cx).kill();
+            let ends = pane.read(cx).kill();
+            Self::tell_ended(vec![ends], cx);
         }
         t.zoomed = false;
         if t.focused == *pane
@@ -1604,8 +1665,10 @@ impl Seesaw {
     fn settings(&mut self, open: Open, window: &mut Window, cx: &mut Context<Self>) {
         // One overlay at a time: opening settings ends whatever sheet was up (Rex questions answered
         // cancelled), so the two never stack with keys going to the hidden one.
-        self.answer(serde_json::json!({ "cancelled": true }), cx);
-        self.over = Over::None;
+        // `open` also drops the settings on show; they are kept here for the toggle below.
+        let shown = self.settings.take();
+        self.open(Over::None, window, cx);
+        self.settings = shown;
         match &self.settings {
             Some((s, _)) if !s.read(cx).shows(open) => s.update(cx, |s, cx| s.open(open, cx)),
             Some(_) => {
@@ -1685,8 +1748,9 @@ impl Seesaw {
             Over::Activity { .. } => Some(Menu::Activity),
             Over::Sessions { .. } => Some(Menu::Sessions),
             Over::Commands => Some(Menu::Commands),
-            Over::Tab(id) => self.at(*id).map(Menu::Tab),
+            Over::Tab(id) => self.at(*id).map(|_| Menu::Tab(*id)),
             Over::Confirm(shut) => Some(Menu::Confirm(*shut)),
+            Over::Quit(_) => Some(Menu::Confirm(Shut::Window)),
             Over::Prompt { .. } => Some(Menu::Prompt),
         }
     }
@@ -1711,6 +1775,7 @@ impl Seesaw {
             | Over::Commands
             | Over::Tab(_)
             | Over::Confirm(_)
+            | Over::Quit(_)
             | Over::Prompt { field: None, .. } => self.refocus(window, cx),
         }
         cx.notify()
@@ -1724,8 +1789,8 @@ impl Seesaw {
     }
 
     /// Names tab `i` in its place.
-    fn rename(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(t) = self.tabs.get(i) {
+    fn rename(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(t) = self.tabs.iter().find(|t| t.id == id) {
             let (tab, text) = (t.id, self.tab_name(t, cx));
             self.open(Over::Rename { tab, text }, window, cx)
         }
@@ -1801,7 +1866,7 @@ impl Seesaw {
                 };
                 // The small menu of the row a chevron or a right click opened it from.
                 let small = |of: Held, last: Row<Pick>| {
-                    (holding.filter(|(h, _)| *h == of)).map(|(_, at)| {
+                    (holding.clone().filter(|(h, _)| *h == of)).map(|(_, at)| {
                         let rename = row(&w.rename_row, false, String::new(), Pick::RenameHeld);
                         (vec![rename, Row::Red(Box::new(last))], at)
                     })
@@ -1816,16 +1881,21 @@ impl Seesaw {
                             return field;
                         }
                         let keys = caps(&self.chords, &format!("session{}", i + 1)).join(" ");
-                        let of = Held::Session(i);
-                        let end = row(&w.end, false, String::new(), Pick::EndSession(i));
+                        let of = Held::Session(x.id.clone());
+                        let end = row(&w.end, false, String::new(), Pick::EndSession(x.id.clone()));
                         Row::With(
-                            Box::new(row(&x.label, open.contains(&x.id), keys, Pick::Session(i))),
+                            Box::new(row(
+                                &x.label,
+                                open.contains(&x.id),
+                                keys,
+                                Pick::Session(x.id.clone()),
+                            )),
                             Tail {
-                                more: Some(Pick::Hold(of)),
+                                more: Some(Pick::Hold(of.clone())),
                                 open: small(of, end),
                                 kill: Some((
                                     format!("{} {}", w.end, x.label).into(),
-                                    Pick::EndSession(i),
+                                    Pick::EndSession(x.id.clone()),
                                 )),
                             },
                         )
@@ -1846,9 +1916,14 @@ impl Seesaw {
                         let remove = row(&w.remove, false, String::new(), Pick::RemoveHost(h));
                         let named = renaming(&Ask::RenameHost(h)).unwrap_or_else(|| {
                             Row::With(
-                                Box::new(row(&host.label, false, String::new(), Pick::Hold(of))),
+                                Box::new(row(
+                                    &host.label,
+                                    false,
+                                    String::new(),
+                                    Pick::Hold(of.clone()),
+                                )),
                                 Tail {
-                                    more: Some(Pick::Hold(of)),
+                                    more: Some(Pick::Hold(of.clone())),
                                     open: small(of, remove),
                                     kill: None,
                                 },
@@ -1859,12 +1934,12 @@ impl Seesaw {
                             .chain(
                                 (theirs.into_iter().enumerate())
                                     .filter(|(_, x)| shown(&x.label))
-                                    .map(move |(i, x)| {
+                                    .map(move |(_, x)| {
                                         row(
                                             &x.label,
                                             open.contains(&x.id),
                                             String::new(),
-                                            Pick::Host(h, Some(i)),
+                                            Pick::Host(h, Some(x.id.clone())),
                                         )
                                     }),
                             )
@@ -1930,7 +2005,7 @@ impl Seesaw {
                                 crate::palette::score(&query, &self.tab_name(t, cx)).is_some()
                             })
                             .flat_map(|(i, t)| {
-                                let name = self.tab_name(t, cx);
+                                let (name, tid) = (self.tab_name(t, cx), t.id);
                                 // A waiting agent's choices, under its tab: picking one answers it.
                                 let answers = self.choices(i, cx).into_iter().enumerate().map(
                                     move |(c, (keys, label))| Row::Item {
@@ -1939,7 +2014,7 @@ impl Seesaw {
                                         keys,
                                         on: false,
                                         lit: false,
-                                        pick: Pick::Answer(i, c),
+                                        pick: Pick::Answer(tid, c),
                                     },
                                 );
                                 let blocked = state == "blocked" && self.look.ui.tabs.answer_here;
@@ -1956,7 +2031,7 @@ impl Seesaw {
                                     Tail {
                                         more: None,
                                         open: None,
-                                        kill: Some((close.into(), Pick::CloseHere(i))),
+                                        kill: Some((close.into(), Pick::CloseHere(tid))),
                                     },
                                 ))
                                 .chain(answers.filter(move |_| blocked))
@@ -1976,10 +2051,7 @@ impl Seesaw {
                 .map(String::as_str)
                 .filter_map(&item)
                 .collect(),
-            Menu::Tab(i) => {
-                let Some(id) = self.tabs.get(i).map(|t| t.id) else {
-                    return Vec::new();
-                };
+            Menu::Tab(id) => {
                 // The tab's own rows wear their actions' words and icons, and act on this tab.
                 let on_tab = |name: &'static str, pick: Pick| {
                     item(name).map(|row| match row {
@@ -1997,8 +2069,8 @@ impl Seesaw {
                     })
                 };
                 [
-                    on_tab("renameTab", Pick::Rename(i)),
-                    on_tab("duplicateTab", Pick::Duplicate(i)),
+                    on_tab("renameTab", Pick::Rename(id)),
+                    on_tab("duplicateTab", Pick::Duplicate(id)),
                     Some(Row::Line),
                     on_tab("closeTab", Pick::Shut(Shut::Tab(id), true)),
                     on_tab("closeOthers", Pick::Shut(Shut::Others(id), true)),
@@ -2090,7 +2162,8 @@ impl Seesaw {
             | Over::Sessions { .. }
             | Over::Commands
             | Over::Tab(_)
-            | Over::Confirm(_)) => self.over = other,
+            | Over::Confirm(_)
+            | Over::Quit(_)) => self.over = other,
         }
     }
 
@@ -2110,6 +2183,7 @@ impl Seesaw {
             | Over::Commands
             | Over::Tab(_)
             | Over::Confirm(_)
+            | Over::Quit(_)
             | Over::Prompt { .. } => None,
         };
         // What a menu does to its own rows leaves it open, for the next one.
@@ -2119,18 +2193,21 @@ impl Seesaw {
                 let g = self.look.ui.grid * self.look.ui.menu.end;
                 let beside = point(px(g * 0.75), px(-g * 0.5));
                 if let Over::Sessions { held: holding, .. } = &mut self.over {
-                    *holding = (held != Some(h)).then(|| (h, window.mouse_position() + beside));
+                    *holding =
+                        (held.as_ref() != Some(&h)).then(|| (h, window.mouse_position() + beside));
                 }
                 return cx.notify();
             }
-            Pick::EndSession(i) => {
-                if let Some(id) = self.rex.get(i).map(|x| x.id.clone()) {
+            Pick::EndSession(id) => {
+                if self.rex.iter().any(|x| x.id == id) {
                     self.end_session(id, window, cx);
                 }
                 return;
             }
-            Pick::CloseHere(i) => {
-                self.close_tab(i, window, cx);
+            Pick::CloseHere(id) => {
+                if let Some(i) = self.at(id) {
+                    self.close_tab(i, window, cx);
+                }
                 return cx.notify();
             }
             Pick::RemoveHost(h) => {
@@ -2156,7 +2233,8 @@ impl Seesaw {
                     | Over::Sessions { .. }
                     | Over::Commands
                     | Over::Tab(_)
-                    | Over::Confirm(_) => return,
+                    | Over::Confirm(_)
+                    | Over::Quit(_) => return,
                 };
                 self.answer(serde_json::json!({ "ids": [id] }), cx);
             }
@@ -2185,8 +2263,8 @@ impl Seesaw {
             | Pick::RemoveHost(_)
             | Pick::Reply(_) => {}
             Pick::RenameHeld => match held {
-                Some(Held::Session(i)) => {
-                    if let Some(x) = self.rex.get(i).cloned() {
+                Some(Held::Session(id)) => {
+                    if let Some(x) = self.rex.iter().find(|x| x.id == id).cloned() {
                         self.ask(Ask::RenameSession(x.id), &x.label, window, cx)
                     }
                 }
@@ -2213,8 +2291,8 @@ impl Seesaw {
                 let folder = self.folders.get(i).map(|f| crate::restore::real(f));
                 self.tab_in(None, folder, window, cx)
             }
-            Pick::Rename(i) => self.rename(i, window, cx),
-            Pick::Duplicate(i) => self.duplicate(i, window, cx),
+            Pick::Rename(id) => self.rename(id, window, cx),
+            Pick::Duplicate(id) => self.duplicate(id, window, cx),
             Pick::Cd(i) => {
                 let folder = self.known_folders(cx).into_iter().nth(i);
                 if let Some(folder) = folder {
@@ -2222,18 +2300,21 @@ impl Seesaw {
                 }
             }
             Pick::Shut(shut, ask) => self.shut(shut, ask, window, cx),
-            Pick::Answer(i, c) => {
+            Pick::Answer(id, c) => {
+                let Some(i) = self.at(id) else {
+                    return;
+                };
                 if let Some((keys, _)) = self.choices(i, cx).into_iter().nth(c)
                     && let Some(t) = self.tabs.get(i)
                 {
-                    t.focused.read(cx).put(&keys);
+                    t.focused.update(cx, |p, cx| p.put(&keys, cx));
                 }
                 self.select(i, window, cx)
             }
-            Pick::Session(i) => {
-                let Some(id) = self.rex.get(i).map(|s| s.id.clone()) else {
+            Pick::Session(id) => {
+                if !self.rex.iter().any(|s| s.id == id) {
                     return;
-                };
+                }
                 let shown = self.tabs.iter().position(|t| {
                     t.root
                         .panes()
@@ -2265,9 +2346,7 @@ impl Seesaw {
                 let Some(host) = self.look.ui.rex.hosts.get(h).cloned() else {
                     return;
                 };
-                let name = which
-                    .and_then(|i| self.host_sessions.get(&h)?.as_ref()?.get(i))
-                    .map_or(String::new(), |x| x.id.clone());
+                let name = which.unwrap_or_default();
                 let wait = self.look.ui.rex.connect_ms;
                 cx.spawn_in(window, async move |this, cx| {
                     let found = cx
@@ -2320,6 +2399,7 @@ impl Seesaw {
             .into_iter()
             .filter(|l| self.served_rex.insert(l.socket().to_owned()))
         {
+            let socket = link.socket().to_owned();
             cx.spawn_in(window, async move |this, cx| {
                 let names: Vec<(String, &str)> = (ACTIONS.iter())
                     .map(|(n, l, ..)| (format!("seesaw.{n}"), *l))
@@ -2327,83 +2407,114 @@ impl Seesaw {
                     .collect();
                 let declared: Vec<(&str, &str)> =
                     names.iter().map(|(n, l)| (n.as_str(), *l)).collect();
-                if let Err(e) = link.declare(&declared).await {
-                    log::warn!("Rex actions: {e}");
-                }
-                let notices = link.notices();
-                while let Ok(n) = notices.recv().await {
-                    let p = &n.payload;
-                    let call = p["call_id"].as_str().unwrap_or_default().to_owned();
-                    let asked = p["action"].as_str().unwrap_or_default();
-                    let ours = (asked.strip_prefix("seesaw."))
-                        .and_then(|a| ACTIONS.iter().find(|(name, ..)| *name == a));
-                    let answer = match (n.name.as_str(), ours) {
-                        ("client_perform_requested", Some((name, ..))) => {
-                            let done = this.update_in(cx, |s, window, cx| s.act(name, window, cx));
-                            if done.is_err() {
-                                break;
+                // The server going away ends its notices; declaring again waits out `REDECLARE_MS` (a
+                // declaration that works starts the table over). Past the table the socket is let go, so
+                // the next pane wired to it serves it afresh.
+                let mut waits = REDECLARE_MS.iter();
+                'serve: loop {
+                    match link.declare(&declared).await {
+                        Ok(_) => waits = REDECLARE_MS.iter(),
+                        Err(e) => log::warn!("Rex actions: {e}"),
+                    }
+                    let notices = link.notices();
+                    while let Ok(n) = notices.recv().await {
+                        let p = &n.payload;
+                        let call = p["call_id"].as_str().unwrap_or_default().to_owned();
+                        let asked = p["action"].as_str().unwrap_or_default();
+                        let ours = (asked.strip_prefix("seesaw."))
+                            .and_then(|a| ACTIONS.iter().find(|(name, ..)| *name == a));
+                        let answer = match (n.name.as_str(), ours) {
+                            ("client_perform_requested", Some((name, ..))) => {
+                                let done =
+                                    this.update_in(cx, |s, window, cx| s.act(name, window, cx));
+                                if done.is_err() {
+                                    break 'serve;
+                                }
+                                Ok(serde_json::Value::Null)
                             }
-                            Ok(serde_json::Value::Null)
-                        }
-                        ("client_perform_requested", None) if asked == OPEN => {
-                            let url = p["args"]["url"].as_str().unwrap_or_default().to_owned();
-                            let block = p["block_id"].as_str().unwrap_or_default().to_owned();
-                            let remote = this.update(cx, |s, cx| {
-                                (s.tabs.iter().flat_map(|t| t.root.panes())).find_map(|p| {
-                                    p.read(cx).remote().filter(|r| r.at.block == block).cloned()
-                                })
-                            });
-                            let local = match (url.strip_prefix("file://"), remote.ok().flatten()) {
-                                (Some(path), Some(remote)) => {
-                                    let name =
-                                        Path::new(path).file_name().map(|n| n.to_os_string());
-                                    let to = std::env::temp_dir().join("seesaw-open");
-                                    // As much as the cache may hold, as for a file shown in place.
-                                    let most = this
-                                        .update(cx, |s, _| s.look.ui.inlay.cache_bytes)
-                                        .unwrap_or(0);
-                                    match (remote.download(path, most).await, name) {
-                                        (Ok(bytes), Some(name)) => std::fs::create_dir_all(&to)
-                                            .and_then(|_| std::fs::write(to.join(&name), bytes))
-                                            .map(|_| format!("file://{}", to.join(name).display()))
-                                            .map_err(|e| e.to_string()),
-                                        (Err(e), _) => Err(e.to_string()),
-                                        (_, None) => Err(format!("{path} is not a file")),
+                            ("client_perform_requested", None) if asked == OPEN => {
+                                let url = p["args"]["url"].as_str().unwrap_or_default().to_owned();
+                                let block = p["block_id"].as_str().unwrap_or_default().to_owned();
+                                let remote = this.update(cx, |s, cx| {
+                                    (s.tabs.iter().flat_map(|t| t.root.panes())).find_map(|p| {
+                                        p.read(cx).remote().filter(|r| r.at.block == block).cloned()
+                                    })
+                                });
+                                let local =
+                                    match (url.strip_prefix("file://"), remote.ok().flatten()) {
+                                        (Some(path), Some(remote)) => {
+                                            let name = Path::new(path)
+                                                .file_name()
+                                                .map(|n| n.to_os_string());
+                                            let to = std::env::temp_dir().join("seesaw-open");
+                                            // As much as the cache may hold, as for a file shown in place.
+                                            let most = this
+                                                .update(cx, |s, _| s.look.ui.inlay.cache_bytes)
+                                                .unwrap_or(0);
+                                            match (remote.download(path, most).await, name) {
+                                                (Ok(bytes), Some(name)) => {
+                                                    // A folder of its own per call, so same-named files never
+                                                    // meet; the file appears whole, by rename.
+                                                    let n = OPENED.fetch_add(1, Ordering::Relaxed);
+                                                    let dir = to.join(format!(
+                                                        "{}-{n}",
+                                                        std::process::id()
+                                                    ));
+                                                    let (part, file) =
+                                                        (dir.join(".part"), dir.join(&name));
+                                                    std::fs::create_dir_all(&dir)
+                                                        .and_then(|_| std::fs::write(&part, bytes))
+                                                        .and_then(|_| std::fs::rename(&part, &file))
+                                                        .map(|_| {
+                                                            crate::inlay::web::file_url(
+                                                                &file.to_string_lossy(),
+                                                            )
+                                                        })
+                                                        .map_err(|e| e.to_string())
+                                                }
+                                                (Err(e), _) => Err(e.to_string()),
+                                                (_, None) => Err(format!("{path} is not a file")),
+                                            }
+                                        }
+                                        _ => Ok(url),
+                                    };
+                                match local {
+                                    Ok(url) => {
+                                        let _ = this.update(cx, |_, cx| cx.open_url(&url));
+                                        Ok(serde_json::Value::Null)
+                                    }
+                                    Err(e) => {
+                                        log::warn!("rex open: {e}");
+                                        Err(("internal", "Seesaw couldn't fetch the file"))
                                     }
                                 }
-                                _ => Ok(url),
-                            };
-                            match local {
-                                Ok(url) => {
-                                    let _ = this.update(cx, |_, cx| cx.open_url(&url));
-                                    Ok(serde_json::Value::Null)
-                                }
-                                Err(e) => {
-                                    log::warn!("rex open: {e}");
-                                    Err(("internal", "Seesaw couldn't fetch the file"))
-                                }
                             }
-                        }
-                        ("client_perform_requested", None) => {
-                            Err(("not_supported", "Seesaw has no such action"))
-                        }
-                        // A pick of one item shows as a menu, answered when picked or closed; a line of text in a field
-                        // on the same menu, answered with Enter; the rest we can't show yet.
-                        ("client_prompt_requested", _)
-                            if (p["prompt"]["kind"] == "pick"
-                                && p["prompt"]["multiple"] != true)
-                                || p["prompt"]["kind"] == "input" =>
-                        {
-                            let (link, asks) = (link.clone(), p["prompt"].clone());
-                            let _ = this.update_in(cx, |s, window, cx| {
-                                let field = (asks["kind"] == "input").then(|| {
-                                    let text =
-                                        |k: &str| asks[k].as_str().unwrap_or_default().to_owned();
-                                    let look = s.look.clone();
-                                    let field = cx.new(|cx| {
-                                        Field::new(&text("value"), &text("placeholder"), look, cx)
-                                    });
-                                    let events =
+                            ("client_perform_requested", None) => {
+                                Err(("not_supported", "Seesaw has no such action"))
+                            }
+                            // A pick of one item shows as a menu, answered when picked or closed; a line of text in a field
+                            // on the same menu, answered with Enter; the rest we can't show yet.
+                            ("client_prompt_requested", _)
+                                if (p["prompt"]["kind"] == "pick"
+                                    && p["prompt"]["multiple"] != true)
+                                    || p["prompt"]["kind"] == "input" =>
+                            {
+                                let (link, asks) = (link.clone(), p["prompt"].clone());
+                                let _ = this.update_in(cx, |s, window, cx| {
+                                    let field = (asks["kind"] == "input").then(|| {
+                                        let text = |k: &str| {
+                                            asks[k].as_str().unwrap_or_default().to_owned()
+                                        };
+                                        let look = s.look.clone();
+                                        let field = cx.new(|cx| {
+                                            Field::new(
+                                                &text("value"),
+                                                &text("placeholder"),
+                                                look,
+                                                cx,
+                                            )
+                                        });
+                                        let events =
                                     cx.subscribe_in(&field, window, |s, field, ev, window, cx| {
                                         let answer = match ev {
                                             FieldEvent::Submit => {
@@ -2417,41 +2528,52 @@ impl Seesaw {
                                         s.answer(answer, cx);
                                         s.open(Over::None, window, cx)
                                     });
-                                    (field, events)
+                                        (field, events)
+                                    });
+                                    let over = Over::Prompt {
+                                        link,
+                                        call,
+                                        asks,
+                                        field,
+                                    };
+                                    s.open(over, window, cx)
                                 });
-                                let over = Over::Prompt {
-                                    link,
-                                    call,
-                                    asks,
-                                    field,
-                                };
-                                s.open(over, window, cx)
-                            });
-                            continue;
+                                continue;
+                            }
+                            ("session_view", _) => {
+                                let session = n.session.clone().unwrap_or_default();
+                                let _ = this.update_in(cx, |s, window, cx| {
+                                    s.follow(&session, p, window, cx)
+                                });
+                                continue;
+                            }
+                            ("client_prompt_ended", _) => {
+                                let _ = this.update_in(cx, |s, window, cx| {
+                                    if matches!(&s.over, Over::Prompt { call: c, .. } if *c == call)
+                                    {
+                                        s.open(Over::None, window, cx)
+                                    }
+                                });
+                                continue;
+                            }
+                            ("client_prompt_requested", _) => {
+                                Err(("not_supported", "Seesaw shows only pick prompts"))
+                            }
+                            _ => continue,
+                        };
+                        if let Err(e) = link.reply(&call, answer).await {
+                            log::warn!("Rex reply: {e}");
                         }
-                        ("session_view", _) => {
-                            let session = n.session.clone().unwrap_or_default();
-                            let _ = this
-                                .update_in(cx, |s, window, cx| s.follow(&session, p, window, cx));
-                            continue;
+                    }
+                    match waits.next() {
+                        Some(ms) => {
+                            let wait = Duration::from_millis(*ms);
+                            cx.background_executor().timer(wait).await
                         }
-                        ("client_prompt_ended", _) => {
-                            let _ = this.update_in(cx, |s, window, cx| {
-                                if matches!(&s.over, Over::Prompt { call: c, .. } if *c == call) {
-                                    s.open(Over::None, window, cx)
-                                }
-                            });
-                            continue;
-                        }
-                        ("client_prompt_requested", _) => {
-                            Err(("not_supported", "Seesaw shows only pick prompts"))
-                        }
-                        _ => continue,
-                    };
-                    if let Err(e) = link.reply(&call, answer).await {
-                        log::warn!("Rex reply: {e}");
+                        None => break,
                     }
                 }
+                let _ = this.update(cx, |s, _| s.served_rex.remove(&socket));
             })
             .detach();
         }
@@ -2616,11 +2738,7 @@ impl Seesaw {
             } => {
                 let axis = if *across { Axis::Across } else { Axis::Down };
                 // The ratio is server JSON: keep it a share a layout can hold.
-                let ratio = if ratio.is_finite() {
-                    ratio.clamp(0.05, 0.95)
-                } else {
-                    0.5
-                };
+                let ratio = split_share(*ratio);
                 // `before` weighs `ratio` and `after` the rest; a run along the same axis spreads its share over its
                 // own weights.
                 let mut kids: Vec<(f32, Split)> = [(ratio, before), (1. - ratio, after)]
@@ -2693,6 +2811,7 @@ impl Seesaw {
                     | Over::Commands
                     | Over::Tab(_)
                     | Over::Confirm(_)
+                    | Over::Quit(_)
                     | Over::Prompt { .. } => (false, true),
                 };
                 match (small, filtering) {
@@ -2761,10 +2880,11 @@ impl Seesaw {
         match ask {
             Ask::Filter => {
                 let hit = (self.rex.iter())
-                    .position(|x| x.label.to_lowercase().contains(&text.to_lowercase()));
+                    .find(|x| x.label.to_lowercase().contains(&text.to_lowercase()))
+                    .map(|x| x.id.clone());
                 self.open(Over::None, window, cx);
                 match (hit, text.is_empty()) {
-                    (Some(i), _) => self.pick(Pick::Session(i), window, cx),
+                    (Some(id), _) => self.pick(Pick::Session(id), window, cx),
                     (None, false) => {
                         let at = self.server(cx).map(|k| (k, text, None));
                         self.new_tab(at, window, cx)
@@ -2827,8 +2947,8 @@ impl Seesaw {
 
     /// Opens session `i` of this server's (`session1`..`session9`).
     fn go_session(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if i < self.rex.len() {
-            self.pick(Pick::Session(i), window, cx)
+        if let Some(id) = self.rex.get(i).map(|x| x.id.clone()) {
+            self.pick(Pick::Session(id), window, cx)
         }
     }
 
@@ -3189,9 +3309,8 @@ impl Render for Seesaw {
             });
             // The tab's own menus hang under it: its right-click menu, and the question before closing.
             let hung = match self.menu() {
-                Some(m @ Menu::Tab(at)) if at == i => Some(m),
+                Some(m @ Menu::Tab(id)) if id == tid => Some(m),
                 Some(m @ Menu::Confirm(Shut::Tab(id) | Shut::Others(id))) if id == tid => Some(m),
-                Some(m @ Menu::Confirm(Shut::Window)) if on => Some(m),
                 Some(
                     Menu::Tab(_)
                     | Menu::Confirm(_)
@@ -3270,7 +3389,7 @@ impl Render for Seesaw {
                         cx.stop_propagation();
                         s.select(i, window, cx);
                         if ev.click_count() == 2 {
-                            s.rename(i, window, cx)
+                            s.rename(tid, window, cx)
                         }
                     }),
                 )
@@ -3559,6 +3678,11 @@ impl Render for Seesaw {
                         .child(self.menu_panel(rows, Place::Hang(Anchor::TopCenter), cx)),
                 )
             }
+            Over::Quit(at) => Some(div().absolute().top_0().left_0().child(self.menu_panel(
+                self.menu_rows(Menu::Confirm(Shut::Window), cx),
+                Place::At(*at),
+                cx,
+            ))),
             Over::None
             | Over::Rename { .. }
             | Over::Activity { .. }
@@ -3779,6 +3903,23 @@ impl Render for Seesaw {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Server ratios of every kind come out a share a layout can hold.
+    #[test]
+    fn split_ratios_are_sanitised() {
+        for (name, ratio, want) in [
+            ("middle", 0.3, 0.3),
+            ("nan", f32::NAN, 0.5),
+            ("infinite", f32::INFINITY, 0.5),
+            ("negative infinity", f32::NEG_INFINITY, 0.5),
+            ("negative", -2., 0.05),
+            ("zero", 0., 0.05),
+            ("one", 1., 0.95),
+            ("over one", 7., 0.95),
+        ] {
+            assert_eq!(split_share(ratio), want, "{name}");
+        }
+    }
 
     #[test]
     fn plain_keys_reach_the_program() {
