@@ -29,8 +29,9 @@ new names once, on the first start (Sheldon's paths follow).
   trust rules decide what loads without a click.
 - `see`, a small host helper that shows a file or address in the terminal.
 - zsh prompt marks (OSC 133) added through our own `ZDOTDIR`, with your dotfiles left alone.
-- Packages: the deb, AppImage and Arch package (tar and PKGBUILD) on Linux, with a launcher entry, icons and AppStream metadata;
-  `scripts/install-local.sh` for a per-user install.
+- Packages: a deb, an AppImage and a portable archive on Linux, with a launcher entry, icons and AppStream metadata; a
+  dmg and an archive on macOS; an installer and an MSI on Windows. `install.sh` installs the archive for one person,
+  checked against `SHA256SUMS`; `scripts/install-local.sh` does the same from a build of your own.
 - Command line: `scute [folder]`, `scute -e program`, `--version`, `--help`.
 - A log file with one old copy kept, and panics written to it.
 - CI on Linux, macOS and Windows, and a release workflow that only ever makes a draft.
@@ -71,3 +72,6 @@ new names once, on the first start (Sheldon's paths follow).
 - Kitty pictures set behind the text are drawn over it.
 - The layout inspector's side panel is empty (a Parallax fault); its marks on the page work.
 - Windows and macOS: the shared crates are checked, the app itself has not been run there.
+- The shell kit (Starship, Sheldon) is set up on this machine only, not on remote hosts; fish and Nushell get the
+  prompt but no plugins; Sheldon has no build for Intel Macs; Windows has no shell integration yet.
+- The macOS and Windows installers hold Scute alone; `see` comes with the archives and the install script.

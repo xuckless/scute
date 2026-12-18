@@ -1,13 +1,14 @@
-# Handover (2026-12-17, 1.0 build)
+# Handover (2026-12-18, 1.0.0)
 
-Read AGENTS.md first (rules, locked decisions), then this, then TODO.md. Everything is on branch `v1`; `main` is
-untouched and nothing is pushed.
+Read AGENTS.md first (rules, locked decisions), then this, then TODO.md (both local, not in the repo). Work is on
+`main`; the repo is public and 1.0.0 is the first release (`scripts/release.sh`, a `v*` tag, see AGENTS.md "Release").
 
 ## Owner's standing rules
 
 - Change only what was asked; ask before any other visual or layout change.
 - No caps, no subtitles, no mono fonts outside the grid. Flat milky frost, no bezels. Our own widgets only.
-- Commit locally only. No co-author or AI attribution lines, also not through agents.
+- Commit freely; push, tag and release only when the owner says. No co-author or AI attribution lines, also not
+  through agents.
 - Don't build every worktree: the machine runs out of memory. Check with `skink code diagnostics`, build in one place.
 
 ## How it fits together now
@@ -22,8 +23,10 @@ untouched and nothing is pushed.
 - Tool marks: `data/programs/marks.json`, made by `scripts/icons.py`; licences in NOTICE.
 - The shell setup: `crates/kit`, `data/shell.json`, `data/shell/`. `crates/kit/tests/agnoster.rs` compares the Starship preset with
   Oh My Zsh's agnoster cell by cell.
-- See it: `scripts/shot.sh out.png 1400x900 3 "text:ls" key:enter` runs the real window in a private GNOME Shell and drives it.
+- See it: `scripts/shot.sh out.png 1400x900 6 key:escape "text:ls" key:enter` runs the real window in a private GNOME
+  Shell and drives it (escape closes the first-start sheet).
+- Old name: Seesaw. `store::move_former_folders` moves its folders once at start; nothing else should say it.
 
 ## Open
 
-See "Known gaps" in CHANGELOG.md and TODO.md. The app icon is a placeholder.
+See "Known gaps" in CHANGELOG.md and TODO.md.

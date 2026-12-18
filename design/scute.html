@@ -133,7 +133,7 @@ fetch('roles.json').then(r => r.json()).then(all => {
   set('--hover-a', rgba(r.ink, .045));
 
   const TABS = [
-    { title: 'liberate', icon: 'terminal' },
+    { title: 'scute', icon: 'terminal' },
     { title: 'Claude', icon: null, state: 'accent' },
     { title: 'btop', icon: 'pulse' },
     { title: 'Home', icon: 'terminal' },
@@ -156,11 +156,11 @@ fetch('roles.json').then(r => r.json()).then(all => {
   const A = (c) => `color:${r[c]}`;
   document.getElementById('term').innerHTML =
 `<span style="${A('ink3')}">Last login: Thu Dec 17 01:42 on rex</span>
-<span class="seg" style="background:${r.raised}">xuckl@fedora</span><span class="seg" style="background:${r.blue};color:${r.ground}"> ~/Dev/liberate </span> cargo test --workspace
+<span class="seg" style="background:${r.raised}">xuckl@fedora</span><span class="seg" style="background:${r.blue};color:${r.ground}"> ~/Dev/scute </span> cargo test --workspace
 <span style="${A('green')}">   Compiling</span> scute-config v0.1.0
 <span style="${A('green')}">    Finished</span> test profile in 4.21s
 test result: <span style="${A('green')}">ok</span>. 9 passed; 0 failed
-<span class="seg" style="background:${r.raised}">xuckl@fedora</span><span class="seg" style="background:${r.blue};color:${r.ground}"> ~/Dev/liberate </span> <span class="caret"></span>`;
+<span class="seg" style="background:${r.raised}">xuckl@fedora</span><span class="seg" style="background:${r.blue};color:${r.ground}"> ~/Dev/scute </span> <span class="caret"></span>`;
 
   field(r, light);
 });
