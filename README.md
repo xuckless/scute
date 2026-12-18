@@ -20,8 +20,9 @@ curl -fsSL https://github.com/xuckless/scute/releases/latest/download/install.sh
 curl -fsSL https://github.com/xuckless/scute/releases/latest/download/install.sh | sh -s -- --uninstall
 ```
 
-Packages for each release are on the releases page: a `.deb`, an AppImage and an Arch package (a tar and its PKGBUILD) on Linux, a `.dmg` on
-macOS, an installer on Windows. Each ships `see` next to `scute`.
+Packages for each release are on the releases page: a `.deb`, an AppImage and a portable archive on Linux, a `.dmg` and an archive on
+macOS, an installer on Windows. The archives (and so the install script) carry `see` next to `scute`; the `.dmg`
+and the Windows installer hold the app alone for now.
 
 From a build you made yourself, on Linux:
 

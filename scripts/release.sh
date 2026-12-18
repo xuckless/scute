@@ -16,7 +16,7 @@ dist=target/dist
 # scripts/install.sh needs to put the launcher entry and icons in place), and the archive format. Add a platform as
 # a row here. Every file is named scute-<version>-<triple>.<kind>, which is how scripts/install.sh finds its own.
 case "$(uname -s)" in
-  Linux)  dir=.; installers="scripts/package.sh deb appimage pacman"; kinds="deb AppImage pkg.tar.zst"
+  Linux)  dir=.; installers="scripts/package.sh deb appimage"; kinds="deb AppImage"
           extra="scripts/install-local.sh packaging/linux data/apps/skink.svg"
           archive=tar.gz; exe="" ;;
   Darwin) dir=crates/app; installers="cargo parallax package macos"; kinds="dmg"
@@ -35,7 +35,7 @@ here() {
   (cd "$dir" && $installers)
   name=scute-$version-$triple
   for kind in $kinds; do
-    find target -maxdepth 5 -type f -name "*.$kind" -newer "$stamp" -not -path "*/deps/*" -not -path "*/build/*" \
+    find target -maxdepth 5 -type f -name "*.$kind" -newer "$stamp" -not -path "*/deps/*" -not -path "*/build/*" -not -path "$dist/*" \
       -exec cp {} "$dist/$name.$kind" \;
   done
   stage=target/release/$name
