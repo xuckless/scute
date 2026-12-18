@@ -1,4 +1,4 @@
-use scute_config::store::{Store, diff, merge, move_former, write_atomic};
+use scute_config::store::{Store, diff, merge, move_former};
 use serde_json::{Value, json};
 
 #[test]
@@ -224,6 +224,7 @@ fn a_failed_save_is_kept_and_retried() {
 #[cfg(unix)]
 #[test]
 fn atomic_writes_keep_links_and_modes() {
+    use scute_config::store::write_atomic;
     use std::os::unix::fs::{PermissionsExt, symlink};
     let dir = scratch("atomic");
     let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
