@@ -58,12 +58,22 @@ fn choose<'a>(
     .filter(|c| Kind::named(&c.inlay).is_some())
 }
 
-/// A number flag's value from the command line, kept in its range, or its default.
+/// A number flag's value from the command line, kept in its range, or its default. Non-finite
+/// spellings (`NaN`, `inf` — `f64::parse` takes both) fall back like any unparseable value.
 fn number(cmd: &Command, argv: &[String], flag: &str) -> Option<f64> {
     let f = cmd.flags.get(flag)?;
-    let given = flag_in(argv, flag).and_then(|v| v.parse::<f64>().ok());
+    let given = flag_in(argv, flag)
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|v| v.is_finite());
     let v = given.or_else(|| f.default.as_ref().and_then(serde_json::Value::as_f64))?;
     Some(v.clamp(f.min.unwrap_or(f64::MIN), f.max.unwrap_or(f64::MAX)))
+}
+
+/// Writes all of `what` and flushes, or the run failed: a broken pipe must not pose as success.
+fn emit(out: &mut impl Write, what: &[u8]) {
+    if out.write_all(what).and_then(|_| out.flush()).is_err() {
+        fail(1, "could not write my output");
+    }
 }
 
 /// Rows to leave for it: pictures, films and pages keep `shape` (width ÷ height; `cell` is a cell's), lists their
@@ -133,11 +143,20 @@ fn fail(code: i32, why: &str) -> ! {
 fn main() {
     let commands: BTreeMap<String, Command> = serde_json::from_str(seesaw_config::DEFAULT_COMMANDS)
         .unwrap_or_else(|e| fail(2, &format!("commands.json is broken: {e}")));
-    let argv: Vec<String> = std::env::args().collect();
+    // Non-UTF-8 words (a file name with stray bytes) are a clean refusal, not std's panic.
+    let argv: Vec<String> = std::env::args_os()
+        .enumerate()
+        .map(|(i, a)| match a.into_string() {
+            Ok(s) => s,
+            Err(a) if i == 0 => a.to_string_lossy().into_owned(),
+            Err(_) => fail(2, "an argument is not UTF-8 text, so I can't show it"),
+        })
+        .collect();
+    let mut out = std::io::stdout().lock();
     if argv.get(1).is_some_and(|w| w == "--init") {
         let shell = argv.get(2).map(String::as_str).unwrap_or_default();
         match INIT.iter().find(|(s, _)| *s == shell) {
-            Some((_, line)) => println!("{line}"),
+            Some((_, line)) => emit(&mut out, format!("{line}\n").as_bytes()),
             None => {
                 let known: Vec<_> = INIT.iter().map(|(s, _)| *s).collect();
                 fail(2, &format!("--init takes one of {}", known.join(", ")))
@@ -145,24 +164,30 @@ fn main() {
         }
         return;
     }
-    if argv.iter().any(|w| w == "-h" || w == "--help") {
-        println!(
-            "see <file, folder or url> [--as kind] [--flag value]\nShows it in a Seesaw terminal.\nsee --init <zsh|bash|fish|nu> prints the line that sets up a shell Seesaw did not start.\n"
+    if argv.get(1).is_some_and(|w| w == "-h" || w == "--help") {
+        let mut text = String::from(
+            "see <file, folder or url> [--as kind] [--flag value]\nShows it in a Seesaw terminal.\nsee --init <zsh|bash|fish|nu> prints the line that sets up a shell Seesaw did not start.\n",
         );
         for c in commands
             .values()
             .filter(|c| !c.ends.is_empty() || c.aspect > 0.0)
         {
             let flags: Vec<String> = c.flags.keys().map(|f| format!("--{f}")).collect();
-            println!("  --as {:<6} {}: {}", c.inlay, c.does, flags.join(" "));
+            text.push_str(&format!("  --as {:<6} {}: {}\n", c.inlay, c.does, flags.join(" ")));
         }
+        emit(&mut out, text.as_bytes());
         return;
     }
-    // The thing is the first word that isn't a flag or a flag's value.
+    // The thing is the first word that isn't a flag or a flag's value; `--` ends flag parsing, so a
+    // source whose name starts with dashes still shows.
     let mut src = None;
     let mut words = argv.iter().skip(1);
     while let Some(w) = words.next() {
         match w.strip_prefix("--") {
+            Some("") => {
+                src = words.next().cloned();
+                break;
+            }
             Some(f) if !f.contains('=') => {
                 words.next();
             }
@@ -196,21 +221,34 @@ fn main() {
     let in_seesaw = std::env::var("TERM_PROGRAM").is_ok_and(|t| t == "seesaw")
         || std::env::var_os("SEESAW").is_some();
     let in_tmux = std::env::var_os("TMUX").is_some();
-    // Folders by name; texts as they are.
-    let listing = || -> std::io::Result<Vec<String>> {
+    // Folders by name; texts as they are. `cap` bounds the read: inside Seesaw only the count up to
+    // the rows limit is ever used, outside the rows flag (or all of it) is printed.
+    let listing = |cap: Option<usize>| -> std::io::Result<Vec<String>> {
         match kind {
             Kind::Files => {
                 let mut names: Vec<String> = std::fs::read_dir(&path)?
                     .filter_map(Result::ok)
                     .map(|e| e.file_name().to_string_lossy().into_owned())
                     .collect();
-                names.sort();
+                match cap {
+                    // Counting only: no sort, no keeping more than the cap.
+                    Some(n) => names.truncate(n),
+                    None => names.sort(),
+                }
                 Ok(names)
             }
-            _ => Ok(std::fs::read_to_string(&path)?
-                .lines()
-                .map(str::to_owned)
-                .collect()),
+            _ => {
+                use std::io::BufRead as _;
+                let file = std::fs::File::open(&path)?;
+                if !file.metadata()?.is_file() {
+                    // A FIFO or device would block (or swell) the read forever.
+                    return Err(std::io::Error::other(format!("not a regular file: {path}")));
+                }
+                std::io::BufReader::new(file)
+                    .lines()
+                    .take(cap.unwrap_or(usize::MAX))
+                    .collect()
+            }
         }
     };
     let textual = local
@@ -218,11 +256,14 @@ fn main() {
             kind,
             Kind::Files | Kind::Table | Kind::Plot | Kind::Page | Kind::Diff
         );
-    let lines = textual
-        .then(listing)
-        .and_then(Result::ok)
-        .unwrap_or_default();
-    let mut out = std::io::stdout().lock();
+    let cap = match in_seesaw && !in_tmux {
+        true => Some(rows_given.map_or(16.0, |r| r.max(1.0)) as usize),
+        false => rows_given.map(|r| r.max(1.0) as usize),
+    };
+    let lines = match textual {
+        true => listing(cap).unwrap_or_else(|e| fail(1, &format!("could not read {path}: {e}"))),
+        false => Vec::new(),
+    };
     if !in_seesaw || in_tmux {
         if in_tmux {
             eprintln!("see: tmux keeps pictures out; run see outside tmux");
@@ -232,13 +273,12 @@ fn main() {
             .iter()
             .find(|(k, _)| *k == kind)
             .map_or("", |(_, w)| w);
-        let _ = match (textual, kind) {
+        let plain = match (textual, kind) {
             (true, Kind::Plot) | (false, _) => {
-                writeln!(out, "{path}: {words}, open it in Seesaw to see it here")
+                format!("{path}: {words}, open it in Seesaw to see it here\n")
             }
-            _ => writeln!(
-                out,
-                "{}",
+            _ => format!(
+                "{}\n",
                 lines
                     .iter()
                     .take(limit)
@@ -247,6 +287,7 @@ fn main() {
                     .join("\n")
             ),
         };
+        emit(&mut out, plain.as_bytes());
         return;
     }
     let cols = number(cmd, &argv, "cols").map_or(FALLBACK_COLS, |c| c as u16);
@@ -276,8 +317,7 @@ fn main() {
         argv,
     };
     let reserve = "\n".repeat(usize::from(rows));
-    let _ = write!(out, "\x1b]7337;{}\x07{reserve}", show.encode());
-    let _ = out.flush();
+    emit(&mut out, format!("\x1b]7337;{}\x07{reserve}", show.encode()).as_bytes());
 }
 
 #[cfg(test)]
