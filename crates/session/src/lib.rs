@@ -274,16 +274,24 @@ pub fn reach(endpoint: &str, wait_ms: u64) -> Result<PathBuf, Error> {
         .unwrap_or_else(std::env::temp_dir)
         .join("seesaw");
     std::fs::create_dir_all(&dir)?;
-    let local = dir.join(format!(
-        "{}.sock",
-        host.replace(|c: char| !c.is_ascii_alphanumeric(), "-")
-    ));
+    // The socket is named for the endpoint, hash included: sanitised names alone collide
+    // (`me@box.example.com` vs `me-box@example.com`), which would reach the wrong host's Rex.
+    let local = {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        (host, remote.as_str()).hash(&mut hash);
+        dir.join(format!(
+            "{}.sock",
+            host.replace(|c: char| !c.is_ascii_alphanumeric(), "-")
+        ))
+        .with_extension(format!("{:08x}.sock", hash.finish() as u32))
+    };
     if local.exists() && listening(&local) {
         return Ok(local);
     }
     let _ = std::fs::remove_file(&local);
     let forward = format!("{}:{remote}", local.display());
-    ssh(&[
+    let mut child = ssh(&[
         "-N",
         "-o",
         "StreamLocalBindUnlink=yes",
@@ -292,16 +300,41 @@ pub fn reach(endpoint: &str, wait_ms: u64) -> Result<PathBuf, Error> {
         host,
     ])
     .spawn()?;
+    // Forwards are owned: kept here (reaped when found dead, replaced when dead), never dropped
+    // mid-flight to zombify or outlive the app unnoticed.
+    static FORWARDS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, std::process::Child>>> =
+        std::sync::OnceLock::new();
+    let forwards = FORWARDS.get_or_init(std::sync::Mutex::default);
+    {
+        let mut forwards = forwards.lock().unwrap_or_else(|e| e.into_inner());
+        let mut alive_existing = false;
+        if let Some(old) = forwards.get_mut(&local) {
+            alive_existing = matches!(old.try_wait(), Ok(None));
+        }
+        if alive_existing {
+            let _ = child.kill();
+            let _ = child.wait();
+        } else {
+            forwards.insert(local.clone(), child);
+            return wait_listen(&local, wait_ms).map_err(|_| {
+                Error::Protocol(format!("ssh to {host} didn't forward Rex in time"))
+            });
+        }
+    }
+    wait_listen(&local, wait_ms)
+        .map_err(|_| Error::Protocol(format!("ssh to {host} didn't forward Rex in time")))
+}
+
+/// Waits until something answers on `path`, or `wait_ms` passes.
+fn wait_listen(local: &std::path::Path, wait_ms: u64) -> Result<PathBuf, ()> {
     let end = std::time::Instant::now() + std::time::Duration::from_millis(wait_ms);
     while std::time::Instant::now() < end {
-        if listening(&local) {
-            return Ok(local);
+        if listening(local) {
+            return Ok(local.to_owned());
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    Err(Error::Protocol(format!(
-        "ssh to {host} didn't forward Rex in time"
-    )))
+    Err(())
 }
 
 /// Whether a `rex` program is on the `PATH`.

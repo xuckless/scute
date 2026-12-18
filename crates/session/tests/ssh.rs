@@ -29,7 +29,11 @@ fn reaches_through_a_fake_ssh() {
         std::env::set_var("XDG_RUNTIME_DIR", &dir);
     }
     let ok = reach("ssh://me@box", 3000).expect("forwarded");
-    assert_eq!(ok, dir.join("seesaw/me-box.sock"));
+    // The socket carries the endpoint's hash, so lookalike hosts never share one.
+    assert!(
+        ok.starts_with(dir.join("seesaw/me-box.")).map_or(false, |_| ok.to_string_lossy().ends_with(".sock")),
+        "{ok:?}"
+    );
     let no = reach("ssh://user@deny", 3000).expect_err("refused");
     assert!(
         no.to_string().contains("Permission denied (publickey)"),

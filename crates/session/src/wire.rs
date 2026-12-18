@@ -37,6 +37,15 @@ pub fn welcome(v: &Value) -> Result<Welcome, Error> {
     if v["type"] != "welcome" || v["protocol"] != CONTROL {
         return Err(Error::Protocol(format!("unexpected welcome: {v}")));
     }
+    // A stated revision outside ours is refused; an unstated one (0) is let through.
+    let revision = v["api_revision"].as_u64().unwrap_or(0);
+    if revision != 0
+        && (revision < u64::from(API_MIN_REVISION) || revision > u64::from(API_REVISION))
+    {
+        return Err(Error::Protocol(format!(
+            "Rex speaks api_revision {revision}, we speak {API_MIN_REVISION}..={API_REVISION}"
+        )));
+    }
     let c = &v["client"];
     Ok(Welcome {
         client: c["id"].as_str().map(str::to_owned),

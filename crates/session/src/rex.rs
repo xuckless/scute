@@ -345,7 +345,8 @@ impl Link {
         loop {
             match self.connect(token.as_deref()).await {
                 Ok((ws, w)) => {
-                    token = w.token.or(token);
+                    // The newest welcome's token is the token, or none: a stale one is not resent.
+                    token = w.token;
                     if let Some(r) = ready.take() {
                         let _ = r.send(Ok(()));
                     }
@@ -582,6 +583,12 @@ impl Link {
         let mut count: u64 = 0;
         let mut token: Option<[u8; 16]> = None;
         let mut attempt = 0;
+        // A data connection silent this long counts as dropped (0 = off, as in `serve`); ping/pong
+        // frames count as signs of life, so an idle terminal is unaffected.
+        let silence = match self.0.tuning.silence_ms {
+            0 => Duration::from_secs(86_400),
+            ms => Duration::from_millis(ms),
+        };
         let why = loop {
             if out.is_closed() {
                 let _ = out.close();
@@ -603,7 +610,10 @@ impl Link {
                     let mut status = None;
                     loop {
                         let msg = tokio::select! {
-                            m = ws.next() => m,
+                            m = tokio::time::timeout(silence, ws.next()) => match m {
+                                Ok(m) => m,
+                                Err(_) => None,
+                            },
                             _ = out.closed() => {
                                 dropped = true;
                                 None
