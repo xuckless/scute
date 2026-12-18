@@ -26,8 +26,9 @@ jobs:
       matrix:
         include:
           - { name: linux, os: ubuntu-24.04 }
-          # One Mac builds the universal app (arm64 and x86_64).
-          - { name: macos, os: macos-15 }
+          # One Mac builds the universal app (arm64 and x86_64). macOS 26's image: Parallax's plugins use its SDK
+          # (NSGlassEffectView needs Xcode 26).
+          - { name: macos, os: macos-26 }
           - { name: windows, os: windows-2025 }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
