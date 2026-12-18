@@ -4,7 +4,7 @@
 #![cfg(unix)]
 
 use futures_util::{SinkExt, StreamExt};
-use seesaw_session::{Backend, Input, Link, LinkState, On, Output, Tuning, open};
+use scute_session::{Backend, Input, Link, LinkState, On, Output, Tuning, open};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -210,10 +210,7 @@ async fn data(mut ws: WebSocketStream<UnixStream>, seen: Arc<Mutex<Seen>>) {
 }
 
 fn socket(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!(
-        "seesaw-fake-rex-{}-{name}.sock",
-        std::process::id()
-    ))
+    std::env::temp_dir().join(format!("scute-fake-rex-{}-{name}.sock", std::process::id()))
 }
 
 fn wait_for(link: &Link, want: &LinkState) {

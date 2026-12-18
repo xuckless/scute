@@ -5,11 +5,11 @@ use parallax::gpui::{
     AnyElement, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
-use seesaw_config::Roles;
-use seesaw_config::see::Kind;
+use scute_config::Roles;
+use scute_config::see::Kind;
 
 /// A diff line's first characters and the colour it wears. The first that matches wins; plain lines are `ink`.
-const MARKS: &[(&str, fn(&Roles) -> seesaw_config::Rgb)] = &[
+const MARKS: &[(&str, fn(&Roles) -> scute_config::Rgb)] = &[
     ("+++", |r| r.ink2),
     ("---", |r| r.ink2),
     ("@@", |r| r.cyan),

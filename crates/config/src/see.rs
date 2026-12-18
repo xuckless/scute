@@ -1,4 +1,4 @@
-//! OSC 7337, Seesaw's own sequence: "show this here". `see` (the host helper) writes it; the app reads it.
+//! OSC 7337, Scute's own sequence: "show this here". `see` (the host helper) writes it; the app reads it.
 //! `ESC ] 7337 ; key=value:key=value ST`, the field list OSC 7501 uses; text values are base64, so they never
 //! hold `:`. Unknown keys are ignored, so later versions can add them. Also the pure half of the inlays: tables
 //! (csv, tsv, json) parsed and sorted, a command's flags read and rewritten.

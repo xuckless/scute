@@ -1,5 +1,5 @@
 // material prelude 1
-// Seesaw's frame: a slow cloud field (domain-warped fractal noise) drawn two ways. Where it is thin it is an ordered
+// Scute's frame: a slow cloud field (domain-warped fractal noise) drawn two ways. Where it is thin it is an ordered
 // dither (Bayer 8 x 8); where it is dense it turns into ASCII, a ramp of 5 x 6 pixel glyphs. Every dot and glyph pixel
 // is a whole block of device pixels and the field is sampled once per block, so nothing is smeared at any scale; the
 // field moves in whole steps of time, so it ticks like a display instead of blurring.

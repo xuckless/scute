@@ -11,7 +11,7 @@ done | grep -v '(/' | sort -u > "$tmp"
 {
   echo "# Third-party crates"
   echo
-  echo "Made by scripts/third-party.sh from the lockfile. Seesaw's own crates are left out. Each crate's licence text"
+  echo "Made by scripts/third-party.sh from the lockfile. Scute's own crates are left out. Each crate's licence text"
   echo "comes with its source on crates.io. Where a crate offers a choice (\`A OR B\`) we take the permissive one."
   echo "Crates under MPL-2.0 are used unmodified, as they come from crates.io."
   echo

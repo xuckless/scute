@@ -1,20 +1,20 @@
 [package]
-name = "seesaw-kit"
-description = "Seesaw's shell kit: what a host has, installing Starship and Sheldon, and one-click agent setup"
+name = "scute-kit"
+description = "Scute's shell kit: what a host has, installing Starship and Sheldon, and one-click agent setup"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
 log = "0.4"
-seesaw-config = { path = "../config" }
+scute-config = { path = "../config" }
 serde_json = "1"
 sha2 = "0.10"
 
 [dev-dependencies]
 portable-pty = "0.9.0"
-seesaw-session = { path = "../session" }
-seesaw-vt = { path = "../vt" }
+scute-session = { path = "../session" }
+scute-vt = { path = "../vt" }
 
 [lints]
 workspace = true

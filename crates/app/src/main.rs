@@ -1,15 +1,15 @@
-//! Seesaw: a terminal for more than text.
+//! Scute: a terminal for more than text.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-use seesaw::args::{self, Parsed};
+use scute::args::{self, Parsed};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
 
-/// A log file past this many bytes is moved to `seesaw.log.1` (one old file is kept) when the app starts.
+/// A log file past this many bytes is moved to `scute.log.1` (one old file is kept) when the app starts.
 const LOG_LIMIT: u64 = 2 * 1024 * 1024;
 
-/// Where logs go: the state folder of the OS (`$XDG_STATE_HOME/seesaw`, the Library's Logs, `%LOCALAPPDATA%`).
+/// Where logs go: the state folder of the OS (`$XDG_STATE_HOME/scute`, the Library's Logs, `%LOCALAPPDATA%`).
 fn state_dir() -> Option<PathBuf> {
     let var = |v: &str| {
         std::env::var_os(v)
@@ -24,17 +24,17 @@ fn state_dir() -> Option<PathBuf> {
     } else {
         var("XDG_STATE_HOME").or_else(|| home().map(|h| h.join(".local/state")))?
     };
-    Some(dir.join("seesaw"))
+    Some(dir.join("scute"))
 }
 
-/// Opens `seesaw.log` for appending after moving a big one aside; `None` when there is nowhere to write.
+/// Opens `scute.log` for appending after moving a big one aside; `None` when there is nowhere to write.
 fn log_file() -> Option<File> {
     let dir = state_dir()?;
     std::fs::create_dir_all(&dir).ok()?;
-    let path = dir.join("seesaw.log");
+    let path = dir.join("scute.log");
     if std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_LIMIT) {
         // A failed move only means the log keeps growing until the next start.
-        let _ = std::fs::rename(&path, dir.join("seesaw.log.1"));
+        let _ = std::fs::rename(&path, dir.join("scute.log.1"));
     }
     OpenOptions::new().create(true).append(true).open(path).ok()
 }
@@ -56,7 +56,7 @@ impl Write for Tee {
 fn main() -> Result<(), parallax::platform::Error> {
     let launch = match args::parse(std::env::args().skip(1)) {
         Ok(Parsed::Version) => {
-            println!("seesaw {}", env!("CARGO_PKG_VERSION"));
+            println!("scute {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
         Ok(Parsed::Help) => {
@@ -65,7 +65,7 @@ fn main() -> Result<(), parallax::platform::Error> {
         }
         Ok(Parsed::Run(launch)) => launch,
         Err(complaint) => {
-            eprintln!("seesaw: {complaint} (seesaw --help)");
+            eprintln!("scute: {complaint} (scute --help)");
             std::process::exit(2);
         }
     };
@@ -74,8 +74,10 @@ fn main() -> Result<(), parallax::platform::Error> {
         *l = launch;
     }
 
+    // Before the log file makes today's state folder: folders of the app's former name move first.
+    let moved = scute_config::store::move_former_folders();
     let mut logger = env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("warn,seesaw=info"),
+        env_logger::Env::default().default_filter_or("warn,scute=info"),
     );
     if let Some(file) = log_file() {
         logger.target(env_logger::Target::Pipe(Box::new(Tee(file))));
@@ -90,6 +92,9 @@ fn main() -> Result<(), parallax::platform::Error> {
         );
         usual(info);
     }));
-    log::info!("seesaw {} starts", env!("CARGO_PKG_VERSION"));
-    parallax::run(seesaw::shell::open)
+    log::info!("scute {} starts", env!("CARGO_PKG_VERSION"));
+    for m in moved {
+        log::info!("{m}");
+    }
+    parallax::run(scute::shell::open)
 }

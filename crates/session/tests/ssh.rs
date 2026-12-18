@@ -3,7 +3,7 @@
 
 #![cfg(unix)]
 
-use seesaw_session::{host_of, reach};
+use scute_session::{host_of, reach};
 use std::os::unix::fs::PermissionsExt;
 
 /// The fake: `ssh <opts> deny ...` fails as a refused key would; the socket query prints a path; `-N -L local:remote`
@@ -19,7 +19,7 @@ esac
 
 #[test]
 fn reaches_through_a_fake_ssh() {
-    let dir = std::env::temp_dir().join(format!("seesaw-fake-ssh-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("scute-fake-ssh-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("dir");
     let ssh = dir.join("ssh");
     std::fs::write(&ssh, FAKE).expect("fake ssh");
@@ -34,7 +34,7 @@ fn reaches_through_a_fake_ssh() {
     // The socket carries the endpoint's hash, so lookalike hosts never share one.
     let ok_name = ok.to_string_lossy();
     assert!(
-        ok_name.contains("/seesaw/me-box.") && ok_name.ends_with(".sock"),
+        ok_name.contains("/scute/me-box.") && ok_name.ends_with(".sock"),
         "{ok:?}"
     );
     let no = reach("ssh://user@deny", 3000).expect_err("refused");

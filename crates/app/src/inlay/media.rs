@@ -13,8 +13,8 @@ use parallax_inlay::{Inlay, NativeObject};
 use parallax_inlay_video::{
     PlaybackStatus, VideoFit, VideoPlayer, VideoPlayerCommand, VideoPlayerEvent, VideoView,
 };
-use seesaw_config::InlayUi;
-use seesaw_config::see::{Kind, Show, clock, seconds};
+use scute_config::InlayUi;
+use scute_config::see::{Kind, Show, clock, seconds};
 use std::cell::Cell;
 use std::rc::Rc;
 

@@ -87,5 +87,5 @@ jobs:
         run: |
           rm -f dist/SHA256SUMS
           (cd dist && sha256sum -- * > SHA256SUMS)
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Seesaw ${GITHUB_REF_NAME#v}" --notes "Draft. See CHANGELOG.md."
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Scute ${GITHUB_REF_NAME#v}" --notes "Draft. See CHANGELOG.md."
           gh release upload "$GITHUB_REF_NAME" dist/* --clobber

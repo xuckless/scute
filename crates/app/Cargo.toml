@@ -1,20 +1,20 @@
 [package]
-name = "seesaw"
+name = "scute"
 description = "A terminal for more than text"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "seesaw"
+name = "scute"
 path = "src/main.rs"
 
 [dependencies]
 parallax = { version = "0.10", features = ["inspector"] }
-seesaw-config = { path = "../config" }
-seesaw-session = { path = "../session" }
-seesaw-kit = { path = "../kit" }
-seesaw-vt = { path = "../vt" }
+scute-config = { path = "../config" }
+scute-session = { path = "../session" }
+scute-kit = { path = "../kit" }
+scute-vt = { path = "../vt" }
 async-channel = "2.5"
 env_logger = "0.11"
 log = "0.4"

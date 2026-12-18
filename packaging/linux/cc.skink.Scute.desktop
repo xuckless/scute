@@ -1,17 +1,17 @@
 [Desktop Entry]
 Type=Application
-Name=Seesaw
+Name=Scute
 GenericName=Terminal
 Comment=A terminal for more than text
-Exec=seesaw %F
-Icon=dev.seesaw.Seesaw
+Exec=scute %F
+Icon=cc.skink.Scute
 Terminal=false
 Categories=System;TerminalEmulator;
 Keywords=terminal;shell;console;command;
-StartupWMClass=dev.seesaw.Seesaw
+StartupWMClass=cc.skink.Scute
 StartupNotify=true
 Actions=new-window;
 
 [Desktop Action new-window]
 Name=New window
-Exec=seesaw
+Exec=scute

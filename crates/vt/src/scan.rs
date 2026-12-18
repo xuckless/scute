@@ -1,7 +1,7 @@
-//! Pulls the sequences Seesaw acts on out of a terminal byte stream, wherever the chunks break.
+//! Pulls the sequences Scute acts on out of a terminal byte stream, wherever the chunks break.
 //! Everything else passes through untouched, in order, for libghostty.
 
-/// A sequence Seesaw reads.
+/// A sequence Scute reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// Rex's own message (`ESC _ rex1;<nonce>;<json> ESC \`), JSON body. Only with the stream's nonce.
@@ -21,9 +21,9 @@ pub enum Kind {
 /// Whether libghostty also gets the sequence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Route {
-    /// Only Seesaw reads it.
+    /// Only Scute reads it.
     Own,
-    /// Seesaw reads it and libghostty gets it as well (it keeps its own prompt marks).
+    /// Scute reads it and libghostty gets it as well (it keeps its own prompt marks).
     Tee,
 }
 

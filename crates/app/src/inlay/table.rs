@@ -12,7 +12,7 @@ use parallax::gpui::{
 };
 use parallax::icons::icon;
 use parallax_charts::LineChart;
-use seesaw_config::see::{Kind, Show, Table};
+use scute_config::see::{Kind, Show, Table};
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
@@ -297,7 +297,7 @@ mod tests {
 
     #[test]
     fn a_folder_lists_its_least_names_to_the_cap() {
-        let dir = std::env::temp_dir().join(format!("seesaw-files-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("scute-files-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         for name in ["e", "b", "d", "a", "c"] {

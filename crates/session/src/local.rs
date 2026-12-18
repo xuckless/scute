@@ -2,7 +2,7 @@
 
 use crate::{Answers, Error, IN_CAP, Input, OUT_CAP, Output, Pane};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
-use seesaw_config::store::{KIT_BIN, KIT_DIR, KIT_ENV, KIT_ON, data_dir};
+use scute_config::store::{KIT_BIN, KIT_DIR, KIT_ENV, KIT_ON, data_dir};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::RecvTimeoutError;
@@ -16,7 +16,7 @@ fn pty_err(e: impl std::fmt::Display) -> Error {
     Error::Pty(e.to_string())
 }
 
-/// Our shell integrations (data/shell), each written under `<data>/seesaw/shell` at these paths, and how Seesaw gets
+/// Our shell integrations (data/shell), each written under `<data>/scute/shell` at these paths, and how Scute gets
 /// each shell to read its file without touching any of the person's own: zsh through ZDOTDIR (whose .zshenv puts
 /// theirs back), bash through `--rcfile` (which reads ~/.bashrc first), fish and nushell through XDG_DATA_DIRS
 /// (vendor folders they read at start; the scripts take our folders out again).
@@ -30,33 +30,33 @@ const SHELLS: [(&str, Inject, &[(&str, &str)]); 4] = [
                 include_str!("../../../data/shell/zsh/.zshenv"),
             ),
             (
-                "zsh/seesaw.zsh",
-                include_str!("../../../data/shell/zsh/seesaw.zsh"),
+                "zsh/scute.zsh",
+                include_str!("../../../data/shell/zsh/scute.zsh"),
             ),
         ],
     ),
     (
         "bash",
-        Inject::RcFile("bash/seesaw.bash"),
+        Inject::RcFile("bash/scute.bash"),
         &[(
-            "bash/seesaw.bash",
-            include_str!("../../../data/shell/bash/seesaw.bash"),
+            "bash/scute.bash",
+            include_str!("../../../data/shell/bash/scute.bash"),
         )],
     ),
     (
         "fish",
         Inject::DataDirs,
         &[(
-            "fish/vendor_conf.d/seesaw.fish",
-            include_str!("../../../data/shell/fish/vendor_conf.d/seesaw.fish"),
+            "fish/vendor_conf.d/scute.fish",
+            include_str!("../../../data/shell/fish/vendor_conf.d/scute.fish"),
         )],
     ),
     (
         "nu",
         Inject::DataDirs,
         &[(
-            "nushell/vendor/autoload/seesaw.nu",
-            include_str!("../../../data/shell/nushell/vendor/autoload/seesaw.nu"),
+            "nushell/vendor/autoload/scute.nu",
+            include_str!("../../../data/shell/nushell/vendor/autoload/scute.nu"),
         )],
     ),
 ];
@@ -64,27 +64,27 @@ const SHELLS: [(&str, Inject, &[(&str, &str)]); 4] = [
 /// How a shell is made to read our file.
 #[derive(Clone, Copy)]
 enum Inject {
-    /// ZDOTDIR on this folder; the person's own ZDOTDIR rides along in SEESAW_ZDOTDIR.
+    /// ZDOTDIR on this folder; the person's own ZDOTDIR rides along in SCUTE_ZDOTDIR.
     ZDotDir(&'static str),
     /// `--rcfile` on this file, when the shell was started with no arguments of its own.
     RcFile(&'static str),
-    /// Our folder (and the shell setup's, when on) first in XDG_DATA_DIRS, named in SEESAW_XDG_DIR.
+    /// Our folder (and the shell setup's, when on) first in XDG_DATA_DIRS, named in SCUTE_XDG_DIR.
     DataDirs,
 }
 
 /// Every local shell's environment. TERM stays what libghostty answers to.
-/// LC_TERMINAL rides over ssh (servers accept LC_* by default), so `see --init`'s line knows Seesaw there too.
+/// LC_TERMINAL rides over ssh (servers accept LC_* by default), so `see --init`'s line knows Scute there too.
 const ENV: [(&str, &str); 7] = [
     ("TERM", "xterm-256color"),
     ("COLORTERM", "truecolor"),
-    ("TERM_PROGRAM", "Seesaw"),
+    ("TERM_PROGRAM", "Scute"),
     ("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION")),
-    ("SEESAW", "1"),
-    ("LC_TERMINAL", "Seesaw"),
+    ("SCUTE", "1"),
+    ("LC_TERMINAL", "Scute"),
     ("LC_TERMINAL_VERSION", env!("CARGO_PKG_VERSION")),
 ];
 
-/// Folders under `<data>/seesaw`: the integrations, the `see` helper, Seesaw's shell setup (Starship and Sheldon,
+/// Folders under `<data>/scute`: the integrations, the `see` helper, Scute's shell setup (Starship and Sheldon,
 /// written by the app; on while `kit/on` exists) and its binaries.
 const SHELL_DIR: &str = "shell";
 const BIN_DIR: &str = "bin";
@@ -92,7 +92,7 @@ const SEE: &str = if cfg!(windows) { "see.exe" } else { "see" };
 /// XDG_DATA_DIRS when unset, per the XDG base directory spec.
 const XDG_DEFAULT: &str = "/usr/local/share:/usr/share";
 
-/// Writes every shell integration under `<data>/seesaw/shell` (where a shell Seesaw doesn't start, such as Rex's or
+/// Writes every shell integration under `<data>/scute/shell` (where a shell Scute doesn't start, such as Rex's or
 /// one over ssh, sources it from: `see --init <shell>`) and gives that folder; `None` when it can't be written.
 pub fn install() -> Option<PathBuf> {
     let root = data_dir()?.join(SHELL_DIR);
@@ -122,7 +122,7 @@ pub fn install_zsh() -> Option<PathBuf> {
 }
 
 /// Copies the `see` built beside this program (the app's folder, or cargo's target folder in development) into
-/// `<data>/seesaw/bin` when it is missing or older, and gives that folder; `None` when there is no `see` to copy.
+/// `<data>/scute/bin` when it is missing or older, and gives that folder; `None` when there is no `see` to copy.
 fn install_see(data: &Path) -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let here = exe.parent()?;
@@ -159,7 +159,7 @@ fn integrate(cmd: &mut CommandBuilder) {
         for (k, v) in KIT_ENV {
             cmd.env(k, kit.join(v));
         }
-        cmd.env("SEESAW_KIT", "1");
+        cmd.env("SCUTE_KIT", "1");
     }
     let old = std::env::var_os("PATH").unwrap_or_default();
     if let Ok(joined) = std::env::join_paths(path.into_iter().chain(std::env::split_paths(&old))) {
@@ -179,7 +179,7 @@ fn integrate(cmd: &mut CommandBuilder) {
     match *inject {
         Inject::ZDotDir(dir) => {
             if let Ok(own) = std::env::var("ZDOTDIR") {
-                cmd.env("SEESAW_ZDOTDIR", own);
+                cmd.env("SCUTE_ZDOTDIR", own);
             }
             cmd.env("ZDOTDIR", root.join(dir));
         }
@@ -196,7 +196,7 @@ fn integrate(cmd: &mut CommandBuilder) {
             let all = ours.iter().cloned().chain(std::env::split_paths(&theirs));
             if let (Ok(all), Ok(ours)) = (std::env::join_paths(all), std::env::join_paths(&ours)) {
                 cmd.env("XDG_DATA_DIRS", all);
-                cmd.env("SEESAW_XDG_DIR", ours);
+                cmd.env("SCUTE_XDG_DIR", ours);
             }
         }
     }
@@ -219,13 +219,13 @@ pub fn open(
     let shell = command
         .first()
         .cloned()
-        .unwrap_or_else(seesaw_config::store::default_shell);
+        .unwrap_or_else(scute_config::store::default_shell);
     let mut cmd = CommandBuilder::new(shell);
     cmd.args(command.iter().skip(1));
     match cwd.filter(|d| d.is_dir()) {
         Some(dir) => cmd.cwd(dir),
         None => {
-            if let Some(home) = seesaw_config::store::home_dir() {
+            if let Some(home) = scute_config::store::home_dir() {
                 cmd.cwd(home);
             }
         }
@@ -260,7 +260,7 @@ pub fn open(
     let (ptx, prx) = std::sync::mpsc::sync_channel::<FromPty>(OUT_CAP);
     let read_tx = ptx.clone();
     std::thread::Builder::new()
-        .name("seesaw-pty-read".into())
+        .name("scute-pty-read".into())
         .spawn(move || {
             let mut buf = vec![0u8; 64 * 1024];
             loop {
@@ -278,13 +278,13 @@ pub fn open(
             }
         })?;
     std::thread::Builder::new()
-        .name("seesaw-pty-wait".into())
+        .name("scute-pty-wait".into())
         .spawn(move || {
             let code = child.wait().ok().map(|s| s.exit_code() as i32);
             let _ = ptx.send(FromPty::Exited(code));
         })?;
     std::thread::Builder::new()
-        .name("seesaw-pty-out".into())
+        .name("scute-pty-out".into())
         .spawn(move || {
             let mut phase = Phase::Running;
             let code = loop {
@@ -321,7 +321,7 @@ pub fn open(
         })?;
 
     std::thread::Builder::new()
-        .name("seesaw-pty-write".into())
+        .name("scute-pty-write".into())
         .spawn(move || {
             while let Ok(input) = in_rx.recv_blocking() {
                 let ok = match input {

@@ -1,5 +1,5 @@
-//! Seesaw's design as data: themes (nine colours), the interface (`ui.json`), commands and trust rules.
-//! `Theme::roles` turns nine colours into every colour the interface uses; it is a port of seesaw's
+//! Scute's design as data: themes (nine colours), the interface (`ui.json`), commands and trust rules.
+//! `Theme::roles` turns nine colours into every colour the interface uses; it is a port of scute's
 //! `derive.ts` (the-wallpaper-project, src/seesaw) and must give the same answers (tests/roles.golden.json).
 
 pub mod see;
@@ -935,7 +935,7 @@ pub struct Restore {
     pub every: u64,
 }
 
-/// How Seesaw talks to Rex (`crates/session`).
+/// How Scute talks to Rex (`crates/session`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RexUi {
@@ -1652,7 +1652,7 @@ pub struct Icons {
     pub draw: BTreeMap<String, String>,
 }
 
-/// `shell.json`: the shell kit Seesaw offers (Starship, Sheldon, plugins), pinned, and the words the offer uses.
+/// `shell.json`: the shell kit Scute offers (Starship, Sheldon, plugins), pinned, and the words the offer uses.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShellKit {
@@ -1661,10 +1661,10 @@ pub struct ShellKit {
     pub card: KitCard,
     /// What each found thing is called, by its id (`ohMyZsh`, `starship`…).
     pub names: BTreeMap<String, String>,
-    /// The prompt Starship draws: `auto` (the Oh My Zsh theme found, if we have its twin, else `seesaw`), `seesaw`
+    /// The prompt Starship draws: `auto` (the Oh My Zsh theme found, if we have its twin, else `scute`), `scute`
     /// (`prompt` and `palette` below, coloured by the theme) or a preset in `data/shell/starship` (`agnoster`).
     pub preset: String,
-    /// Starship modules in the order the `seesaw` prompt shows them.
+    /// Starship modules in the order the `scute` prompt shows them.
     pub prompt: Vec<String>,
     /// Starship's colours by part, each a role name (`accent`, `red`…) from the current theme.
     pub palette: BTreeMap<String, String>,

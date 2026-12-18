@@ -2,7 +2,7 @@
 //! scratch home. Each test file is its own program, so the environment each sets is its own.
 #![allow(dead_code)]
 
-use seesaw_session::{Backend, Input, Output};
+use scute_session::{Backend, Input, Output};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -35,7 +35,7 @@ pub const HOMES: &[(&str, &[(&str, &str)], bool)] = &[
 /// Starts `zsh` in the process's current environment and returns how long the first prompt took and everything shown
 /// up to the probe's answer.
 pub fn start(probe: &str) -> (Duration, String) {
-    let pane = seesaw_session::open(
+    let pane = scute_session::open(
         &Backend::Local {
             cwd: None,
             command: vec!["zsh".into()],
@@ -93,7 +93,7 @@ pub fn use_home(root: &Path, name: &str) -> PathBuf {
         ] {
             std::env::set_var(k, home.join(sub));
         }
-        for k in ["ZDOTDIR", "SEESAW_ZDOTDIR", "SEESAW_KIT", "STARSHIP_CONFIG"] {
+        for k in ["ZDOTDIR", "SCUTE_ZDOTDIR", "SCUTE_KIT", "STARSHIP_CONFIG"] {
             std::env::remove_var(k);
         }
     }

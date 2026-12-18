@@ -1,4 +1,4 @@
-use seesaw_config::{Allow, Design, Field, FieldOverride, RAMPS, Rgb, contrast};
+use scute_config::{Allow, Design, Field, FieldOverride, RAMPS, Rgb, contrast};
 
 #[test]
 fn roles_match_derive_ts() {
@@ -70,11 +70,11 @@ fn trust_overrides_per_host() {
         "controls":"click","follow_links":"click","clipboard_write":"show","clipboard_read":"never","hosts":{"lab":{"web_pages":"show"},"prod":{"local_files":"never"}}}"#;
     let d = Design::defaults().unwrap();
     let design = Design::parse(
-        seesaw_config::DEFAULT_THEMES,
-        seesaw_config::DEFAULT_UI,
-        seesaw_config::DEFAULT_COMMANDS,
+        scute_config::DEFAULT_THEMES,
+        scute_config::DEFAULT_UI,
+        scute_config::DEFAULT_COMMANDS,
         trust,
-        seesaw_config::DEFAULT_ICONS,
+        scute_config::DEFAULT_ICONS,
     )
     .unwrap();
     let rows = [
@@ -94,11 +94,11 @@ fn trust_overrides_per_host() {
     let typo = trust.replace("\"web_pages\":\"show\"", "\"web_page\":\"show\"");
     assert!(
         Design::parse(
-            seesaw_config::DEFAULT_THEMES,
-            seesaw_config::DEFAULT_UI,
-            seesaw_config::DEFAULT_COMMANDS,
+            scute_config::DEFAULT_THEMES,
+            scute_config::DEFAULT_UI,
+            scute_config::DEFAULT_COMMANDS,
             &typo,
-            seesaw_config::DEFAULT_ICONS,
+            scute_config::DEFAULT_ICONS,
         )
         .is_err(),
         "a misspelt rule is an error, not ignored"
@@ -107,7 +107,7 @@ fn trust_overrides_per_host() {
 
 #[test]
 fn chords_parse() {
-    use seesaw_config::{Chord, Platform::*};
+    use scute_config::{Chord, Platform::*};
     let c = |ctrl, shift, alt, super_, key: &str| {
         Some(Chord {
             ctrl,
@@ -172,7 +172,7 @@ fn chords_parse() {
 
 #[test]
 fn bundled_keys_are_distinct() {
-    for platform in [seesaw_config::Platform::Mac, seesaw_config::Platform::Other] {
+    for platform in [scute_config::Platform::Mac, scute_config::Platform::Other] {
         let (chords, bad) = Design::defaults().unwrap().ui.chords(platform);
         assert!(bad.is_empty(), "{bad:?}");
         for (i, (a, x)) in chords.iter().enumerate() {
@@ -185,7 +185,7 @@ fn bundled_keys_are_distinct() {
 
 #[test]
 fn see_round_trips() {
-    use seesaw_config::see::{Kind, Show};
+    use scute_config::see::{Kind, Show};
     let show = Show {
         kind: Kind::Image,
         src: "/tmp/a:b é.png".into(),
@@ -238,7 +238,7 @@ fn see_round_trips() {
 
 #[test]
 fn see_rewrites_flags() {
-    use seesaw_config::see::{Kind, Show};
+    use scute_config::see::{Kind, Show};
     let at = |argv: &[&str]| Show {
         kind: Kind::Image,
         src: String::new(),
@@ -452,10 +452,10 @@ fn the_program_a_command_line_runs() {
 /// Every shipped mark has a name, a view box, a brand colour and a source with its licence.
 #[test]
 fn every_mark_is_whole() {
-    let marks = seesaw_config::marks();
+    let marks = scute_config::marks();
     assert!(marks.len() >= 200);
     for m in marks {
-        assert!(seesaw_config::Rgb::parse(&m.colour).is_some(), "{}", m.name);
+        assert!(scute_config::Rgb::parse(&m.colour).is_some(), "{}", m.name);
         assert!(m.svg().is_some() && !m.view.is_empty(), "{}", m.name);
         assert!(
             !m.from.is_empty() && !m.licence.is_empty() && !m.label.is_empty(),

@@ -4,7 +4,7 @@
 use parallax::gpui::{
     AnyElement, Image, ImageFormat, IntoElement, ObjectFit, Pixels, Styled, StyledImage, img, px,
 };
-use seesaw_vt::{Picture, Term};
+use scute_vt::{Picture, Term};
 use std::collections::HashMap;
 use std::sync::Arc;
 

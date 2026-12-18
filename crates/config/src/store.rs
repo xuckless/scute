@@ -134,7 +134,7 @@ pub fn home_dir() -> Option<PathBuf> {
 }
 
 /// Where each kind of file goes: (XDG variable, folder under home when it isn't set, Windows variable). One row per
-/// kind; the app's own folder is `seesaw` inside it.
+/// kind; the app's own folder is `scute` inside it.
 const FOLDERS: [(&str, &str, &str); 4] = [
     ("XDG_CONFIG_HOME", ".config", "APPDATA"),
     ("XDG_DATA_HOME", ".local/share", "LOCALAPPDATA"),
@@ -149,15 +149,61 @@ fn folder(row: usize) -> Option<PathBuf> {
     } else {
         var(xdg).or_else(|| home_dir().map(|h| h.join(under_home)))
     };
-    base.map(|d| d.join("seesaw"))
+    base.map(|d| d.join("scute"))
 }
 
-/// The app's config folder: `$XDG_CONFIG_HOME/seesaw`, `~/.config/seesaw`, or `%APPDATA%\seesaw`.
+/// The names this app's folders had before, newest first: each is moved to `scute` once, when `scute` isn't there yet.
+const FORMER: &[&str] = &["seesaw"];
+
+/// Moves the folders of an older name to today's, once, before anything reads them; what moved, for the log.
+pub fn move_former_folders() -> Vec<String> {
+    (0..FOLDERS.len())
+        .filter_map(|row| {
+            let now = folder(row)?;
+            move_former(now.parent()?, now.file_name()?.to_str()?)
+        })
+        .collect()
+}
+
+/// Under `base`, moves the first former name's folder to `name` when only the former exists. Sheldon keeps absolute
+/// paths into its data folder (its lock file and the script it writes), so those are rewritten to the new place.
+pub fn move_former(base: &Path, name: &str) -> Option<String> {
+    let new = base.join(name);
+    let old = FORMER.iter().map(|f| base.join(f)).find(|o| o.is_dir())?;
+    if new.exists() {
+        return None;
+    }
+    if let Err(e) = std::fs::rename(&old, &new) {
+        return Some(format!(
+            "{} could not move to {}: {e}",
+            old.display(),
+            new.display()
+        ));
+    }
+    let (from, to) = (old.to_string_lossy(), new.to_string_lossy());
+    for dir in KIT_ENV.iter().map(|(_, d)| new.join(KIT_DIR).join(d)) {
+        for file in std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+        {
+            if let Ok(text) = std::fs::read_to_string(&file)
+                && text.contains(&*from)
+            {
+                let _ = write_atomic(&file, text.replace(&*from, &to).as_bytes());
+            }
+        }
+    }
+    Some(format!("{} moved to {}", old.display(), new.display()))
+}
+
+/// The app's config folder: `$XDG_CONFIG_HOME/scute`, `~/.config/scute`, or `%APPDATA%\scute`.
 pub fn config_dir() -> Option<PathBuf> {
     folder(0)
 }
 
-/// `$XDG_DATA_HOME/seesaw`, `~/.local/share/seesaw`, or `%LOCALAPPDATA%\seesaw`.
+/// `$XDG_DATA_HOME/scute`, `~/.local/share/scute`, or `%LOCALAPPDATA%\scute`.
 pub fn data_dir() -> Option<PathBuf> {
     folder(1)
 }
@@ -173,12 +219,12 @@ pub const KIT_ENV: [(&str, &str); 3] = [
     ("SHELDON_DATA_DIR", "sheldon-data"),
 ];
 
-/// `$XDG_STATE_HOME/seesaw`, `~/.local/state/seesaw`, or `%LOCALAPPDATA%\seesaw`.
+/// `$XDG_STATE_HOME/scute`, `~/.local/state/scute`, or `%LOCALAPPDATA%\scute`.
 pub fn state_dir() -> Option<PathBuf> {
     folder(2)
 }
 
-/// `$XDG_CACHE_HOME/seesaw`, `~/.cache/seesaw`, or `%LOCALAPPDATA%\seesaw`.
+/// `$XDG_CACHE_HOME/scute`, `~/.cache/scute`, or `%LOCALAPPDATA%\scute`.
 pub fn cache_dir() -> Option<PathBuf> {
     folder(3)
 }

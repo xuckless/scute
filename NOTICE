@@ -1,5 +1,5 @@
-Seesaw
-Copyright 2026 the Seesaw authors. Licensed under the Apache License, Version 2.0.
+Scute
+Copyright 2026 the Scute authors. Licensed under the Apache License, Version 2.0.
 
 Bundled third-party work:
 
@@ -10,8 +10,8 @@ Bundled third-party work:
 | Geist Plus Rounded (cut from the owner's Geist Plus) | assets/fonts/GeistPlusRounded-*.ttf | SIL OFL 1.1, assets/fonts/GeistPlus-OFL.txt |
 | Symbols Nerd Font Mono | assets/fonts/SymbolsNerdFontMono-Regular.ttf | MIT, assets/fonts/NerdFonts-Symbols-LICENSE.txt |
 | Sprite glyphs (box drawing, blocks, sextants, braille, Powerline, corner triangles) and cell metrics rules, ported from Ghostty `src/font/sprite/draw/*.zig` and `src/font/Metrics.zig` | crates/app/src/sprites.rs, crates/app/src/metrics.rs | MIT, licenses/Ghostty-LICENSE.txt |
-| Seesaw Emoji (Noto Color Emoji 2.051, CBDT build, renamed; Google) | assets/fonts/SeesawEmoji.ttf | SIL OFL 1.1, assets/fonts/SeesawEmoji-OFL.txt |
-| Seesaw's colour roles (`derive.ts` of the seesaw web design, ported to `crates/config/src/lib.rs`, `design/roles.json`) | crates/config | Apache-2.0 (ours) |
+| Scute Emoji (Noto Color Emoji 2.051, CBDT build, renamed; Google) | assets/fonts/ScuteEmoji.ttf | SIL OFL 1.1, assets/fonts/ScuteEmoji-OFL.txt |
+| Scute's colour roles (`derive.ts` of the scute web design, ported to `crates/config/src/lib.rs`, `design/roles.json`) | crates/config | Apache-2.0 (ours) |
 | The skink icon (the owner's own work) | data/apps/skink.svg | Apache-2.0 (ours) |
 | The placeholder app icon: our `terminal` icon on the xuckless ground | packaging/linux/icons | Apache-2.0 (ours) |
 
@@ -33,7 +33,7 @@ CC0, MIT, Apache-2.0, BSD, ISC, Unlicense and CC-BY marks and take nothing under
 no-derivatives or custom terms (those programs fall back to devicon 2.18.0, MIT, https://devicon.dev, or to our own
 glyph). Not shipped for that reason: webpack, Vue, Sass, Ruby, PHP, Rust, R, Jenkins, Neovim (simple-icons' copies;
 devicon's are used), Zig, Make, Emacs, Fish, GnuPG, Pandoc, Snap, Debian and Fedora (simple-icons' copies), age.
-CC-BY marks: see each row's `from` for the title to credit. Every mark is a trademark of its owner. Seesaw shows a mark
+CC-BY marks: see each row's `from` for the title to credit. Every mark is a trademark of its owner. Scute shows a mark
 only to say which program is running in a tab; this implies no endorsement. The Claude Code mark is Anthropic's.
 
 Linked in, from source:
@@ -49,13 +49,13 @@ Crates under MPL-2.0 (`option-ext`, `dwrote`) are used as they come from crates.
 choice of licences is used under its permissive one (`self_cell` under Apache-2.0, `r-efi` under MIT or Apache-2.0).
 
 Used at run time from the system, not bundled: GStreamer (LGPL-2.1+), WPE WebKit (LGPL-2.1+ and BSD-2-Clause), PDFium
-(BSD-3-Clause and Apache-2.0), bubblewrap (LGPL-2.0+). They are opened with `dlopen`, never linked into Seesaw.
+(BSD-3-Clause and Apache-2.0), bubblewrap (LGPL-2.0+). They are opened with `dlopen`, never linked into Scute.
 
 Installed on the person's click (downloaded at a pinned version and checked against its sha256, not bundled):
 
 | What | Where | Licence |
 |---|---|---|
-| Starship 1.28.0 | `$XDG_DATA_HOME/seesaw/kit/bin/starship` (data/shell.json) | ISC, licenses/Starship-LICENSE.txt |
-| Sheldon 0.8.6 | `$XDG_DATA_HOME/seesaw/kit/bin/sheldon` (data/shell.json) | Apache-2.0 or MIT, licenses/Sheldon-LICENSE-APACHE.txt, licenses/Sheldon-LICENSE-MIT.txt |
-| skink 1.4.3 (the owner's editor; never installed over one already on PATH) | `$XDG_DATA_HOME/seesaw/kit/bin/skink` (data/shell.json) | Apache-2.0 or MIT, its release archive carries both |
+| Starship 1.28.0 | `$XDG_DATA_HOME/scute/kit/bin/starship` (data/shell.json) | ISC, licenses/Starship-LICENSE.txt |
+| Sheldon 0.8.6 | `$XDG_DATA_HOME/scute/kit/bin/sheldon` (data/shell.json) | Apache-2.0 or MIT, licenses/Sheldon-LICENSE-APACHE.txt, licenses/Sheldon-LICENSE-MIT.txt |
+| skink 1.4.3 (the owner's editor; never installed over one already on PATH) | `$XDG_DATA_HOME/scute/kit/bin/skink` (data/shell.json) | Apache-2.0 or MIT, its release archive carries both |
 | zsh-autosuggestions, zsh-syntax-highlighting, fzf-tab (loaded by Sheldon from GitHub) | Sheldon's data folder | MIT, BSD-3-Clause, MIT |

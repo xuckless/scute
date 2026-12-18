@@ -1,11 +1,11 @@
 #![cfg(unix)]
 //! The shell kit end to end, the way the app runs it: install into a scratch data folder through the public API, then
 //! start `zsh` through the session crate (same environment and ZDOTDIR wrapper as a pane) in each kind of home and
-//! read what it shows. Needs the network and zsh, git and curl: `cargo test -p seesaw-kit --test pipeline -- --ignored
+//! read what it shows. Needs the network and zsh, git and curl: `cargo test -p scute-kit --test pipeline -- --ignored
 //! --nocapture` (the start times print). Everything lives under a scratch folder, never the real home.
 
-use seesaw_config::Design;
-use seesaw_kit::*;
+use scute_config::Design;
+use scute_kit::*;
 
 mod common;
 use common::{HOMES, sh, start, use_home};
@@ -20,7 +20,7 @@ const FIRST_PROMPT_LIMIT: Duration = Duration::from_secs(4);
 #[test]
 #[ignore = "downloads from GitHub"]
 fn the_kit_installs_and_every_kind_of_home_starts_with_it() {
-    let root = std::env::temp_dir().join(format!("seesaw-pipeline-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("scute-pipeline-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let design = Design::defaults().expect("design");
     let roles = design.themes[0].roles(&design.ui.derive);
@@ -94,12 +94,9 @@ fn the_kit_installs_and_every_kind_of_home_starts_with_it() {
     sh(&[
         "rm",
         "-rf",
+        &offline.join("scute/kit/sheldon-data").display().to_string(),
         &offline
-            .join("seesaw/kit/sheldon-data")
-            .display()
-            .to_string(),
-        &offline
-            .join("seesaw/kit/sheldon/plugins.zsh")
+            .join("scute/kit/sheldon/plugins.zsh")
             .display()
             .to_string(),
     ]);

@@ -8,8 +8,8 @@ use parallax::gpui::{
     Action, App, Menu, MenuItem, OsAction, Pixels, Point, SystemMenuType, WindowOptions, point, px,
 };
 use parallax::widgets::WindowChrome;
-use seesaw_config::walk::{DEFAULT_SETTINGS, Settings as Meta};
-use seesaw_config::{Bar, Lights};
+use scute_config::walk::{DEFAULT_SETTINGS, Settings as Meta};
+use scute_config::{Bar, Lights};
 
 /// Who draws the window's frame on this system.
 pub const CHROME: WindowChrome = if cfg!(target_os = "windows") {
@@ -20,12 +20,12 @@ pub const CHROME: WindowChrome = if cfg!(target_os = "windows") {
 
 /// An app action picked from the system's menu bar, by its name in `ui.json` `keys`.
 #[derive(Clone, PartialEq, Action)]
-#[action(namespace = seesaw, no_json)]
+#[action(namespace = scute, no_json)]
 pub struct Run(pub &'static str);
 
 /// Ends the app, from the system's menu bar.
 #[derive(Clone, PartialEq, Action)]
-#[action(namespace = seesaw, no_json)]
+#[action(namespace = scute, no_json)]
 pub struct Quit;
 
 /// The actions the system knows by a name of its own, so its Edit menu and its keys treat them as it does anywhere.
@@ -113,7 +113,7 @@ mod tests {
     #[test]
     fn the_lights_sit_in_the_bar() {
         let lights = |size, gap, after| Lights { size, gap, after };
-        let design = seesaw_config::Design::defaults().unwrap();
+        let design = scute_config::Design::defaults().unwrap();
         let bar = |height: f32, inset: f32| Bar {
             height,
             inset,

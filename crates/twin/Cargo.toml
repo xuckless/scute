@@ -1,6 +1,6 @@
 [package]
-name = "seesaw-twin"
-description = "Draws the Seesaw window offscreen on the GPU and saves a PNG, to check pixels (a dev tool, not shipped)"
+name = "scute-twin"
+description = "Draws the Scute window offscreen on the GPU and saves a PNG, to check pixels (a dev tool, not shipped)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,8 +9,8 @@ publish = false
 # A dev tool may reach inside Parallax: the headless wgpu renderer is what makes the GPU twin (as Parallax's own
 # widget harness does). The app itself depends on the facade only.
 [dependencies]
-seesaw = { path = "../app" }
-seesaw-config = { path = "../config" }
+scute = { path = "../app" }
+scute-config = { path = "../config" }
 parallax = { version = "0.10", features = ["test-support"] }
 gpui_platform = { package = "parallax-gpui-platform", version = "=0.3.1-parallax.0.gpui.20261214.3.gdbda355", default-features = false, features = ["font-kit", "wayland", "x11", "test-support"] }
 gpui_wgpu = { package = "parallax-gpui-wgpu", version = "=0.3.1-parallax.0.gpui.20261214.3.gdbda355", features = ["test-support"] }

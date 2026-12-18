@@ -1,8 +1,8 @@
-//! Real shells through a real PTY, with a scratch HOME: each one Seesaw integrates must mark its prompts (OSC 133),
+//! Real shells through a real PTY, with a scratch HOME: each one Scute integrates must mark its prompts (OSC 133),
 //! report its folder (OSC 7) and keep the marks when a prompt theme rebuilds the prompt before every command or the
 //! terminal changes size. A shell that isn't installed is skipped.
 
-use seesaw_session::{Backend, Input, Output, Pane};
+use scute_session::{Backend, Input, Output, Pane};
 use std::time::{Duration, Instant};
 
 /// (shell, its startup file in the scratch HOME, a prompt theme in it that rebuilds the prompt before each one).
@@ -36,8 +36,8 @@ const STEPS: [(&str, &[&str]); 4] = [
     ),
     ("false\r", &["\x1b]133;D;1", "\x1b]133;A", "theme"]),
     (
-        "printenv TERM_PROGRAM SEESAW LC_TERMINAL\r",
-        &["Seesaw\r\n1\r\nSeesaw\r\n", "\x1b]133;D;0"],
+        "printenv TERM_PROGRAM SCUTE LC_TERMINAL\r",
+        &["Scute\r\n1\r\nScute\r\n", "\x1b]133;D;0"],
     ),
 ];
 const WAIT: Duration = Duration::from_secs(10);
@@ -78,7 +78,7 @@ fn send(pane: &Pane, input: Input) {
 
 #[test]
 fn shells_mark_prompts_through_themes_and_resizes() {
-    let home = std::env::temp_dir().join(format!("seesaw-shells-{}", std::process::id()));
+    let home = std::env::temp_dir().join(format!("scute-shells-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     for (_, file, theme) in SHELLS {
         let path = home.join(file);
@@ -95,7 +95,7 @@ fn shells_mark_prompts_through_themes_and_resizes() {
         ] {
             std::env::set_var(k, home.join(sub));
         }
-        for k in ["ZDOTDIR", "SEESAW_KIT", "PROMPT_COMMAND", "XDG_DATA_DIRS"] {
+        for k in ["ZDOTDIR", "SCUTE_KIT", "PROMPT_COMMAND", "XDG_DATA_DIRS"] {
             std::env::remove_var(k);
         }
     }
@@ -108,7 +108,7 @@ fn shells_mark_prompts_through_themes_and_resizes() {
             eprintln!("{shell} is not installed: skipped");
             continue;
         }
-        let pane = seesaw_session::open(
+        let pane = scute_session::open(
             &Backend::Local {
                 cwd: None,
                 command: vec![shell.into()],

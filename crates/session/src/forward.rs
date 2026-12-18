@@ -98,7 +98,7 @@ fn forward_socket(dir: &Path, host: &str, remote: &str) -> Result<PathBuf, Error
 }
 
 /// The local socket that reaches a Rex server at `endpoint`: `unix:///path` as it is, or `ssh://[user@]host` through
-/// the system ssh, which forwards a socket of ours (under `$XDG_RUNTIME_DIR/seesaw`) to the host's own server
+/// the system ssh, which forwards a socket of ours (under `$XDG_RUNTIME_DIR/scute`) to the host's own server
 /// socket for as long as the app runs. Tailscale and TCP endpoints aren't reached yet.
 pub fn reach(endpoint: &str, wait_ms: u64) -> Result<PathBuf, Error> {
     if let Some(path) = endpoint.strip_prefix("unix://") {
@@ -130,7 +130,7 @@ pub fn reach(endpoint: &str, wait_ms: u64) -> Result<PathBuf, Error> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("seesaw");
+        .join("scute");
     std::fs::create_dir_all(&dir)?;
     let local = forward_socket(&dir, host, &remote)?;
     if local.exists() && listening(&local) {
@@ -201,8 +201,8 @@ mod tests {
     fn socket_names_fit_and_differ() {
         let long_host = format!("me@{}.example.com", "h".repeat(200));
         let dirs = [
-            "/run/user/1000/seesaw",
-            "/tmp/a-rather-long-runtime-folder/seesaw",
+            "/run/user/1000/scute",
+            "/tmp/a-rather-long-runtime-folder/scute",
         ];
         for dir in dirs.map(Path::new) {
             let cases = [

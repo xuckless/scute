@@ -1,4 +1,4 @@
-use seesaw_config::store::{Store, diff, merge, write_atomic};
+use scute_config::store::{Store, diff, merge, move_former, write_atomic};
 use serde_json::{Value, json};
 
 #[test]
@@ -36,7 +36,7 @@ fn merge_diff_nulls() {
 
 #[test]
 fn settings_change_save_and_reset() {
-    let dir = std::env::temp_dir().join(format!("seesaw-store-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("scute-store-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let open = || Store::load(Some(dir.clone())).unwrap();
     let (mut s, bad) = open();
@@ -85,7 +85,7 @@ fn settings_change_save_and_reset() {
         again.reset(path).unwrap();
     }
     again.flush().unwrap();
-    assert_eq!(again.design, seesaw_config::Design::defaults().unwrap());
+    assert_eq!(again.design, scute_config::Design::defaults().unwrap());
     std::fs::write(dir.join("ui.json"), "{ not json").unwrap();
     let (broken, bad) = open();
     assert_eq!(bad.len(), 1, "a broken file is named");
@@ -116,7 +116,7 @@ fn settings_change_save_and_reset() {
 }
 
 fn scratch(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("seesaw-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("scute-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -263,4 +263,39 @@ fn atomic_writes_keep_links_and_modes() {
     assert!(write_atomic(&blocked, b"x").is_err());
     assert!(!dir.join("blocked.new").exists());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn folders_of_the_former_name_move_once() {
+    let base = scratch("former");
+    let sheldon = |root: &std::path::Path| root.join("kit/sheldon");
+    // (name, former folder there, today's folder there, moved?)
+    let rows = [
+        ("only the former", true, false, true),
+        ("both: today's wins, nothing moves", true, true, false),
+        ("only today's", false, true, false),
+        ("neither", false, false, false),
+    ];
+    for (name, former, today, moved) in rows {
+        let _ = std::fs::remove_dir_all(&base);
+        let (old, new) = (base.join("seesaw"), base.join("scute"));
+        if former {
+            std::fs::create_dir_all(sheldon(&old)).unwrap();
+            let line = format!("source {}/kit/sheldon-data/repos/x.zsh\n", old.display());
+            std::fs::write(sheldon(&old).join("plugins.zsh"), line).unwrap();
+        }
+        if today {
+            std::fs::create_dir_all(&new).unwrap();
+        }
+        assert_eq!(move_former(&base, "scute").is_some(), moved, "{name}");
+        if moved {
+            assert!(!old.exists(), "{name}: the former folder is gone");
+            let text = std::fs::read_to_string(sheldon(&new).join("plugins.zsh")).unwrap();
+            assert!(
+                text.contains(&*new.to_string_lossy()) && !text.contains("seesaw"),
+                "{name}: sheldon's paths follow: {text}"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&base);
 }

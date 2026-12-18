@@ -1,10 +1,10 @@
-//! `see <file, folder or url> [--as kind] [--flag value ...]`: ask Seesaw to show it here. Prints OSC 7337 and
+//! `see <file, folder or url> [--as kind] [--flag value ...]`: ask Scute to show it here. Prints OSC 7337 and
 //! leaves blank rows for it to sit in, so the text after it never runs underneath. What each kind takes, its
 //! defaults and ranges are `commands.json` (bundled), the one table the app reads too. Tiny on purpose: it runs on
-//! every host, GUI or not. Outside Seesaw (or in tmux, which keeps the sequence out) it prints the thing plainly.
+//! every host, GUI or not. Outside Scute (or in tmux, which keeps the sequence out) it prints the thing plainly.
 
-use seesaw_config::Command;
-use seesaw_config::see::{Kind, Show, flag_in};
+use scute_config::Command;
+use scute_config::see::{Kind, Show, flag_in};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
@@ -114,26 +114,26 @@ fn cell_aspect() -> f32 {
     0.5
 }
 
-/// `see --init <shell>`: the one line to add to a shell's own startup file on a host where Seesaw doesn't start the
-/// shell (ssh, Rex). It reads Seesaw's integration from where the app writes it, and only inside Seesaw (SEESAW, or
+/// `see --init <shell>`: the one line to add to a shell's own startup file on a host where Scute doesn't start the
+/// shell (ssh, Rex). It reads Scute's integration from where the app writes it, and only inside Scute (SCUTE, or
 /// LC_TERMINAL, which ssh passes on by default) or Rex (REX_SERVER). Nushell's `source` needs the file at parse time,
 /// so its line is unguarded: the file only switches on nushell's own marks.
 const INIT: &[(&str, &str)] = &[
     (
         "zsh",
-        r#"[[ ( -n $SEESAW$REX_SERVER || $LC_TERMINAL == Seesaw ) && -r ${XDG_DATA_HOME:-$HOME/.local/share}/seesaw/shell/zsh/seesaw.zsh ]] && source ${XDG_DATA_HOME:-$HOME/.local/share}/seesaw/shell/zsh/seesaw.zsh"#,
+        r#"[[ ( -n $SCUTE$REX_SERVER || $LC_TERMINAL == Scute ) && -r ${XDG_DATA_HOME:-$HOME/.local/share}/scute/shell/zsh/scute.zsh ]] && source ${XDG_DATA_HOME:-$HOME/.local/share}/scute/shell/zsh/scute.zsh"#,
     ),
     (
         "bash",
-        r#"[[ ( -n $SEESAW$REX_SERVER || $LC_TERMINAL == Seesaw ) && -r ${XDG_DATA_HOME:-$HOME/.local/share}/seesaw/shell/bash/seesaw.bash ]] && _seesaw_rc=1 source ${XDG_DATA_HOME:-$HOME/.local/share}/seesaw/shell/bash/seesaw.bash"#,
+        r#"[[ ( -n $SCUTE$REX_SERVER || $LC_TERMINAL == Scute ) && -r ${XDG_DATA_HOME:-$HOME/.local/share}/scute/shell/bash/scute.bash ]] && _scute_rc=1 source ${XDG_DATA_HOME:-$HOME/.local/share}/scute/shell/bash/scute.bash"#,
     ),
     (
         "fish",
-        r#"set -q SEESAW; or set -q REX_SERVER; or test "$LC_TERMINAL" = Seesaw; and set -l f (set -q XDG_DATA_HOME; and echo $XDG_DATA_HOME; or echo ~/.local/share)/seesaw/shell/fish/vendor_conf.d/seesaw.fish; and test -r $f; and source $f"#,
+        r#"set -q SCUTE; or set -q REX_SERVER; or test "$LC_TERMINAL" = Scute; and set -l f (set -q XDG_DATA_HOME; and echo $XDG_DATA_HOME; or echo ~/.local/share)/scute/shell/fish/vendor_conf.d/scute.fish; and test -r $f; and source $f"#,
     ),
     (
         "nu",
-        r#"source ($nu.data-dir | path dirname | path join seesaw shell nushell vendor autoload seesaw.nu)"#,
+        r#"source ($nu.data-dir | path dirname | path join scute shell nushell vendor autoload scute.nu)"#,
     ),
 ];
 
@@ -143,7 +143,7 @@ fn fail(code: i32, why: &str) -> ! {
 }
 
 fn main() {
-    let commands: BTreeMap<String, Command> = serde_json::from_str(seesaw_config::DEFAULT_COMMANDS)
+    let commands: BTreeMap<String, Command> = serde_json::from_str(scute_config::DEFAULT_COMMANDS)
         .unwrap_or_else(|e| fail(2, &format!("commands.json is broken: {e}")));
     // Non-UTF-8 words (a file name with stray bytes) are a clean refusal, not std's panic.
     let argv: Vec<String> = std::env::args_os()
@@ -168,7 +168,7 @@ fn main() {
     }
     if argv.get(1).is_some_and(|w| w == "-h" || w == "--help") {
         let mut text = String::from(
-            "see <file, folder or url> [--as kind] [--flag value]\nShows it in a Seesaw terminal.\nsee --init <zsh|bash|fish|nu> prints the line that sets up a shell Seesaw did not start.\n",
+            "see <file, folder or url> [--as kind] [--flag value]\nShows it in a Scute terminal.\nsee --init <zsh|bash|fish|nu> prints the line that sets up a shell Scute did not start.\n",
         );
         for c in commands
             .values()
@@ -225,10 +225,10 @@ fn main() {
         }
     }
     let rows_given = number(cmd, &argv, "rows");
-    let in_seesaw = std::env::var("TERM_PROGRAM").is_ok_and(|t| t == "seesaw")
-        || std::env::var_os("SEESAW").is_some();
+    let in_scute = std::env::var("TERM_PROGRAM").is_ok_and(|t| t == "scute")
+        || std::env::var_os("SCUTE").is_some();
     let in_tmux = std::env::var_os("TMUX").is_some();
-    // Folders by name; texts as they are. `cap` bounds the read: inside Seesaw only the count up to
+    // Folders by name; texts as they are. `cap` bounds the read: inside Scute only the count up to
     // the rows limit is ever used, outside the rows flag (or all of it) is printed.
     let listing = |cap: Option<usize>| -> std::io::Result<Vec<String>> {
         match kind {
@@ -265,7 +265,7 @@ fn main() {
             kind,
             Kind::Files | Kind::Table | Kind::Plot | Kind::Page | Kind::Diff
         );
-    let cap = match in_seesaw && !in_tmux {
+    let cap = match in_scute && !in_tmux {
         true => Some(rows_given.map_or(16.0, |r| r.max(1.0)) as usize),
         false => rows_given.map(|r| r.max(1.0) as usize),
     };
@@ -273,7 +273,7 @@ fn main() {
         true => listing(cap).unwrap_or_else(|e| fail(1, &format!("could not read {path}: {e}"))),
         false => Vec::new(),
     };
-    if !in_seesaw || in_tmux {
+    if !in_scute || in_tmux {
         if in_tmux {
             eprintln!("see: tmux keeps pictures out; run see outside tmux");
         }
@@ -284,7 +284,7 @@ fn main() {
             .map_or("", |(_, w)| w);
         let plain = match (textual, kind) {
             (true, Kind::Plot) | (false, _) => {
-                format!("{path}: {words}, open it in Seesaw to see it here\n")
+                format!("{path}: {words}, open it in Scute to see it here\n")
             }
             _ => format!(
                 "{}\n",
@@ -339,7 +339,7 @@ mod tests {
     #[test]
     fn chooses_the_kind() {
         let commands: BTreeMap<String, Command> =
-            serde_json::from_str(seesaw_config::DEFAULT_COMMANDS).expect("bundled");
+            serde_json::from_str(scute_config::DEFAULT_COMMANDS).expect("bundled");
         let cases: &[(&str, bool, Option<&str>, Option<Kind>)] = &[
             ("/a/photo.JPG", false, None, Some(Kind::Image)),
             ("/a/pic.svg", false, None, Some(Kind::Image)),

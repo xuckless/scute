@@ -13,7 +13,7 @@ use parallax::gpui::{
     StyledImage as _, div, img,
 };
 use parallax::icons::icon;
-use seesaw_kit::{self as kit, Answer};
+use scute_kit::{self as kit, Answer};
 use std::collections::HashMap;
 
 /// What the row is doing; one for the whole app. Every change goes through `Card::next`.
@@ -161,7 +161,7 @@ fn answer(host: &str, answer: Answer, cx: &mut App) {
 fn work(job: Job, cx: &mut App) {
     let design = live::design(cx);
     let (shell, roles) = (design.shell.clone(), Look::new(design, Screen::PLAIN).roles);
-    let (home, data) = (seesaw_config::store::home_dir(), kit::data_dir());
+    let (home, data) = (scute_config::store::home_dir(), kit::data_dir());
     let task = cx.background_executor().spawn(async move {
         let Some(data) = data else {
             return Err("no data folder".to_owned());

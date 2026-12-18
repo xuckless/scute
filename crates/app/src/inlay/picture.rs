@@ -6,12 +6,12 @@ use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
     AnyElement, IntoElement, ObjectFit, ParentElement, Styled, StyledImage, div, img,
 };
-use seesaw_config::see::Show;
+use scute_config::see::Show;
 use std::path::PathBuf;
 
 /// (flag, its range's end, the wash it adds towards that end, the wash towards the other end): a grade as data.
 /// A wash is a role's colour; `None` there leaves that side alone.
-type Wash = fn(&seesaw_config::Roles) -> seesaw_config::Rgb;
+type Wash = fn(&scute_config::Roles) -> scute_config::Rgb;
 const GRADES: &[(&str, f32, Wash, Wash)] = &[
     ("light", 50., |r| r.ink, |r| r.ground),
     ("warmth", 50., |r| r.yellow, |r| r.blue),

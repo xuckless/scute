@@ -18,7 +18,7 @@ pub const BYTES: &str = "rex.data.bytes.v1";
 pub fn hello(token: Option<&str>) -> Value {
     let mut h = json!({
         "type": "hello", "api_revision": API_REVISION, "api_min_revision": API_MIN_REVISION,
-        "client": {"kind": "app", "platform": std::env::consts::OS, "name": "Seesaw", "version": env!("CARGO_PKG_VERSION")},
+        "client": {"kind": "app", "platform": std::env::consts::OS, "name": "Scute", "version": env!("CARGO_PKG_VERSION")},
     });
     if let Some(t) = token {
         h["reconnect_token"] = t.into();

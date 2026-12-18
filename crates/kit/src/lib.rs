@@ -1,10 +1,10 @@
 //! The shell kit: what a host already has (shell, prompt, plugin manager), Starship and Sheldon installed into
-//! Seesaw's own data folder on one click, and one-click agent setup. Nothing here edits a dotfile of the person's:
-//! the shells Seesaw starts find the kit through `STARSHIP_CONFIG` and `SHELDON_CONFIG_DIR` (see `seesaw-session`
+//! Scute's own data folder on one click, and one-click agent setup. Nothing here edits a dotfile of the person's:
+//! the shells Scute starts find the kit through `STARSHIP_CONFIG` and `SHELDON_CONFIG_DIR` (see `scute-session`
 //! `local`), and every change is undone by removing what was added.
 
-use seesaw_config::store::{KIT_BIN as BIN, KIT_DIR as KIT, KIT_ENV, KIT_ON as ON, write_atomic};
-use seesaw_config::{Roles, ShellKit, Tool, tool_name_ok};
+use scute_config::store::{KIT_BIN as BIN, KIT_DIR as KIT, KIT_ENV, KIT_ON as ON, write_atomic};
+use scute_config::{Roles, ShellKit, Tool, tool_name_ok};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -159,7 +159,7 @@ pub fn found_line(kit: &ShellKit, found: &[Kit]) -> String {
     }
 }
 
-// Where things go, all under Seesaw's own data folder (`$XDG_DATA_HOME/seesaw`).
+// Where things go, all under Scute's own data folder (`$XDG_DATA_HOME/scute`).
 const STARSHIP_TOML: &str = "starship.toml";
 const SHELDON_DIR: &str = "sheldon";
 const PLUGINS_TOML: &str = "plugins.toml";
@@ -168,7 +168,7 @@ const PLUGINS_ZSH: &str = "plugins.zsh";
 const SHELDON: &str = "sheldon";
 /// How long the first fetch of the plugins may take (a slow link, a stalled one); then it is told as failed.
 const FETCH_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
-pub use seesaw_config::store::{data_dir, state_dir};
+pub use scute_config::store::{data_dir, state_dir};
 const DOWNLOADS: &str = "downloads";
 const VERSION: &str = ".version";
 const NU_AUTOLOAD: &str = "nushell/vendor/autoload";
@@ -242,8 +242,8 @@ pub fn starship_toml(kit: &ShellKit, roles: &Roles) -> String {
         .map(|(part, colour)| format!("\n[{part}]\nstyle = {}\n", toml_str(colour)))
         .collect();
     format!(
-        "# Written by Seesaw from the current theme; rewritten when the theme changes.\n\
-         format = {parts}\npalette = \"seesaw\"\n\n[palettes.seesaw]\n{palette}{styles}\n[character]\n\
+        "# Written by Scute from the current theme; rewritten when the theme changes.\n\
+         format = {parts}\npalette = \"scute\"\n\n[palettes.scute]\n{palette}{styles}\n[character]\n\
          success_symbol = {ok}\nerror_symbol = {bad}\n",
         parts = toml_str(&parts),
         ok = toml_str(&format!("[{}]({})", kit.symbol, role("success"))),
@@ -268,7 +268,7 @@ pub fn sheldon_toml(kit: &ShellKit) -> String {
             )
         })
         .collect();
-    format!("# Written by Seesaw.\nshell = \"zsh\"\n{plugins}")
+    format!("# Written by Scute.\nshell = \"zsh\"\n{plugins}")
 }
 
 fn io(e: impl std::fmt::Display) -> std::io::Error {
@@ -609,7 +609,7 @@ pub fn uninstall(data: &Path) -> std::io::Result<()> {
     }
 }
 
-/// A host's answer to the offer, remembered in `answers.json` in Seesaw's state folder.
+/// A host's answer to the offer, remembered in `answers.json` in Scute's state folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
     Switched,
@@ -646,7 +646,7 @@ const SKILL: &str = include_str!("../../../data/agents/SKILL.md");
 /// The status hook, in the data folder: there while agents are set up.
 pub const HOOK_FILE: &str = "agents/claude-status.sh";
 const CLAUDE_SETTINGS: &str = ".claude/settings.json";
-const CLAUDE_SKILL: &str = ".claude/skills/seesaw";
+const CLAUDE_SKILL: &str = ".claude/skills/scute";
 /// Claude Code's hook events we report, each with the state the script turns it into (the script holds the map).
 const EVENTS: &[&str] = &[
     "SessionStart",
@@ -667,7 +667,7 @@ pub fn agents_plan(home: &Path, data: &Path) -> Vec<(String, PathBuf)> {
     });
     [
         (
-            "Hook that tells Seesaw what Claude is doing".to_string(),
+            "Hook that tells Scute what Claude is doing".to_string(),
             data.join(HOOK_FILE),
         ),
         (
@@ -774,7 +774,7 @@ fn hooks_alien(home: &Path) -> bool {
 
 /// The hook's command as Claude Code will run it: the path shell-quoted, spaces and all.
 fn hook_command(data: &Path) -> String {
-    seesaw_config::see::quote(&[data.join(HOOK_FILE).display().to_string()])
+    scute_config::see::quote(&[data.join(HOOK_FILE).display().to_string()])
 }
 
 /// Sets agents up: Rex's skill (if Rex is here), our status hook and our `see` skill. Run only on the person's
@@ -878,7 +878,7 @@ mod tests {
 
     #[test]
     fn a_download_must_hash_to_its_pin() {
-        let dir = std::env::temp_dir().join(format!("seesaw-kit-hash-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("scute-kit-hash-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("dir");
         let file = dir.join("a.tar");

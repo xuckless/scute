@@ -10,7 +10,7 @@ use parallax::gpui::{
     linear_color_stop, linear_gradient, point, px,
 };
 use parallax::icons::icon;
-use seesaw_config::Rgb;
+use scute_config::Rgb;
 use std::cell::Cell;
 use std::rc::Rc;
 

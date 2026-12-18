@@ -1,9 +1,9 @@
 # cargo parallax reads this (keys: parallax docs/cli.md).
 [app]
-name = "Seesaw"
-id = "dev.seesaw.Seesaw"
+name = "Scute"
+id = "cc.skink.Scute"
 # Drawn by scripts/brand.py.
-icon = "../../packaging/linux/icons/dev.seesaw.Seesaw.svg"
+icon = "../../packaging/linux/icons/cc.skink.Scute.svg"
 
 [shot]
 size = [1180, 760]

@@ -1,5 +1,5 @@
 #![cfg(unix)]
-//! What a zsh Seesaw starts does with the kit, with no network: stand-ins for Starship and the plugins in a scratch kit
+//! What a zsh Scute starts does with the kit, with no network: stand-ins for Starship and the plugins in a scratch kit
 //! folder, `zsh` started through the session crate in each kind of home. Skipped where zsh isn't installed. The same
 //! with the real tools and Oh My Zsh is `pipeline.rs`.
 
@@ -36,7 +36,7 @@ fn every_kind_of_home_gets_the_kit_at_its_first_prompt() {
         eprintln!("zsh is not installed: skipped");
         return;
     }
-    let root = std::env::temp_dir().join(format!("seesaw-zsh-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("scute-zsh-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     for (i, (name, files, with_omz)) in HOMES.iter().enumerate() {
         if *with_omz {
@@ -49,7 +49,7 @@ fn every_kind_of_home_gets_the_kit_at_its_first_prompt() {
             std::fs::write(path, text).expect("file");
         }
         for (path, text, mode) in FILES {
-            let path = root.join("data/seesaw").join(path);
+            let path = root.join("data/scute").join(path);
             std::fs::create_dir_all(path.parent().expect("folder")).expect("folder");
             std::fs::write(&path, text).expect("file");
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(*mode)).expect("mode");

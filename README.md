@@ -1,4 +1,4 @@
-<h1 align="center"><img src="assets/brand/prompt-wordmark.svg" height="120" alt="Seesaw"></h1>
+<h1 align="center"><img src="assets/brand/scute-wordmark.svg" height="120" alt="Scute"></h1>
 
 <p align="center"><img src="assets/brand/two-way.svg" width="640" alt="Dragging a film's playhead rewrites the command that opened it"></p>
 
@@ -13,14 +13,21 @@ Linux and macOS are the targets from the start. Windows builds in CI, but nobody
 
 ## Install
 
+On Linux (x86-64) and macOS, for you alone, no sudo; every file is checked against the release's `SHA256SUMS` first:
+
+```sh
+curl -fsSL https://github.com/xuckless/scute/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/xuckless/scute/releases/latest/download/install.sh | sh -s -- --uninstall
+```
+
 Packages for each release are on the releases page: a `.deb`, an AppImage and an Arch package (a tar and its PKGBUILD) on Linux, a `.dmg` on
-macOS, an installer on Windows. Each ships `see` next to `seesaw`.
+macOS, an installer on Windows. Each ships `see` next to `scute`.
 
 From a build you made yourself, on Linux:
 
 ```sh
-cargo build --release -p seesaw -p see
-scripts/install-local.sh              # seesaw and see in ~/.local/bin, with the launcher entry and icons
+cargo build --release -p scute -p see
+scripts/install-local.sh              # scute and see in ~/.local/bin, with the launcher entry and icons
 scripts/install-local.sh --uninstall
 ```
 
@@ -41,8 +48,8 @@ Zig 0.17 is too new for most distributions: take it from [ziglang.org](https://z
 your `PATH`.
 
 ```sh
-cargo run -p seesaw                   # debug build
-cargo run --release -p seesaw -- ~/Dev          # start in a folder
+cargo run -p scute                   # debug build
+cargo run --release -p scute -- ~/Dev          # start in a folder
 cargo test --workspace
 ```
 
@@ -61,14 +68,14 @@ need a Wayland session; on X11 they stay placeholders. Fedora leaves H.264 to th
 
 ## Packages
 
-`scripts/package.sh [deb] [appimage] [pacman]` makes the Linux packages with `see` next to `seesaw`, the launcher entry,
+`scripts/package.sh [deb] [appimage] [pacman]` makes the Linux packages with `see` next to `scute`, the launcher entry,
 icons and licences (it needs `cargo install cargo-packager --locked`; the AppImage also needs libfuse2 and `file`).
 The files go to `target/release`. `cargo parallax package windows|macos`, run in `crates/app`, makes the others; it
 reads `crates/app/parallax.toml`.
 
 ## see
 
-`see` asks Seesaw to show something right here, in the scrollback:
+`see` asks Scute to show something right here, in the scrollback:
 
 ```sh
 see photo.jpg
@@ -86,19 +93,19 @@ the blank rows. It is small and has no window code, so it also runs on the hosts
 The bundled defaults are in `data/` (`themes.json`, `ui.json`, `commands.json`, `trust.json`, `icons.json`). Your
 changes go in the same file names in the config folder:
 
-- Linux: `~/.config/seesaw` (or `$XDG_CONFIG_HOME/seesaw`)
-- macOS: `~/.config/seesaw`
-- Windows: `%APPDATA%\seesaw`
+- Linux: `~/.config/scute` (or `$XDG_CONFIG_HOME/scute`)
+- macOS: `~/.config/scute`
+- Windows: `%APPDATA%\scute`
 
 A file there holds only what you want to change, as a JSON merge patch over the default (RFC 7386): objects merge,
 `null` removes a key, and an array replaces the whole array. A new version's defaults still reach you for everything
-you left alone. For example `~/.config/seesaw/ui.json`:
+you left alone. For example `~/.config/scute/ui.json`:
 
 ```json
 { "theme": "walnut", "backdrop": { "fps": 6 } }
 ```
 
-Seesaw reads the files again when they change, and every open window follows. A file that doesn't parse is skipped and the default
+Scute reads the files again when they change, and every open window follows. A file that doesn't parse is skipped and the default
 stays. Delete a file to go back to the defaults.
 
 ## Keys
@@ -186,7 +193,7 @@ table below is made by `scripts/keys-table.py` from that file.
 
 ## Trust
 
-Seesaw never asks "are you sure?" on its own. Closing a tab ends every program in it, pasting pastes, and pictures, films
+Scute never asks "are you sure?" on its own. Closing a tab ends every program in it, pasting pastes, and pictures, films
 and web pages that a program shows load at once. That also means any program you run, here or on a computer you are
 logged in to, can open a web address and read what you last copied. The first start shows every safety popup with a
 switch, all off; they stay in the settings under "Your choices".
@@ -199,7 +206,7 @@ The finer rules are data in `trust.json` and take `show`, `click` or `never`. Yo
 
 ## Rex
 
-Seesaw uses Rex, the terminal session server, when it is running (`rex server status`), through its public API on
+Scute uses Rex, the terminal session server, when it is running (`rex server status`), through its public API on
 `unix:///run/user/$UID/rex/server.sock`. Without Rex, or when it
 can't be reached, the shell runs in a local PTY behind the same interface, and everything else works the same. Set
 `REX_SERVER` to use another socket.
@@ -207,14 +214,14 @@ can't be reached, the shell runs in a local PTY behind the same interface, and e
 ## Command line
 
 ```sh
-seesaw                  # a window with your shell
-seesaw ~/Dev            # the first shell starts in this folder
-seesaw -e htop          # run a program in the first pane instead of the shell
-seesaw --version
+scute                  # a window with your shell
+scute ~/Dev            # the first shell starts in this folder
+scute -e htop          # run a program in the first pane instead of the shell
+scute --version
 ```
 
-Logs and panics go to `seesaw.log` in the state folder (`~/.local/state/seesaw` on Linux, `~/Library/Logs/seesaw` on
-macOS, `%LOCALAPPDATA%\seesaw` on Windows). The old log is kept as `seesaw.log.1`. `RUST_LOG=debug` says more.
+Logs and panics go to `scute.log` in the state folder (`~/.local/state/scute` on Linux, `~/Library/Logs/scute` on
+macOS, `%LOCALAPPDATA%\scute` on Windows). The old log is kept as `scute.log.1`. `RUST_LOG=debug` says more.
 
 ## Licence
 

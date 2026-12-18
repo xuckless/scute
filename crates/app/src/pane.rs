@@ -18,13 +18,13 @@ use parallax::gpui::{
 };
 use parallax::motion::{Curves, Timing};
 use parallax::prelude::*;
-use seesaw_config::see::Show;
-use seesaw_config::{Allow, Chord, Platform};
-use seesaw_session::{Answers, Colours, Input, Killed, LinkState, Output, Pane, Remote};
-use seesaw_vt::keys::Stroke;
-use seesaw_vt::links::path_and_place;
-use seesaw_vt::scan::{Kind, fields};
-use seesaw_vt::{
+use scute_config::see::Show;
+use scute_config::{Allow, Chord, Platform};
+use scute_session::{Answers, Colours, Input, Killed, LinkState, Output, Pane, Remote};
+use scute_vt::keys::Stroke;
+use scute_vt::links::path_and_place;
+use scute_vt::scan::{Kind, fields};
+use scute_vt::{
     Frame, Leave, News, Pasted, Pointer, Press, Progress, Replies, Scroll, Surface, Term,
 };
 use std::rc::Rc;
@@ -344,7 +344,7 @@ impl TermPane {
         let option = OPTION_AS_ALT
             .iter()
             .find(|(n, _)| *n == self.look.ui.keyboard.option_as_alt)
-            .map_or(seesaw_vt::OptionAsAlt::False, |(_, o)| *o);
+            .map_or(scute_vt::OptionAsAlt::False, |(_, o)| *o);
         self.term.set_option_as_alt(option);
         let m = &self.look.ui.mouse;
         let click = Duration::from_millis(m.click as u64);
@@ -460,7 +460,7 @@ impl TermPane {
     /// wears it, so the header and the program's first row read as one surface.
     pub fn top_ground(&self) -> Option<Hsla> {
         let frame = self.frame.as_ref()?;
-        let mut cover: Vec<(seesaw_vt::Rgb, u16)> = vec![(frame.bg, frame.cols)];
+        let mut cover: Vec<(scute_vt::Rgb, u16)> = vec![(frame.bg, frame.cols)];
         for run in frame.rows.first()? {
             let bg = if run.look.inverse {
                 run.look.fg.unwrap_or(frame.fg)
@@ -1730,7 +1730,7 @@ impl Render for TermPane {
                     .iter()
                     .map(|p| p.display().to_string())
                     .collect();
-                let line = seesaw_config::see::quote(&words);
+                let line = scute_config::see::quote(&words);
                 match window.modifiers().alt {
                     true => p.type_line(format!("see {line}"), true, cx),
                     false => p.type_line(format!("{line} "), false, cx),
@@ -2047,11 +2047,11 @@ const LINK_MENU: &[(&str, &str, &str, bool)] = &[
 ];
 
 /// `keyboard.optionAsAlt` by name.
-const OPTION_AS_ALT: &[(&str, seesaw_vt::OptionAsAlt)] = &[
-    ("none", seesaw_vt::OptionAsAlt::False),
-    ("both", seesaw_vt::OptionAsAlt::True),
-    ("left", seesaw_vt::OptionAsAlt::Left),
-    ("right", seesaw_vt::OptionAsAlt::Right),
+const OPTION_AS_ALT: &[(&str, scute_vt::OptionAsAlt)] = &[
+    ("none", scute_vt::OptionAsAlt::False),
+    ("both", scute_vt::OptionAsAlt::True),
+    ("left", scute_vt::OptionAsAlt::Left),
+    ("right", scute_vt::OptionAsAlt::Right),
 ];
 
 /// The question a paste that could run commands asks: (label, what it does).
@@ -2059,7 +2059,7 @@ const ASK: &[(&str, bool)] = &[("Paste anyway", true), ("Don't paste", false)];
 
 /// Whether the modifier a setting names (`shift`, `ctrl`, `alt`, `super`, `mod`, joined by `+`) is held.
 fn held(spec: &str, m: &Modifiers) -> bool {
-    seesaw_config::Chord::parse(&format!("{spec}+x"), Platform::current()).is_some_and(|c| {
+    scute_config::Chord::parse(&format!("{spec}+x"), Platform::current()).is_some_and(|c| {
         (!c.ctrl || m.control)
             && (!c.shift || m.shift)
             && (!c.alt || m.alt)
@@ -2068,44 +2068,44 @@ fn held(spec: &str, m: &Modifiers) -> bool {
 }
 
 /// The pointer shape a program asked for (OSC 22), as GPUI's.
-const SHAPES: &[(seesaw_vt::Shape, CursorStyle)] = &[
-    (seesaw_vt::Shape::Pointer, CursorStyle::PointingHand),
+const SHAPES: &[(scute_vt::Shape, CursorStyle)] = &[
+    (scute_vt::Shape::Pointer, CursorStyle::PointingHand),
     // libghostty starts every terminal on `Text`, so this row is what the pointer is over a plain shell: the arrow
     // (owner, 2026-12-18), never the I-beam.
-    (seesaw_vt::Shape::Text, CursorStyle::Arrow),
-    (seesaw_vt::Shape::Crosshair, CursorStyle::Crosshair),
-    (seesaw_vt::Shape::Grab, CursorStyle::OpenHand),
-    (seesaw_vt::Shape::Grabbing, CursorStyle::ClosedHand),
-    (seesaw_vt::Shape::Move, CursorStyle::ClosedHand),
+    (scute_vt::Shape::Text, CursorStyle::Arrow),
+    (scute_vt::Shape::Crosshair, CursorStyle::Crosshair),
+    (scute_vt::Shape::Grab, CursorStyle::OpenHand),
+    (scute_vt::Shape::Grabbing, CursorStyle::ClosedHand),
+    (scute_vt::Shape::Move, CursorStyle::ClosedHand),
     (
-        seesaw_vt::Shape::NotAllowed,
+        scute_vt::Shape::NotAllowed,
         CursorStyle::OperationNotAllowed,
     ),
-    (seesaw_vt::Shape::NoDrop, CursorStyle::OperationNotAllowed),
-    (seesaw_vt::Shape::ContextMenu, CursorStyle::ContextualMenu),
-    (seesaw_vt::Shape::Copy, CursorStyle::DragCopy),
-    (seesaw_vt::Shape::Alias, CursorStyle::DragLink),
-    (seesaw_vt::Shape::ColResize, CursorStyle::ResizeColumn),
-    (seesaw_vt::Shape::EwResize, CursorStyle::ResizeLeftRight),
-    (seesaw_vt::Shape::EResize, CursorStyle::ResizeRight),
-    (seesaw_vt::Shape::WResize, CursorStyle::ResizeLeft),
-    (seesaw_vt::Shape::RowResize, CursorStyle::ResizeRow),
-    (seesaw_vt::Shape::NsResize, CursorStyle::ResizeUpDown),
-    (seesaw_vt::Shape::NResize, CursorStyle::ResizeUp),
-    (seesaw_vt::Shape::SResize, CursorStyle::ResizeDown),
+    (scute_vt::Shape::NoDrop, CursorStyle::OperationNotAllowed),
+    (scute_vt::Shape::ContextMenu, CursorStyle::ContextualMenu),
+    (scute_vt::Shape::Copy, CursorStyle::DragCopy),
+    (scute_vt::Shape::Alias, CursorStyle::DragLink),
+    (scute_vt::Shape::ColResize, CursorStyle::ResizeColumn),
+    (scute_vt::Shape::EwResize, CursorStyle::ResizeLeftRight),
+    (scute_vt::Shape::EResize, CursorStyle::ResizeRight),
+    (scute_vt::Shape::WResize, CursorStyle::ResizeLeft),
+    (scute_vt::Shape::RowResize, CursorStyle::ResizeRow),
+    (scute_vt::Shape::NsResize, CursorStyle::ResizeUpDown),
+    (scute_vt::Shape::NResize, CursorStyle::ResizeUp),
+    (scute_vt::Shape::SResize, CursorStyle::ResizeDown),
     (
-        seesaw_vt::Shape::NwseResize,
+        scute_vt::Shape::NwseResize,
         CursorStyle::ResizeUpLeftDownRight,
     ),
     (
-        seesaw_vt::Shape::NeswResize,
+        scute_vt::Shape::NeswResize,
         CursorStyle::ResizeUpRightDownLeft,
     ),
 ];
 
 /// GPUI's modifiers as the terminal's.
-fn mods(m: &Modifiers) -> seesaw_vt::keys::Mods {
-    seesaw_vt::keys::Mods {
+fn mods(m: &Modifiers) -> scute_vt::keys::Mods {
+    scute_vt::keys::Mods {
         shift: m.shift,
         ctrl: m.control,
         alt: m.alt,

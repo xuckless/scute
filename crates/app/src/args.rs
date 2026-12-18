@@ -1,4 +1,4 @@
-//! The command line: `seesaw [folder]`, `seesaw -e command...`, `--version`, `--help`. `main.rs` parses it once and
+//! The command line: `scute [folder]`, `scute -e command...`, `--version`, `--help`. `main.rs` parses it once and
 //! leaves the result in [`LAUNCH`]; the window reads it with [`launch`] when it opens the first pane.
 
 use std::path::PathBuf;
@@ -7,9 +7,9 @@ use std::sync::Mutex;
 /// What the first pane should start with.
 #[derive(Debug, Default, PartialEq, Eq, Clone)]
 pub struct Launch {
-    /// The folder the first shell starts in (`seesaw ~/Dev`).
+    /// The folder the first shell starts in (`scute ~/Dev`).
     pub folder: Option<PathBuf>,
-    /// A program and its words to run instead of the shell (`seesaw -e htop`); empty for the shell.
+    /// A program and its words to run instead of the shell (`scute -e htop`); empty for the shell.
     pub command: Vec<String>,
 }
 
@@ -50,8 +50,8 @@ pub fn parse<I: IntoIterator<Item = String>>(words: I) -> Result<Parsed, String>
 
 /// The usage text for `--help`.
 pub const HELP: &str = "\
-seesaw [folder]
-seesaw -e program [words...]
+scute [folder]
+scute -e program [words...]
 
 A terminal for more than text.
 
@@ -60,7 +60,7 @@ A terminal for more than text.
   -V, --version  print the version
   -h, --help     print this text
 
-Settings live in the config folder (see README). Logs are in the state folder, seesaw.log.";
+Settings live in the config folder (see README). Logs are in the state folder, scute.log.";
 
 /// Set once by `main`, before the window opens.
 pub static LAUNCH: Mutex<Launch> = Mutex::new(Launch {

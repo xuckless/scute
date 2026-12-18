@@ -1,4 +1,4 @@
-//! One terminal: libghostty-vt parses the bytes, Seesaw's own sequences come out as signals, the renderer gets
+//! One terminal: libghostty-vt parses the bytes, Scute's own sequences come out as signals, the renderer gets
 //! rows of styled runs. libghostty types are `!Send`, so a `Term` lives on the thread that draws it.
 
 pub mod keys;
@@ -64,7 +64,7 @@ pub enum Replies {
     Drop,
 }
 
-/// A sequence Seesaw reads, and the screen row it arrived on (counted from the top of the scrollback).
+/// A sequence Scute reads, and the screen row it arrived on (counted from the top of the scrollback).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Signal {
     pub kind: Kind,
@@ -371,7 +371,7 @@ impl OnColorScheme for Effects {
 }
 impl OnXtversion for Effects {
     fn on_xtversion<'t>(&mut self, _: &'t Terminal<'_>) -> Option<&'t [u8]> {
-        Some(concat!("Seesaw ", env!("CARGO_PKG_VERSION")).as_bytes())
+        Some(concat!("Scute ", env!("CARGO_PKG_VERSION")).as_bytes())
     }
 }
 impl OnTitleChanged for Effects {

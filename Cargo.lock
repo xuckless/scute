@@ -5789,23 +5789,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
-name = "seahash"
-version = "4.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
-
-[[package]]
-name = "see"
-version = "1.0.0"
-dependencies = [
- "imagesize",
- "libc",
- "seesaw-config",
- "serde_json",
-]
-
-[[package]]
-name = "seesaw"
+name = "scute"
 version = "1.0.0"
 dependencies = [
  "async-channel",
@@ -5823,16 +5807,16 @@ dependencies = [
  "parallax-notifications",
  "parallax-style",
  "parallax-system",
- "seesaw-config",
- "seesaw-kit",
- "seesaw-session",
- "seesaw-vt",
+ "scute-config",
+ "scute-kit",
+ "scute-session",
+ "scute-vt",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "seesaw-config"
+name = "scute-config"
 version = "1.0.0"
 dependencies = [
  "base64 0.23.1",
@@ -5842,20 +5826,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "seesaw-kit"
+name = "scute-kit"
 version = "1.0.0"
 dependencies = [
  "log",
  "portable-pty",
- "seesaw-config",
- "seesaw-session",
- "seesaw-vt",
+ "scute-config",
+ "scute-session",
+ "scute-vt",
  "serde_json",
  "sha2 0.10.9",
 ]
 
 [[package]]
-name = "seesaw-session"
+name = "scute-session"
 version = "1.0.0"
 dependencies = [
  "async-channel",
@@ -5864,8 +5848,8 @@ dependencies = [
  "libc",
  "log",
  "portable-pty",
- "seesaw-config",
- "seesaw-vt",
+ "scute-config",
+ "scute-vt",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -5875,7 +5859,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "seesaw-twin"
+name = "scute-twin"
 version = "1.0.0"
 dependencies = [
  "anyhow",
@@ -5884,18 +5868,34 @@ dependencies = [
  "parallax",
  "parallax-gpui-platform",
  "parallax-gpui-wgpu",
- "seesaw",
- "seesaw-config",
+ "scute",
+ "scute-config",
  "serde_json",
 ]
 
 [[package]]
-name = "seesaw-vt"
+name = "scute-vt"
 version = "1.0.0"
 dependencies = [
  "base64 0.23.1",
  "image",
  "libghostty-vt",
+ "serde_json",
+]
+
+[[package]]
+name = "seahash"
+version = "4.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
+
+[[package]]
+name = "see"
+version = "1.0.0"
+dependencies = [
+ "imagesize",
+ "libc",
+ "scute-config",
  "serde_json",
 ]
 

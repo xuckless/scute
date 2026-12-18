@@ -7,7 +7,7 @@ use parallax::gpui::{
 };
 use parallax::icons::icon;
 use parallax::prelude::*;
-use seesaw_config::Corner;
+use scute_config::Corner;
 
 /// What a window's toast is doing. `T` is the timer that takes it away (a test has none).
 #[derive(Debug, PartialEq)]

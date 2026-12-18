@@ -1,11 +1,11 @@
 #![cfg(unix)]
-//! Seesaw's agnoster preset for Starship against Oh My Zsh's agnoster itself: the same scripted states through a PTY
-//! in both, the prompt row compared cell by cell (character, foreground, background) through seesaw-vt. Runs where
+//! Scute's agnoster preset for Starship against Oh My Zsh's agnoster itself: the same scripted states through a PTY
+//! in both, the prompt row compared cell by cell (character, foreground, background) through scute-vt. Runs where
 //! Oh My Zsh (`$OMZ`, else `~/.oh-my-zsh`) and Starship (`$STARSHIP`, else on PATH) are; skipped elsewhere. Reads
 //! Oh My Zsh only: its cache goes to the scratch folder.
 
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
-use seesaw_vt::{Replies, Term};
+use scute_vt::{Replies, Term};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -43,7 +43,7 @@ const STATES: &[(&str, &str, &str, &str)] = &[
 ];
 
 fn scratch() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("seesaw-agnoster-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("scute-agnoster-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch");
     dir

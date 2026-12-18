@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Release binaries for every platform, in target/dist with a SHA256SUMS.
-#   scripts/release.sh          this machine: its installers and a portable archive (seesaw + see + licences)
+#   scripts/release.sh          this machine: its installers and a portable archive (scute + see + licences)
 #   scripts/release.sh all      this machine, then macOS and Windows built by the release workflow on GitHub for the
 #                               pushed HEAD, downloaded next to it. Nothing is published: a tag makes a draft release.
 # The release workflow runs the first form on each runner, so one script makes every platform's files.
@@ -12,33 +12,40 @@ triple=$(rustc -vV | sed -n 's/^host: //p')
 dist=target/dist
 
 # What each OS makes: its installers, run from `dir` (cargo parallax packs one binary, so `see` rides in the
-# archive), the kinds of file they leave under target/, and the archive format. Add a platform as a row here.
+# archive), the kinds of file they leave under target/, what else the archive carries (Linux: what
+# scripts/install.sh needs to put the launcher entry and icons in place), and the archive format. Add a platform as
+# a row here. Every file is named scute-<version>-<triple>.<kind>, which is how scripts/install.sh finds its own.
 case "$(uname -s)" in
-  Linux)  dir=.; installers="scripts/package.sh deb appimage pacman"; kinds="deb AppImage zst"
+  Linux)  dir=.; installers="scripts/package.sh deb appimage pacman"; kinds="deb AppImage pkg.tar.zst"
+          extra="scripts/install-local.sh packaging/linux data/apps/skink.svg"
           archive=tar.gz; exe="" ;;
   Darwin) dir=crates/app; installers="cargo parallax package macos"; kinds="dmg"
-          archive=tar.gz; exe="" ;;
+          extra=""; archive=tar.gz; exe="" ;;
   MINGW*|MSYS*|CYGWIN*)
           dir=crates/app; installers="cargo parallax package windows --format nsis --format wix"; kinds="exe msi"
-          archive=zip; exe=".exe" ;;
+          extra=""; archive=zip; exe=".exe" ;;
   *) echo "release.sh: no row for $(uname -s)" >&2; exit 1 ;;
 esac
 
 here() {
   rm -rf "$dist" && mkdir -p "$dist"
-  cargo build --release --locked -p seesaw -p see
+  cargo build --release --locked -p scute -p see
   stamp=target/release/.release-stamp
   touch "$stamp"
   (cd "$dir" && $installers)
+  name=scute-$version-$triple
   for kind in $kinds; do
     find target -maxdepth 5 -type f -name "*.$kind" -newer "$stamp" -not -path "*/deps/*" -not -path "*/build/*" \
-      -exec cp {} "$dist/" \;
+      -exec cp {} "$dist/$name.$kind" \;
   done
-  name=seesaw-$version-$triple
   stage=target/release/$name
   rm -rf "$stage" && mkdir -p "$stage"
-  cp "target/release/seesaw$exe" "target/release/see$exe" LICENSE NOTICE "$stage/"
+  cp "target/release/scute$exe" "target/release/see$exe" LICENSE NOTICE "$stage/"
   cp -R licenses "$stage/licenses"
+  # shellcheck disable=SC2086
+  for f in $extra; do mkdir -p "$stage/$(dirname "$f")" && cp -R "$f" "$stage/$f"; done
+  # The installer rides along, so the newest release also serves `.../releases/latest/download/install.sh`.
+  cp scripts/install.sh "$dist/"
   case $archive in
     tar.gz) tar -C target/release -czf "$dist/$name.tar.gz" "$name" ;;
     zip)    (cd target/release && 7z a -tzip -bso0 "../../$dist/$name.zip" "$name") ;;

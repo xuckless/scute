@@ -10,7 +10,7 @@ use parallax::motion::curves::Cubic;
 use parallax::motion::{Timing, Transition};
 use parallax::platform::behaviour::current_behaviour;
 use parallax::widgets::theme::{Appearance, Theme};
-use seesaw_config::{Chord, Design, Field, FitUi, Icons, RAMPS, Rgb, Roles, Ui, mix};
+use scute_config::{Chord, Design, Field, FitUi, Icons, RAMPS, Rgb, Roles, Ui, mix};
 use std::time::Duration;
 
 /// The bundled mono face first, then the usual fallbacks (Parallax's `mono_families` is a static list).
@@ -19,15 +19,15 @@ const MONO: &[&str] = &["Geist Mono", "Symbols Nerd Font Mono", "DejaVu Sans Mon
 pub fn hsla(c: Rgb) -> Hsla {
     rgb(c.u32()).into()
 }
-pub fn vt(c: seesaw_vt::Rgb) -> Hsla {
+pub fn vt(c: scute_vt::Rgb) -> Hsla {
     rgb(u32::from_be_bytes([0, c.0, c.1, c.2])).into()
 }
-pub fn to_vt(c: Rgb) -> seesaw_vt::Rgb {
-    seesaw_vt::Rgb(c.0[0], c.0[1], c.0[2])
+pub fn to_vt(c: Rgb) -> scute_vt::Rgb {
+    scute_vt::Rgb(c.0[0], c.0[1], c.0[2])
 }
 
 /// The screen a window is on, as far as the chrome's size goes: its density and its width. One value, so a move to
-/// another monitor or an OS zoom is one comparison (`Seesaw::render`).
+/// another monitor or an OS zoom is one comparison (`Scute::render`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Screen {
     /// Device pixels per logical pixel.
@@ -181,7 +181,7 @@ impl Look {
     /// The design in the theme it names; the first theme when there is none by that name, and a black one when there
     /// are none at all (the store refuses that, so it is never seen).
     pub fn new(design: &Design, screen: Screen) -> Look {
-        let floor = seesaw_config::Theme::default();
+        let floor = scute_config::Theme::default();
         let t = design
             .theme(&design.ui.theme)
             .or(design.themes.first())

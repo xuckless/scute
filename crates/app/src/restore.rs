@@ -55,7 +55,7 @@ fn yes() -> bool {
     true
 }
 
-/// `$XDG_STATE_HOME/seesaw/state.json`, `~/.local/state/seesaw/state.json`, or beside the config on Windows.
+/// `$XDG_STATE_HOME/scute/state.json`, `~/.local/state/scute/state.json`, or beside the config on Windows.
 fn file() -> Option<PathBuf> {
     let var = |v: &str| {
         std::env::var_os(v)
@@ -65,7 +65,7 @@ fn file() -> Option<PathBuf> {
     var("XDG_STATE_HOME")
         .or_else(|| var("HOME").map(|h| h.join(".local/state")))
         .or_else(|| var("LOCALAPPDATA"))
-        .map(|d| d.join("seesaw").join("state.json"))
+        .map(|d| d.join("scute").join("state.json"))
 }
 
 impl State {

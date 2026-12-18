@@ -2,7 +2,7 @@
 //! disagree. Ported in spirit from Ghostty's `src/font/Metrics.zig` (MIT, Mitchell Hashimoto and Ghostty
 //! contributors; see NOTICE): the baseline centres the face in the row, lines sit on whole pixels.
 
-use seesaw_config::Type;
+use scute_config::Type;
 
 /// What the font says, in logical px at the size drawn.
 #[derive(Clone, Copy, Debug, PartialEq)]

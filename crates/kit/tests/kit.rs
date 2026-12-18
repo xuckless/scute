@@ -1,11 +1,11 @@
 #![cfg(unix)]
-use seesaw_config::{Design, Tool};
-use seesaw_kit::*;
+use scute_config::{Design, Tool};
+use scute_kit::*;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("seesaw-kit-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("scute-kit-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch dir");
     dir
@@ -181,7 +181,7 @@ fn agents_set_up_and_come_out_in_a_scratch_home() {
             .any(|(_, p)| *p == settings)
     );
     setup_agents(&home, &data).expect("setup");
-    assert!(home.join(".claude/skills/seesaw/SKILL.md").exists());
+    assert!(home.join(".claude/skills/scute/SKILL.md").exists());
     let text = std::fs::read_to_string(&settings).expect("settings");
     assert!(
         text.contains("claude-status.sh") && text.contains("\"theme\": \"dark\""),
@@ -192,7 +192,7 @@ fn agents_set_up_and_come_out_in_a_scratch_home() {
         serde_json::from_str(&std::fs::read_to_string(&settings).expect("settings")).expect("json");
     assert_eq!(back, json!({"theme": "dark"}));
     assert!(
-        !home.join(".claude/skills/seesaw").exists()
+        !home.join(".claude/skills/scute").exists()
             && !data.join("agents/claude-status.sh").exists()
     );
     // Settings we can't safely change stay byte for byte, and no hook is left behind.
@@ -218,7 +218,7 @@ fn agents_set_up_and_come_out_in_a_scratch_home() {
     // A failure after the hooks went in puts the settings back as they were.
     std::fs::remove_dir(&settings).expect("rm");
     std::fs::write(&settings, r#"{"theme": "dark"}"#).expect("theirs");
-    std::fs::create_dir_all(home.join(".claude/skills/seesaw/SKILL.md")).expect("blocks the skill");
+    std::fs::create_dir_all(home.join(".claude/skills/scute/SKILL.md")).expect("blocks the skill");
     assert!(setup_agents(&home, &data).is_err(), "skill write fails");
     assert_eq!(
         std::fs::read_to_string(&settings).expect("settings"),
@@ -256,7 +256,7 @@ fn a_tool_name_that_leaves_its_folder_touches_nothing() {
     assert!(outside.exists() && !data.join("kit").exists());
 }
 
-/// Downloads the pinned Starship and Sheldon into a scratch folder: `cargo test -p seesaw-kit -- --ignored`.
+/// Downloads the pinned Starship and Sheldon into a scratch folder: `cargo test -p scute-kit -- --ignored`.
 #[test]
 #[ignore = "downloads from GitHub"]
 fn installs_the_pinned_tools_for_real() {
@@ -311,7 +311,7 @@ fn an_oh_my_zsh_theme_picks_its_twin() {
     assert_eq!(omz_theme(zshrc), Some("agnoster"));
     assert!(preset(&kit, zshrc).is_some_and(|p| p.contains("\\ue0b0")));
     assert!(preset(&kit, "ZSH_THEME=robbyrussell").is_none());
-    kit.preset = "seesaw".into();
+    kit.preset = "scute".into();
     assert!(preset(&kit, zshrc).is_none());
 }
 

@@ -2,7 +2,7 @@
 //! a tab's new name), closing with a question when a program runs, reopening, splits by direction and weight, agents
 //! waiting for an answer, and the state kept for the next start.
 
-use super::{ACTIONS, Axis, Drag, Over, Pick, Seesaw, Shut, Split, Spot, TYPING, Tab};
+use super::{ACTIONS, Axis, Drag, Over, Pick, Scute, Shut, Split, Spot, TYPING, Tab};
 use crate::live;
 use crate::look::caps;
 use crate::menu::{Place, Row};
@@ -15,8 +15,8 @@ use parallax::gpui::WindowBounds;
 use parallax::gpui::{
     AnyElement, App, Context, Entity, KeyDownEvent, MouseMoveEvent, SharedString, Window,
 };
-use seesaw_session::default_socket;
-use seesaw_vt::Progress;
+use scute_session::default_socket;
+use scute_vt::Progress;
 
 /// What a tab shows of its pane, a word in `STATES`: the program's own state, else its progress (OSC 9;4), else a
 /// bell or notice not seen yet.
@@ -39,7 +39,7 @@ pub(super) fn state_of(p: &TermPane) -> &str {
     }
 }
 
-impl Seesaw {
+impl Scute {
     /// A menu of ours, picking into `pick`; a press outside closes it (and the palette).
     pub(super) fn menu_panel(
         &self,
@@ -470,7 +470,7 @@ impl Seesaw {
         fn save(s: &Split, cx: &App) -> Saved {
             match s {
                 Split::Pane(p) => {
-                    let dir = Seesaw::folder(p, cx);
+                    let dir = Scute::folder(p, cx);
                     // Another machine's sessions are reached only once asked for.
                     match p.read(cx).remote() {
                         Some(r) if default_socket().is_some_and(|s| s == r.link.socket()) => {
@@ -503,9 +503,9 @@ impl Seesaw {
     ) {
         fn build(
             s: &Saved,
-            me: &mut Seesaw,
+            me: &mut Scute,
             window: &mut Window,
-            cx: &mut Context<Seesaw>,
+            cx: &mut Context<Scute>,
         ) -> Option<Split> {
             let (axis, kids) = match s {
                 Saved::Pane(dir) | Saved::Shell(dir, ..) => {

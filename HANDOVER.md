@@ -12,7 +12,7 @@ untouched and nothing is pushed.
 
 ## How it fits together now
 
-- `crates/config/src/store.rs`: `data/*.json` is what ships; `~/.config/seesaw/*.json` holds merge patches over it. A value
+- `crates/config/src/store.rs`: `data/*.json` is what ships; `~/.config/scute/*.json` holds merge patches over it. A value
   that can't be costs only its own section. `crates/app/src/live.rs` is the running copy every window follows.
 - A new field in `data/ui.json` (and its serde struct) is a setting by itself. Names, ranges and sections:
   `data/settings.json`. Tests fail when a leaf has no section or an action is in no shortcut group.

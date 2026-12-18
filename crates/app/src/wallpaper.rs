@@ -15,7 +15,7 @@ use parallax::gpui::{
     StyledImage, Window, div, img, point, px, size,
 };
 use parallax_system::{FilePick, FileSource, pick_files};
-use seesaw_config::{Fit, Source, Wallpaper};
+use scute_config::{Fit, Source, Wallpaper};
 use std::hash::Hasher;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -272,7 +272,7 @@ impl Drop for Player {
     }
 }
 
-/// The library: `$XDG_DATA_HOME/seesaw/wallpapers`, else `~/.local/share/...`, or `%APPDATA%\seesaw\wallpapers`.
+/// The library: `$XDG_DATA_HOME/scute/wallpapers`, else `~/.local/share/...`, or `%APPDATA%\scute\wallpapers`.
 pub fn library() -> Option<PathBuf> {
     let var = |v: &str| {
         std::env::var_os(v)
@@ -282,7 +282,7 @@ pub fn library() -> Option<PathBuf> {
     var("XDG_DATA_HOME")
         .or_else(|| var("HOME").map(|h| h.join(".local/share")))
         .or_else(|| var("APPDATA"))
-        .map(|d| d.join("seesaw").join("wallpapers"))
+        .map(|d| d.join("scute").join("wallpapers"))
 }
 
 /// The pictures in the library, oldest first: each one's shown file (the moving one where there is one).
@@ -655,7 +655,7 @@ mod tests {
         if !player() {
             return;
         }
-        let dir = std::env::temp_dir().join(format!("seesaw-player-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("scute-player-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a scratch folder");
         let film = dir.join("film.gif");
         let made = std::process::Command::new("ffmpeg")
@@ -674,7 +674,7 @@ mod tests {
             .status()
             .expect("ffmpeg runs");
         assert!(made.success());
-        let w = seesaw_config::Design::defaults()
+        let w = scute_config::Design::defaults()
             .expect("the bundled design")
             .ui
             .wallpaper;
@@ -696,7 +696,7 @@ mod tests {
 
     #[test]
     fn a_picture_lies_by_its_fit() {
-        let design = seesaw_config::Design::defaults().expect("the bundled design");
+        let design = scute_config::Design::defaults().expect("the bundled design");
         let rows: &[(Fit, [f32; 2], [f32; 2], f32, &[[f32; 4]])] = &[
             // fit, position, picture px, scale, places (x, y, w, h)
             (

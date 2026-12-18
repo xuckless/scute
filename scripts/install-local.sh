@@ -1,15 +1,15 @@
 #!/bin/sh
-# Installs Seesaw for the current user under ~/.local (XDG_DATA_HOME and PREFIX are honoured), or removes it.
-#   scripts/install-local.sh              install the release build (cargo build --release -p seesaw -p see first)
+# Installs Scute for the current user under ~/.local (XDG_DATA_HOME and PREFIX are honoured), or removes it.
+#   scripts/install-local.sh              install the release build (cargo build --release -p scute -p see first)
 #   scripts/install-local.sh --uninstall  remove what was installed
 # Nothing outside ~/.local is touched; your config folder is left alone.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
-id=dev.seesaw.Seesaw
+id=cc.skink.Scute
 prefix=${PREFIX:-$HOME/.local}
 data=${XDG_DATA_HOME:-$prefix/share}
 bin=$prefix/bin
-src=${SEESAW_BUILD:-$here/target/release}
+src=${SCUTE_BUILD:-$here/target/release}
 pk=$here/packaging/linux
 sizes="16 24 32 48 64 128 256 512"
 
@@ -19,21 +19,21 @@ refresh() {
 }
 
 if [ "${1:-}" = "--uninstall" ]; then
-  rm -f "$bin/seesaw" "$bin/see" "$data/applications/$id.desktop" "$data/metainfo/$id.metainfo.xml" \
+  rm -f "$bin/scute" "$bin/see" "$data/applications/$id.desktop" "$data/metainfo/$id.metainfo.xml" \
     "$data/icons/hicolor/scalable/apps/$id.svg" "$data/icons/hicolor/scalable/apps/skink.svg"
   for s in $sizes; do rm -f "$data/icons/hicolor/${s}x${s}/apps/$id.png"; done
   refresh
-  echo "seesaw removed from $prefix"
+  echo "scute removed from $prefix"
   exit 0
 fi
 
-for f in seesaw see; do
-  [ -x "$src/$f" ] || { echo "no $src/$f: run cargo build --release -p seesaw -p see" >&2; exit 1; }
+for f in scute see; do
+  [ -x "$src/$f" ] || { echo "no $src/$f: run cargo build --release -p scute -p see" >&2; exit 1; }
 done
 install -d "$bin" "$data/applications" "$data/metainfo" "$data/icons/hicolor/scalable/apps"
-install -m 755 "$src/seesaw" "$src/see" "$bin/"
+install -m 755 "$src/scute" "$src/see" "$bin/"
 # The launcher starts the installed copy even when ~/.local/bin is not on the desktop's PATH.
-sed "s|^Exec=seesaw|Exec=$bin/seesaw|" "$pk/$id.desktop" > "$data/applications/$id.desktop"
+sed "s|^Exec=scute|Exec=$bin/scute|" "$pk/$id.desktop" > "$data/applications/$id.desktop"
 install -m 644 "$pk/$id.metainfo.xml" "$data/metainfo/"
 install -m 644 "$pk/icons/$id.svg" "$here/data/apps/skink.svg" "$data/icons/hicolor/scalable/apps/"
 for s in $sizes; do
@@ -41,4 +41,4 @@ for s in $sizes; do
   install -m 644 "$pk/icons/${s}x${s}/$id.png" "$data/icons/hicolor/${s}x${s}/apps/"
 done
 refresh
-echo "seesaw and see are in $bin"
+echo "scute and see are in $bin"

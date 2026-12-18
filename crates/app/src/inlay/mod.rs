@@ -20,9 +20,9 @@ use parallax::gpui::{
     WeakEntity, Window, anchored, deferred, div, point, px,
 };
 use parallax::icons::icon;
-use seesaw_config::see::{CELLS, Kind, Show, Table, quote};
-use seesaw_config::{Allow, InlayUi, TrustRules};
-use seesaw_session::Remote;
+use scute_config::see::{CELLS, Kind, Show, Table, quote};
+use scute_config::{Allow, InlayUi, TrustRules};
+use scute_session::Remote;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -41,7 +41,7 @@ pub struct Shown {
     /// What the pointer is doing to it.
     pub hand: Hand,
     /// Its first cell, followed through scrolling, reflow and trim; `None` where the terminal couldn't track it.
-    pub anchor: Option<seesaw_vt::Anchor>,
+    pub anchor: Option<scute_vt::Anchor>,
     /// Which file read is the one awaited: a `Loading` body answers only to its own.
     stamp: u64,
     /// The cached file it shows, held so the cache won't drop it.
@@ -433,7 +433,7 @@ impl Shown {
     pub fn new(
         id: u64,
         (row, col): (u32, u16),
-        anchor: Option<seesaw_vt::Anchor>,
+        anchor: Option<scute_vt::Anchor>,
         show: Show,
         host: String,
     ) -> Shown {
@@ -586,10 +586,9 @@ impl Shown {
                                         });
                                     cx.background_executor()
                                         .spawn(async move {
-                                            let dir = seesaw_config::store::cache_dir()
-                                                .ok_or_else(|| {
-                                                    std::io::Error::other("no cache folder")
-                                                })?;
+                                            let dir = scute_config::store::cache_dir().ok_or_else(
+                                                || std::io::Error::other("no cache folder"),
+                                            )?;
                                             keep(&dir.join("inlay"), &bytes, &ending, limit)
                                         })
                                         .await
@@ -672,7 +671,7 @@ impl Shown {
                         // Where its first load ends is the page's doing (a redirect, a slash), not the person's.
                         web::Web::Opening(s) => *page = web::Web::Open(s.clone()),
                         web::Web::Open(_) if followed(&self.show.src, &url) => {
-                            self.show.argv = seesaw_config::see::with_source(&self.show.argv, &url);
+                            self.show.argv = scute_config::see::with_source(&self.show.argv, &url);
                             self.show.src = url;
                         }
                         web::Web::Open(_) | web::Web::Unmade | web::Web::Failed(_) => {}
@@ -778,7 +777,7 @@ impl Shown {
             }
             Pick::SaveCopy => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-                let home = seesaw_config::store::home_dir().unwrap_or_default();
+                let home = scute_config::store::home_dir().unwrap_or_default();
                 let asked = cx.prompt_for_new_path(&home, name.as_deref());
                 cx.background_executor()
                     .spawn(async move {
@@ -1134,7 +1133,7 @@ pub fn draw(
 #[allow(clippy::too_many_arguments)]
 pub fn retold(
     s: &Shown,
-    runs: &[seesaw_vt::Run],
+    runs: &[scute_vt::Run],
     top: u32,
     (cw, ch): (Pixels, Pixels),
     font_size: Pixels,
@@ -1690,7 +1689,7 @@ mod tests {
 
     impl Scratch {
         fn new(name: &str) -> Scratch {
-            let dir = std::env::temp_dir().join(format!("seesaw-{name}-{}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("scute-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             Scratch(dir)
         }

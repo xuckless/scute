@@ -123,11 +123,11 @@
   ],
   "choices": [
     {"name": "Safety popups", "choices": [
-      {"name": "Ask before closing something that is still running", "about": "If a program in the tab is still working, Seesaw checks with you before closing it.", "set": {"ui/tabs/confirmClose": [false, true]}},
-      {"name": "Ask before pasting something that could run", "about": "Some text you paste starts running straight away. Seesaw checks with you first.", "set": {"ui/paste/askUnsafe": [false, true]}},
+      {"name": "Ask before closing something that is still running", "about": "If a program in the tab is still working, Scute checks with you before closing it.", "set": {"ui/tabs/confirmClose": [false, true]}},
+      {"name": "Ask before pasting something that could run", "about": "Some text you paste starts running straight away. Scute checks with you first.", "set": {"ui/paste/askUnsafe": [false, true]}},
       {"name": "Wait for a click before opening things from the internet", "about": "Pictures, films, web pages and links stay closed until you click them. Opening one tells that website you were there.", "set": {"trust/remote_images": ["show", "click"], "trust/web_pages": ["show", "click"], "trust/video": ["show", "click"], "trust/controls": ["show", "click"], "trust/follow_links": ["show", "click"]}},
       {"name": "Keep what you copied private", "about": "Programs can't see the last thing you copied, such as a password. Left off, any program you run can.", "set": {"trust/clipboard_read": ["show", "never"]}},
-      {"name": "Suggest a nicer setup", "about": "When Seesaw sees a plain command line, it offers to make it look better.", "set": {"shell/offer": [false, true]}}
+      {"name": "Suggest a nicer setup", "about": "When Scute sees a plain command line, it offers to make it look better.", "set": {"shell/offer": [false, true]}}
     ]},
     {"name": "When you close a tab", "choices": [
       {"name": "Close every program in it", "about": "Everything in the tab stops at once, and anything you haven't saved is lost. Left off, it keeps running and you can come back to it from Sessions.", "set": {"ui/tabs/endPrograms": [false, true]}}
@@ -136,13 +136,13 @@
   "general": "General",
   "first": ["ui/theme", "ui/pane/opacity", "ui/pane/frost"],
   "welcome": {
-    "next": "Next", "back": "Back", "skip": "Skip all of this", "done": "Start using Seesaw",
+    "next": "Next", "back": "Back", "skip": "Skip all of this", "done": "Start using Scute",
     "steps": [
-      {"id": "hello", "kind": "hello", "name": "Welcome", "icon": "prompt", "title": "Welcome to Seesaw", "about": "Seesaw is where you type commands to your computer. It can also show pictures, films and web pages right where you work, and you can change them with the mouse."},
+      {"id": "hello", "kind": "hello", "name": "Welcome", "icon": "prompt", "title": "Welcome to Scute", "about": "Scute is where you type commands to your computer. It can also show pictures, films and web pages right where you work, and you can change them with the mouse."},
       {"id": "looks", "kind": "rows", "name": "Looks", "icon": "contrast", "title": "Make it yours", "about": "Pick the colours, the picture behind the window and the type you like. All of it can be changed later in Settings.", "rows": ["ui/theme", "ui/wallpaper/file", "ui/type/mono", "ui/type/size", "ui/tabs/side", "ui/pane/opacity", "ui/pane/frost", "ui/window/opacity"]},
       {"id": "tools", "kind": "tools", "name": "Tools", "icon": "package", "title": "A nicer command line", "about": "Starship shows where you are as you type, Sheldon adds helpers such as suggestions, and skink lets you edit files right here. Each one goes on with one click and comes off just as easily.", "tools": ["starship", "sheldon", "skink"]},
-      {"id": "agents", "kind": "agents", "name": "Agents", "icon": "sparkle", "title": "Work with AI agents", "about": "AI helpers such as Claude can tell Seesaw what they are doing, so your tabs show when one is working or waiting for you."},
-      {"id": "safety", "kind": "choices", "name": "Safety", "icon": "shield", "title": "What Seesaw may ask you", "about": "Everything here is off until you turn it on. Seesaw never stops you to ask unless you want it to."}
+      {"id": "agents", "kind": "agents", "name": "Agents", "icon": "sparkle", "title": "Work with AI agents", "about": "AI helpers such as Claude can tell Scute what they are doing, so your tabs show when one is working or waiting for you."},
+      {"id": "safety", "kind": "choices", "name": "Safety", "icon": "shield", "title": "What Scute may ask you", "about": "Everything here is off until you turn it on. Scute never stops you to ask unless you want it to."}
     ]
   },
   "groups": [

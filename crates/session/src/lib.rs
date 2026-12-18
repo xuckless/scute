@@ -86,7 +86,7 @@ pub enum On {
     Focused,
     /// This block, which must be there.
     Block(String),
-    /// A new session's, with the first free label (`seesaw`, `seesaw-2`, ...): never a shell already running.
+    /// A new session's, with the first free label (`scute`, `scute-2`, ...): never a shell already running.
     Fresh,
 }
 

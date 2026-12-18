@@ -1,9 +1,9 @@
 //! Headless check of the whole spine: open a pane (Rex if it runs, else local), type a command, print the screen
 //! as libghostty sees it; on Rex also download a file, list a directory, read program status and the sessions, then
-//! end the session it made. `cargo run -p seesaw-session --example probe -- [local] [label]`
+//! end the session it made. `cargo run -p scute-session --example probe -- [local] [label]`
 //! (the label defaults to `lane-rex-probe`; use only a session of your own).
-use seesaw_session::{Answers, Backend, Input, Output, Tuning, default_socket, open, open_best};
-use seesaw_vt::{Replies, Term};
+use scute_session::{Answers, Backend, Input, Output, Tuning, default_socket, open, open_best};
+use scute_vt::{Replies, Term};
 use serde_json::json;
 use std::time::{Duration, Instant};
 
@@ -27,7 +27,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             default_socket(),
             None,
             label,
-            seesaw_session::On::Focused,
+            scute_session::On::Focused,
             &Tuning::default(),
             cols,
             rows,
@@ -40,7 +40,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let mut term = Term::new(cols, rows, 1000, replies)?;
     pane.input.send_blocking(Input::Bytes(
-        b"printf '\\033]7337;kind=probe:ok=1\\007'; echo hello-from-seesaw; uname -sr; printf probe-file > /tmp/lane-rex-probe.txt\r".to_vec(),
+        b"printf '\\033]7337;kind=probe:ok=1\\007'; echo hello-from-scute; uname -sr; printf probe-file > /tmp/lane-rex-probe.txt\r".to_vec(),
     ))?;
     let end = Instant::now() + Duration::from_millis(2500);
     let (mut bytes, mut events) = (0usize, Vec::new());
@@ -134,17 +134,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ]})).await;
         if let Some(id) = made.ok().and_then(|m| m["session_id"].as_str().map(str::to_owned)) {
             let view = remote.link.attach(&id).await;
-            for w in view.map(|v| seesaw_session::windows(&v)).unwrap_or_default() {
+            for w in view.map(|v| scute_session::windows(&v)).unwrap_or_default() {
                 println!("window {}: {:?}", w.label, w.layout);
             }
             // Ours go to Rex: a split, a new window, then the split closed again.
             let view = remote.link.attach(&id).await.unwrap_or_default();
-            let wins = seesaw_session::windows(&view);
+            let wins = scute_session::windows(&view);
             if let Some(b) = wins.first().and_then(|w| w.focused.clone()) {
-                let r = seesaw_session::Remote { link: remote.link.clone(), at: seesaw_session::Block { session: id.clone(), block: b } };
+                let r = scute_session::Remote { link: remote.link.clone(), at: scute_session::Block { session: id.clone(), block: b } };
                 println!("split: {:?}, new window: {:?}", r.split(false).await, r.new_window().await);
                 let after = remote.link.call("session.view", json!({"session_id": id})).await.unwrap_or_default();
-                for w in seesaw_session::windows(&after) {
+                for w in scute_session::windows(&after) {
                     println!("after: {:?}", w.layout);
                 }
                 r.kill().await;

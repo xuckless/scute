@@ -30,12 +30,12 @@ use parallax::prelude::*;
 use parallax::widgets::{Root, Scaffold};
 use parallax_style::layout_id::LayoutIdExt as _;
 use parallax_style::transition::{Props, TransitionExt as _};
-use seesaw_config::{Chord, Platform, Rgb, Side, mix};
-use seesaw_session::{
+use scute_config::{Chord, Platform, Rgb, Side, mix};
+use scute_session::{
     Layout, Link, On, SessionRow, Tuning, Window as RexWindow, default_socket, host_of,
     install_zsh, open_best, reach, rex_installed, start_rex, windows,
 };
-use seesaw_vt::Scroll;
+use scute_vt::Scroll;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -201,7 +201,7 @@ enum Shut {
     Window,
 }
 
-/// What is open over the window: one of these, never two. It changes only in `Seesaw::open` (and `answer`, which
+/// What is open over the window: one of these, never two. It changes only in `Scute::open` (and `answer`, which
 /// takes a question away), so leaving a state always does that state's leaving.
 enum Over {
     None,
@@ -263,7 +263,7 @@ impl Over {
     }
 }
 
-pub struct Seesaw {
+pub struct Scute {
     look: Look,
     chords: Rc<Vec<(String, Chord)>>,
     tabs: Vec<Tab>,
@@ -327,7 +327,7 @@ pub struct Seesaw {
     toast: crate::toast::Toast<Task<()>>,
 }
 
-pub(crate) type Action = fn(&mut Seesaw, &mut Window, &mut Context<Seesaw>);
+pub(crate) type Action = fn(&mut Scute, &mut Window, &mut Context<Scute>);
 
 /// Every app action by its name in `ui.json`'s `keys`: (name, what the command menu calls it, its icon, what it does).
 /// Add a row and a key binding to add one; it shows in the command menu by itself.
@@ -802,7 +802,7 @@ enum Held {
 /// Rex's item pictures we draw with our own icons; the rest go without.
 const PROMPT_ICONS: [&str; 5] = ["terminal", "globe", "branch", "code", "package"];
 
-/// The type Seesaw is drawn in, bundled so it looks the same everywhere: Geist Plus for the interface, Geist Mono for
+/// The type Scute is drawn in, bundled so it looks the same everywhere: Geist Plus for the interface, Geist Mono for
 /// the grid, Symbols Nerd Font for the prompt's icons (SIL OFL 1.1 and MIT, assets/fonts).
 /// The type built into the app, by file: the UI's Geist Plus, the terminal's Geist Mono and the Nerd Font symbols.
 const FONTS: &[(&str, &[u8])] = &[
@@ -861,8 +861,8 @@ const FONTS: &[(&str, &[u8])] = &[
     // Noto Color Emoji's CBDT build, renamed so an installed COLRv1 one (which GPUI can't draw) never wins. macOS
     // can't read CBDT and uses its own emoji.
     (
-        "SeesawEmoji.ttf",
-        include_bytes!("../../../assets/fonts/SeesawEmoji.ttf"),
+        "ScuteEmoji.ttf",
+        include_bytes!("../../../assets/fonts/ScuteEmoji.ttf"),
     ),
 ];
 
@@ -882,7 +882,7 @@ pub fn fonts(cx: &mut App) {
 pub fn open(cx: &mut App) {
     fonts(cx);
     parallax_system::init(cx);
-    // The prompt marks a shell Seesaw doesn't start (Rex's) sources from the owner's .zshrc.
+    // The prompt marks a shell Scute doesn't start (Rex's) sources from the owner's .zshrc.
     install_zsh();
     if let Err(e) = parallax_notifications::listen(cx) {
         log::info!("notifications: {e}");
@@ -915,11 +915,11 @@ pub fn open(cx: &mut App) {
 struct Opened(Option<String>, Option<String>);
 impl parallax::gpui::Global for Opened {}
 
-/// Opens one more Seesaw window, as `state` had it (empty: one tab at the default size).
+/// Opens one more Scute window, as `state` had it (empty: one tab at the default size).
 /// A new window on `state`, or holding `tab` alone (moved from another window, its sessions running on).
 fn window_for(state: State, tab: Option<Tab>, cx: &mut App) {
     // The chrome as the display it opens on sizes it. Its density is known only once the window is open: one device
-    // pixel per px until then (`Seesaw::render` sizes it again for the real one).
+    // pixel per px until then (`Scute::render` sizes it again for the real one).
     let screen = Screen {
         scale: 1.,
         width: cx
@@ -940,13 +940,13 @@ fn window_for(state: State, tab: Option<Tab>, cx: &mut App) {
         }),
         window_min_size: Some(size(least_w, least_h)),
         window_background: background,
-        app_id: Some("dev.seesaw.Seesaw".into()),
+        app_id: Some("cc.skink.Scute".into()),
         ..Default::default()
     };
     // This system's frame, the traffic lights where the bar leaves them room.
     let options = crate::chrome::options(options, &ui.window.lights, &ui.bar);
     let opened = cx.open_window(options, move |window, cx| {
-        let app = cx.new(|cx| Seesaw::with(state, tab, window, cx));
+        let app = cx.new(|cx| Scute::with(state, tab, window, cx));
         cx.new(|cx| Root::new(app, window, cx))
     });
     cx.spawn(async move |_| {
@@ -958,7 +958,7 @@ fn window_for(state: State, tab: Option<Tab>, cx: &mut App) {
 }
 
 /// A see-through frame lets the desktop show, blurred where the compositor can (`window.blur`).
-fn see_through(w: &seesaw_config::WindowUi) -> WindowBackgroundAppearance {
+fn see_through(w: &scute_config::WindowUi) -> WindowBackgroundAppearance {
     match (w.opacity < 1., w.blur) {
         (false, _) => WindowBackgroundAppearance::Opaque,
         (true, false) => WindowBackgroundAppearance::Transparent,
@@ -997,7 +997,7 @@ fn next_theme(cx: &mut App) {
     }
 }
 
-impl Seesaw {
+impl Scute {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::with(State::default(), None, window, cx)
     }
@@ -1200,11 +1200,11 @@ impl Seesaw {
     }
 
     /// A new pane: the Rex session `at` names (a server's socket, a session's label or id, and maybe one of its
-    /// blocks), or a session of its own, the next of ours (`seesaw`, `seesaw-2`, ...) on this machine's Rex; a local
+    /// blocks), or a session of its own, the next of ours (`scute`, `scute-2`, ...) on this machine's Rex; a local
     /// shell when there is no Rex.
     ///
-    /// How Seesaw maps onto Rex: tabs and splits made here are sessions of their own, found again by label when
-    /// Seesaw comes back. A session made elsewhere, opened from the sessions menu, comes in whole: each Rex window a
+    /// How Scute maps onto Rex: tabs and splits made here are sessions of their own, found again by label when
+    /// Scute comes back. A session made elsewhere, opened from the sessions menu, comes in whole: each Rex window a
     /// tab, its splits ours (in equal shares), each block a pane.
     fn open_pane(
         &mut self,
@@ -1214,7 +1214,7 @@ impl Seesaw {
         cx: &mut Context<Self>,
     ) -> Option<Entity<TermPane>> {
         let (socket, label, on) = match at {
-            None => (default_socket(), "seesaw".to_owned(), On::Fresh),
+            None => (default_socket(), "scute".to_owned(), On::Fresh),
             Some((socket, name, block)) => {
                 (Some(socket), name, block.map_or(On::Focused, On::Block))
             }
@@ -1222,8 +1222,8 @@ impl Seesaw {
         let tuning = self.tuning();
         // What the command line asked for runs on this machine, never in a session already doing something.
         let pane = match self.launch.take() {
-            Some(l) => seesaw_session::open(
-                &seesaw_session::Backend::Local {
+            Some(l) => scute_session::open(
+                &scute_session::Backend::Local {
                     command: l.command,
                     cwd: l.folder.or(folder),
                 },
@@ -1237,21 +1237,21 @@ impl Seesaw {
     }
 
     /// The shell still running in Rex that a saved pane was on, if it is.
-    pub(super) fn running(&self, session: &str, block: &str) -> Option<seesaw_session::Pane> {
-        let backend = seesaw_session::Backend::Rex {
+    pub(super) fn running(&self, session: &str, block: &str) -> Option<scute_session::Pane> {
+        let backend = scute_session::Backend::Rex {
             socket: default_socket().filter(|s| s.exists())?,
             label: session.to_owned(),
             on: On::Block(block.to_owned()),
             tuning: self.tuning(),
         };
-        seesaw_session::open(&backend, 80, 24)
+        scute_session::open(&backend, 80, 24)
             .inspect_err(|e| log::info!("not restored: {e}"))
             .ok()
     }
 
     pub(super) fn show(
         &mut self,
-        pane: seesaw_session::Pane,
+        pane: scute_session::Pane,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<TermPane> {
@@ -1451,14 +1451,14 @@ impl Seesaw {
 
     /// The focused pane's Rex block when its session is followed whole: tabs, splits and closes there go to Rex,
     /// and come back as its view changes, so the session is the same wherever it is opened next.
-    fn followed_remote(&self, window: &Window, cx: &App) -> Option<seesaw_session::Remote> {
+    fn followed_remote(&self, window: &Window, cx: &App) -> Option<scute_session::Remote> {
         let r = self.focused(window, cx)?.read(cx).remote()?.clone();
         self.followed.contains_key(&r.at.session).then_some(r)
     }
 
     /// Sends a change to Rex without waiting for it; a failure is logged.
     fn tell_rex(
-        change: impl std::future::Future<Output = Result<(), seesaw_session::Error>> + Send + 'static,
+        change: impl std::future::Future<Output = Result<(), scute_session::Error>> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
         cx.background_executor()
@@ -1472,17 +1472,15 @@ impl Seesaw {
 
     /// Waits, off the window's thread, for shells being ended, and says so in place when one could not be.
     fn tell_ended(
-        ends: Vec<std::sync::mpsc::Receiver<seesaw_session::Killed>>,
+        ends: Vec<std::sync::mpsc::Receiver<scute_session::Killed>>,
         cx: &mut Context<Self>,
     ) {
         let wait = cx.background_executor().spawn(async move {
             (ends.into_iter())
                 .filter_map(
                     |e| match e.recv_timeout(std::time::Duration::from_secs(60)) {
-                        Ok(seesaw_session::Killed::Failed(why)) => Some(why),
-                        Ok(
-                            seesaw_session::Killed::Closed | seesaw_session::Killed::AlreadyGone,
-                        )
+                        Ok(scute_session::Killed::Failed(why)) => Some(why),
+                        Ok(scute_session::Killed::Closed | scute_session::Killed::AlreadyGone)
                         | Err(_) => None,
                     },
                 )
@@ -2366,7 +2364,7 @@ impl Seesaw {
         }
     }
 
-    /// Lets Rex drive this window: our actions as `seesaw.<name>` for its CLI and keymap, and `client.url.open`
+    /// Lets Rex drive this window: our actions as `scute.<name>` for its CLI and keymap, and `client.url.open`
     /// (`rex open`, and `$BROWSER` in Rex terminals): a web page opens in the browser, a file on the terminal's
     /// machine comes over through its block first; and Rex's questions: a pick of one item shows as a menu, the
     /// rest get `not_supported`, so other apps keep showing them.
@@ -2379,8 +2377,8 @@ impl Seesaw {
         const OPEN: &str = "client.url.open";
         // Every server this window shows a pane from, once each by socket: the pane being wired
         // counts too (it is not in a tab yet when `wire` calls this).
-        let mut links: Vec<seesaw_session::Link> = Vec::new();
-        let mut add = |link: &seesaw_session::Link| {
+        let mut links: Vec<scute_session::Link> = Vec::new();
+        let mut add = |link: &scute_session::Link| {
             if !links.iter().any(|l| l.socket() == link.socket()) {
                 links.push(link.clone());
             }
@@ -2402,7 +2400,7 @@ impl Seesaw {
             let socket = link.socket().to_owned();
             cx.spawn_in(window, async move |this, cx| {
                 let names: Vec<(String, &str)> = (ACTIONS.iter())
-                    .map(|(n, l, ..)| (format!("seesaw.{n}"), *l))
+                    .map(|(n, l, ..)| (format!("scute.{n}"), *l))
                     .chain([(OPEN.to_owned(), "Open")])
                     .collect();
                 let declared: Vec<(&str, &str)> =
@@ -2421,7 +2419,7 @@ impl Seesaw {
                         let p = &n.payload;
                         let call = p["call_id"].as_str().unwrap_or_default().to_owned();
                         let asked = p["action"].as_str().unwrap_or_default();
-                        let ours = (asked.strip_prefix("seesaw."))
+                        let ours = (asked.strip_prefix("scute."))
                             .and_then(|a| ACTIONS.iter().find(|(name, ..)| *name == a));
                         let answer = match (n.name.as_str(), ours) {
                             ("client_perform_requested", Some((name, ..))) => {
@@ -2446,7 +2444,7 @@ impl Seesaw {
                                             let name = Path::new(path)
                                                 .file_name()
                                                 .map(|n| n.to_os_string());
-                                            let to = std::env::temp_dir().join("seesaw-open");
+                                            let to = std::env::temp_dir().join("scute-open");
                                             // As much as the cache may hold, as for a file shown in place.
                                             let most = this
                                                 .update(cx, |s, _| s.look.ui.inlay.cache_bytes)
@@ -2485,12 +2483,12 @@ impl Seesaw {
                                     }
                                     Err(e) => {
                                         log::warn!("rex open: {e}");
-                                        Err(("internal", "Seesaw couldn't fetch the file"))
+                                        Err(("internal", "Scute couldn't fetch the file"))
                                     }
                                 }
                             }
                             ("client_perform_requested", None) => {
-                                Err(("not_supported", "Seesaw has no such action"))
+                                Err(("not_supported", "Scute has no such action"))
                             }
                             // A pick of one item shows as a menu, answered when picked or closed; a line of text in a field
                             // on the same menu, answered with Enter; the rest we can't show yet.
@@ -2557,7 +2555,7 @@ impl Seesaw {
                                 continue;
                             }
                             ("client_prompt_requested", _) => {
-                                Err(("not_supported", "Seesaw shows only pick prompts"))
+                                Err(("not_supported", "Scute shows only pick prompts"))
                             }
                             _ => continue,
                         };
@@ -2873,7 +2871,7 @@ impl Seesaw {
         *error = None;
         let ask = ask.clone();
         let hosts = self.look.ui.rex.hosts.clone();
-        let set_hosts = |hosts: Vec<seesaw_config::Host>, cx: &mut App| {
+        let set_hosts = |hosts: Vec<scute_config::Host>, cx: &mut App| {
             let v = serde_json::to_value(hosts).unwrap_or_default();
             live::set(cx, "ui/rex/hosts", v)
         };
@@ -2908,7 +2906,7 @@ impl Seesaw {
                     let _ = this.update_in(cx, |s, window, cx| match found {
                         Ok(_) => {
                             let mut hosts = s.look.ui.rex.hosts.clone();
-                            hosts.push(seesaw_config::Host { label, endpoint });
+                            hosts.push(scute_config::Host { label, endpoint });
                             let failed = set_hosts(hosts, cx).err();
                             s.ask(Ask::Filter, "", window, cx);
                             s.fail(failed)
@@ -3166,7 +3164,7 @@ impl Seesaw {
                     .relative()
                     .flex_1()
                     // Said, not left to stretch: a morph pins an `auto` height to its last target, and at fractional
-                    // sizes may never let go (Parallax, bugs-found-by-seesaw.md), so the pane stayed short.
+                    // sizes may never let go (Parallax, bugs-found-by-scute.md), so the pane stayed short.
                     .h_full()
                     .min_w_0()
                     .min_h_0()
@@ -3253,7 +3251,7 @@ const SEEN_BODY: usize = 0;
 const SEEN_SHEET: usize = 1;
 const SEEN_PILL: usize = 2;
 
-impl Render for Seesaw {
+impl Render for Scute {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The chrome is sized for the screen the window is on: another density or width (another monitor, an OS
         // zoom) sizes it again, icons and all.
@@ -3723,7 +3721,7 @@ impl Render for Seesaw {
             });
 
         let body = div()
-            .id("seesaw")
+            .id("scute")
             .relative()
             .size_full()
             .flex()
@@ -3829,7 +3827,7 @@ impl Render for Seesaw {
                 .param(7, local(SEEN_PILL))
         });
         // The Scaffold's own ground would cover the field (a backdrop draws under its element's background).
-        let scaffold = Scaffold::new("seesaw-frame")
+        let scaffold = Scaffold::new("scute-frame")
             .window_chrome(crate::chrome::CHROME)
             .fixed()
             .bg(parallax::gpui::transparent_black())
@@ -3889,7 +3887,7 @@ impl Render for Seesaw {
             let _ = me.update(cx, |s, cx| s.toasted(crate::toast::Event::Dismiss, cx));
         });
         div()
-            .id("seesaw-wallpaper")
+            .id("scute-wallpaper")
             .size_full()
             .children(picture)
             .child(scaffold)
@@ -3923,8 +3921,7 @@ mod tests {
 
     #[test]
     fn plain_keys_reach_the_program() {
-        let (store, _) =
-            seesaw_config::store::Store::load(None).expect("the bundled design parses");
+        let (store, _) = scute_config::store::Store::load(None).expect("the bundled design parses");
         for platform in [Platform::Mac, Platform::Other] {
             let (chords, bad) = store.design.ui.chords(platform);
             assert!(bad.is_empty(), "{bad:?}");

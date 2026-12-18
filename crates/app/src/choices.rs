@@ -1,4 +1,4 @@
-//! Your choices: what Seesaw may ask about and what closing does, in plain words, everything off until it is turned on.
+//! Your choices: what Scute may ask about and what closing does, in plain words, everything off until it is turned on.
 //! The welcome's last step draws them; they stay in the settings for good. What each choice sets is data (`settings.json`
 //! `choices`).
 
@@ -8,7 +8,7 @@ use crate::look::{Look, hsla};
 use parallax::gpui::{AnyElement, App, CornerShape, FontWeight, SharedString, div};
 use parallax::icons::icon;
 use parallax::prelude::*;
-use seesaw_config::walk::{Choice, Choices};
+use scute_config::walk::{Choice, Choices};
 use std::collections::HashSet;
 
 /// The settings section drawn here.

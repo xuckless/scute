@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# shot.sh out.png [WxH] [seconds] [steps...]: the real Seesaw window (target/debug/seesaw, GPU shaders and glass
+# shot.sh out.png [WxH] [seconds] [steps...]: the real Scute window (target/debug/scute, GPU shaders and glass
 # included) in a private headless GNOME Shell on its own D-Bus and Wayland display, then a screenshot of it. Nothing of
-# the desktop session is touched. SEESAW_CONFIG=dir copies dir in as the config folder (ui.json patches and so on);
-# SEESAW_KEEP=dir copies the config folder out at the end (to see what was saved). SEESAW_BIN overrides the binary.
+# the desktop session is touched. SCUTE_CONFIG=dir copies dir in as the config folder (ui.json patches and so on);
+# SCUTE_KEEP=dir copies the config folder out at the end (to see what was saved). SCUTE_BIN overrides the binary.
 # Needs gnome-shell, dbus-run-session and python3-gobject.
 #
 # Steps drive the window through Mutter's RemoteDesktop on the private bus, in order, before the final screenshot.
@@ -19,16 +19,16 @@ size=${2:-1280x800}
 secs=${3:-4}
 shift $(($# < 3 ? $# : 3))
 root=$(cd "$(dirname "$0")/.." && pwd)
-bin=${SEESAW_BIN:-$root/target/debug/seesaw}
-[ -x "$bin" ] || { echo "no $bin: cargo build -p seesaw" >&2; exit 1; }
-scratch=$(mktemp -d "${TMPDIR:-/tmp}/seesaw-shot.XXXXXX")
+bin=${SCUTE_BIN:-$root/target/debug/scute}
+[ -x "$bin" ] || { echo "no $bin: cargo build -p scute" >&2; exit 1; }
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/scute-shot.XXXXXX")
 chmod 700 "$scratch"
 trap 'rm -rf "$scratch"' EXIT
 mkdir -p "$scratch/run" "$scratch/config/glib-2.0/settings" "$scratch/data" "$scratch/cache" "$scratch/state"
 chmod 700 "$scratch/run"
 # The shell keeps its settings in a scratch keyfile, never the desktop's dconf; no welcome tour.
 printf '[org/gnome/shell]\nwelcome-dialog-last-shown-version='"'"'999'"'"'\n' >"$scratch/config/glib-2.0/settings/keyfile"
-[ -n "${SEESAW_CONFIG:-}" ] && cp -r "$SEESAW_CONFIG" "$scratch/config/seesaw"
+[ -n "${SCUTE_CONFIG:-}" ] && cp -r "$SCUTE_CONFIG" "$scratch/config/scute"
 printf '%s\n' "$@" >"$scratch/steps"
 
 # Inside the private bus: the shell, the app on its display, the steps, then the picture of the app's window alone.
@@ -37,7 +37,7 @@ printf '%s\n' "$@" >"$scratch/steps"
 export OUT=$out SIZE=$size SECS=$secs BIN=$bin SCRATCH=$scratch
 XDG_RUNTIME_DIR=$scratch/run XDG_CONFIG_HOME=$scratch/config XDG_DATA_HOME=$scratch/data \
   XDG_CACHE_HOME=$scratch/cache XDG_STATE_HOME=$scratch/state GSETTINGS_BACKEND=keyfile dbus-run-session -- bash -c '
-  display=seesaw-shot-$$
+  display=scute-shot-$$
   # PipeWire carries the screen-cast stream that absolute pointer motion is given in.
   pipewire >"$SCRATCH/pipewire.log" 2>&1 &
   gnome-shell --headless --no-x11 --virtual-monitor "$SIZE" --wayland-display "$display" >"$SCRATCH/shell.log" 2>&1 &
@@ -189,7 +189,7 @@ if steps:
 sys.exit(0 if shot("$OUT") else 1)
 PY
   status=$?
-  [ -n "${SEESAW_KEEP:-}" ] && { mkdir -p "$SEESAW_KEEP"; cp -r "$SCRATCH/config/seesaw/." "$SEESAW_KEEP/" 2>/dev/null || true; }
+  [ -n "${SCUTE_KEEP:-}" ] && { mkdir -p "$SCUTE_KEEP"; cp -r "$SCRATCH/config/scute/." "$SCUTE_KEEP/" 2>/dev/null || true; }
   kill $(cat "$SCRATCH/app.pid") $shell %1 2>/dev/null; wait $shell 2>/dev/null
   [ $status = 0 ] || { tail -n 20 "$SCRATCH/app.log" "$SCRATCH/shell.log" >&2; }
   exit $status

@@ -79,7 +79,7 @@ jobs:
       # The test build and the release build together outgrow the runner's disk: the tests are done, so theirs goes.
       - name: Release build
         shell: bash
-        run: rm -rf target/debug && cargo build --release --locked -p seesaw -p see
+        run: rm -rf target/debug && cargo build --release --locked -p scute -p see
 
   licences:
     runs-on: ubuntu-24.04

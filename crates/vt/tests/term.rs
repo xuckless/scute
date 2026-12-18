@@ -1,6 +1,6 @@
-use seesaw_vt::links::{detect, path_and_place};
-use seesaw_vt::scan::{Kind, Piece, Scanner, fields};
-use seesaw_vt::{Pasted, Replies, Scroll, Term};
+use scute_vt::links::{detect, path_and_place};
+use scute_vt::scan::{Kind, Piece, Scanner, fields};
+use scute_vt::{Pasted, Replies, Scroll, Term};
 
 /// All the pass-through bytes and all the signals, whatever the chunking.
 fn scan_all(nonce: Option<u64>, chunks: &[&[u8]]) -> (Vec<u8>, Vec<(Kind, Vec<u8>)>) {
@@ -308,7 +308,7 @@ fn plain_stream_is_not_held() {
 
 #[test]
 fn keys_encode() {
-    use seesaw_vt::keys::Mods;
+    use scute_vt::keys::Mods;
     let none = Mods::default();
     let ctrl = Mods { ctrl: true, ..none };
     let alt = Mods { alt: true, ..none };
@@ -411,11 +411,11 @@ fn paste_follows_mode() {
 #[test]
 fn theme_colors_apply() {
     let mut t = Term::new(10, 2, 0, Replies::Drop).unwrap();
-    let ansi = std::array::from_fn(|i| seesaw_vt::Rgb(i as u8, 0, 0));
+    let ansi = std::array::from_fn(|i| scute_vt::Rgb(i as u8, 0, 0));
     t.set_colors(
-        seesaw_vt::Rgb(1, 2, 3),
-        seesaw_vt::Rgb(4, 5, 6),
-        seesaw_vt::Rgb(7, 8, 9),
+        scute_vt::Rgb(1, 2, 3),
+        scute_vt::Rgb(4, 5, 6),
+        scute_vt::Rgb(7, 8, 9),
         ansi,
     )
     .unwrap();
@@ -423,16 +423,16 @@ fn theme_colors_apply() {
     let f = t.frame().unwrap().unwrap();
     assert_eq!(
         (f.fg, f.bg),
-        (seesaw_vt::Rgb(1, 2, 3), seesaw_vt::Rgb(4, 5, 6))
+        (scute_vt::Rgb(1, 2, 3), scute_vt::Rgb(4, 5, 6))
     );
     assert_eq!(
         f.rows[0][0].look.fg,
-        Some(seesaw_vt::Rgb(1, 0, 0)),
+        Some(scute_vt::Rgb(1, 0, 0)),
         "ANSI red is the theme's"
     );
     assert_eq!(
         f.rows[0][1].look.fg,
-        Some(seesaw_vt::Rgb(255, 0, 0)),
+        Some(scute_vt::Rgb(255, 0, 0)),
         "cube colour 196 is xterm's"
     );
 }
@@ -477,7 +477,7 @@ fn rex_resize_applies_in_stream() {
 /// zsh's end-of-line mark (PROMPT_SP): output that ends without a newline ("sdaf"), then `%`, a line's width less one
 /// of spaces (so the line soft-wraps when the output didn't end at the left edge) and `\r \r`; the prompt follows on
 /// the wrapped row. Widening the terminal must leave the prompt at the left of its own row when
-/// the shell marks it (OSC 133, data/shell/seesaw.zsh), where an unmarked prompt rewraps onto the `%` row.
+/// the shell marks it (OSC 133, data/shell/scute.zsh), where an unmarked prompt rewraps onto the `%` row.
 #[test]
 fn marked_prompts_survive_a_resize() {
     let rows: &[(&str, &[u8], &str)] =
@@ -505,8 +505,8 @@ fn marked_prompts_survive_a_resize() {
 /// word, three a line. A program that reports the mouse gets the press instead, unless Shift is held.
 #[test]
 fn pointer_selects_and_copies() {
-    use seesaw_vt::keys::Mods;
-    use seesaw_vt::{Pointer, Press, Surface};
+    use scute_vt::keys::Mods;
+    use scute_vt::{Pointer, Press, Surface};
     let surface = Surface {
         cell_w: 10.,
         cell_h: 20.,
@@ -596,8 +596,8 @@ fn pointer_selects_and_copies() {
 /// dragged inside the grid, it never asks.
 #[test]
 fn selection_drag_autoscrolls() {
-    use seesaw_vt::keys::Mods;
-    use seesaw_vt::{Pointer, Press, Surface};
+    use scute_vt::keys::Mods;
+    use scute_vt::{Pointer, Press, Surface};
     let surface = Surface {
         cell_w: 10.,
         cell_h: 20.,
@@ -635,7 +635,7 @@ fn selection_drag_autoscrolls() {
 /// Every libghostty effect we use, one row each: what a program sends, what it hears back, and what the app is told.
 #[test]
 fn effects_answer_and_report() {
-    use seesaw_vt::{Leave, News, Progress};
+    use scute_vt::{Leave, News, Progress};
     type Row = (&'static str, &'static [u8], Leave, &'static str, Vec<News>);
     let rows: Vec<Row> = vec![
         (
@@ -645,7 +645,7 @@ fn effects_answer_and_report() {
             "\x1b[8;5;20t",
             vec![],
         ),
-        ("version", b"\x1b[>q", Leave::Deny, "Seesaw", vec![]),
+        ("version", b"\x1b[>q", Leave::Deny, "Scute", vec![]),
         (
             "colour scheme",
             b"\x1b[?996n",
@@ -784,8 +784,8 @@ fn restored_terminal_keeps_its_colours() {
     let mut stream = Vec::new();
     source.encode_snapshot(&mut stream).unwrap();
     let mut t = Term::new(10, 2, 10, Replies::Drop).unwrap();
-    let ink = seesaw_vt::Rgb(1, 2, 3);
-    t.set_colors(ink, seesaw_vt::Rgb(4, 5, 6), ink, [ink; 16])
+    let ink = scute_vt::Rgb(1, 2, 3);
+    t.set_colors(ink, scute_vt::Rgb(4, 5, 6), ink, [ink; 16])
         .unwrap();
     t.feed(&stream);
     assert_eq!(t.frame().unwrap().unwrap().fg, ink);
@@ -922,7 +922,7 @@ fn kitty_pictures_place_and_read() {
 
 #[test]
 fn key_strokes_encode() {
-    use seesaw_vt::keys::{Mods, Stroke};
+    use scute_vt::keys::{Mods, Stroke};
     // (what, modes set first, stroke, key, the bytes)
     let rows: &[(&str, &[u8], Stroke, &str, &[u8])] = &[
         (
@@ -992,8 +992,8 @@ fn looking_back_shows_the_row_under_the_screen() {
 
 #[test]
 fn double_click_words_end_where_told() {
-    use seesaw_vt::keys::Mods;
-    use seesaw_vt::{Pointer, Press, Surface};
+    use scute_vt::keys::Mods;
+    use scute_vt::{Pointer, Press, Surface};
     let surface = Surface {
         cell_w: 10.,
         cell_h: 20.,
@@ -1024,7 +1024,7 @@ fn double_click_words_end_where_told() {
 
 #[test]
 fn sixel_decodes() {
-    use seesaw_vt::pictures::sixel;
+    use scute_vt::pictures::sixel;
     // (what, data after `q`, size, pixels to check as (x, y, rgba))
     type Row = (
         &'static str,
@@ -1180,8 +1180,8 @@ fn other_protocols_become_kitty_pictures() {
 /// at 1.25x): far along a row it must not drift.
 #[test]
 fn a_click_lands_on_its_cell_at_any_scale() {
-    use seesaw_vt::keys::Mods;
-    use seesaw_vt::{Pointer, Press, Surface};
+    use scute_vt::keys::Mods;
+    use scute_vt::{Pointer, Press, Surface};
     // (name, cell width, cell height, column, row)
     let rows = [
         ("whole cells", 10., 20., 100u16, 30u16),
@@ -1223,7 +1223,7 @@ fn a_half_open_sequence_does_not_outlive_its_stream() {
 
 #[test]
 fn a_wheel_step_lands_on_its_cell_at_any_scale() {
-    use seesaw_vt::Surface;
+    use scute_vt::Surface;
     // (name, cell width, cell height, column, row)
     let rows = [
         ("whole cells", 10., 20., 100u16, 30u16),
@@ -1276,7 +1276,7 @@ fn snapshot_stream() -> Vec<u8> {
 
 #[test]
 fn a_snapshot_is_read_once_and_bad_ones_are_dropped_with_a_reason() {
-    use seesaw_vt::SnapshotFault::{Corrupt, RecordTooLarge, TooLarge, Version};
+    use scute_vt::SnapshotFault::{Corrupt, RecordTooLarge, TooLarge, Version};
     let good = snapshot_stream();
     let bounds = records(&good);
     let (finish, finish_end) = {
@@ -1323,7 +1323,7 @@ fn a_snapshot_is_read_once_and_bad_ones_are_dropped_with_a_reason() {
         &'static str,
         Vec<u8>,
         Option<[&'static str; 3]>,
-        Option<seesaw_vt::SnapshotFault>,
+        Option<scute_vt::SnapshotFault>,
     );
     let rows: Vec<Row> = vec![
         ("whole", with_tail(good.clone()), Some(restored), None),

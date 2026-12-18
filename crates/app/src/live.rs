@@ -1,8 +1,8 @@
 //! The design every window draws, as one global: a setting changed here (or in its file) redraws the whole app.
 
 use parallax::gpui::{App, BorrowAppContext as _, Global, Task};
-use seesaw_config::Design;
-use seesaw_config::store::{Store, config_dir};
+use scute_config::Design;
+use scute_config::store::{Store, config_dir};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -24,7 +24,7 @@ pub fn start(cx: &mut App) -> Result<(), serde_json::Error> {
         if let Err(e) = cx.global_mut::<Live>().0.flush() {
             log::warn!("settings not saved: {e}");
         }
-        seesaw_session::end_forwards();
+        scute_session::end_forwards();
         async {}
     })
     .detach();

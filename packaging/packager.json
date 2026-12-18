@@ -1,23 +1,23 @@
 {
-  "productName": "Seesaw",
-  "identifier": "dev.seesaw.Seesaw",
+  "productName": "Scute",
+  "identifier": "cc.skink.Scute",
   "description": "A terminal for more than text",
   "longDescription": "A terminal on libghostty, drawn by Parallax. Programs can put pictures, video, web pages and charts in the scrollback.",
   "licenseFile": "LICENSE",
   "category": "Utility",
   "outDir": "target/release",
   "binaries": [
-    { "path": "seesaw", "main": true },
+    { "path": "scute", "main": true },
     { "path": "see" }
   ],
   "icons": [
-    "packaging/linux/icons/48x48/dev.seesaw.Seesaw.png",
-    "packaging/linux/icons/64x64/dev.seesaw.Seesaw.png",
-    "packaging/linux/icons/128x128/dev.seesaw.Seesaw.png",
-    "packaging/linux/icons/256x256/dev.seesaw.Seesaw.png",
-    "packaging/linux/icons/512x512/dev.seesaw.Seesaw.png",
-    "packaging/seesaw.ico",
-    "packaging/seesaw.icns"
+    "packaging/linux/icons/48x48/cc.skink.Scute.png",
+    "packaging/linux/icons/64x64/cc.skink.Scute.png",
+    "packaging/linux/icons/128x128/cc.skink.Scute.png",
+    "packaging/linux/icons/256x256/cc.skink.Scute.png",
+    "packaging/linux/icons/512x512/cc.skink.Scute.png",
+    "packaging/scute.ico",
+    "packaging/scute.icns"
   ],
   "deb": {
     "desktopTemplate": "packaging/linux/desktop.hbs",
@@ -25,17 +25,17 @@
     "depends": ["libc6", "libxcb1", "libxkbcommon0", "libxkbcommon-x11-0", "libfontconfig1", "libvulkan1", "libwayland-client0"],
     "files": {
       "data/apps/skink.svg": "usr/share/icons/hicolor/scalable/apps/skink.svg",
-      "LICENSE": "usr/share/doc/seesaw/LICENSE",
-      "NOTICE": "usr/share/doc/seesaw/NOTICE",
-      "licenses": "usr/share/doc/seesaw/licenses"
+      "LICENSE": "usr/share/doc/scute/LICENSE",
+      "NOTICE": "usr/share/doc/scute/NOTICE",
+      "licenses": "usr/share/doc/scute/licenses"
     }
   },
   "appimage": {
     "files": {
       "data/apps/skink.svg": "usr/share/icons/hicolor/scalable/apps/skink.svg",
-      "LICENSE": "usr/share/doc/seesaw/LICENSE",
-      "NOTICE": "usr/share/doc/seesaw/NOTICE",
-      "licenses": "usr/share/doc/seesaw/licenses"
+      "LICENSE": "usr/share/doc/scute/LICENSE",
+      "NOTICE": "usr/share/doc/scute/NOTICE",
+      "licenses": "usr/share/doc/scute/licenses"
     }
   }
 }

@@ -1,8 +1,8 @@
-//! `seesaw-twin out.png [width height scale seconds]`: the real window, drawn offscreen by the wgpu renderer, after
+//! `scute-twin out.png [width height scale seconds]`: the real window, drawn offscreen by the wgpu renderer, after
 //! `seconds` of life, then each step that follows: a left click at `x,y` (logical px), a chord `key:ctrl-shift-e`,
 //! `type:words` typed (`;` is Enter), `wait:n` (n x 20 frames), `inspect` (Parallax's layout inspector).
-//! `seesaw-twin roles`: every theme's colour roles as JSON, for design mockups (design/).
-//! `SEESAW_MARKS=<theme>`: instead of the window, every program's tile and menu sign on that theme (a contact sheet).
+//! `scute-twin roles`: every theme's colour roles as JSON, for design mockups (design/).
+//! `SCUTE_MARKS=<theme>`: instead of the window, every program's tile and menu sign on that theme (a contact sheet).
 
 use parallax::gpui::{
     AppContext as _, Context, HeadlessAppContext, IntoElement, Keystroke, MouseButton,
@@ -10,10 +10,10 @@ use parallax::gpui::{
     Window, div, point, px, size,
 };
 use parallax::widgets::Root;
-use seesaw::look::{Look, hsla};
-use seesaw::programs::{glyph, sign, tile};
-use seesaw::shell::{Seesaw, fonts};
-use seesaw_config::Design;
+use scute::look::{Look, hsla};
+use scute::programs::{glyph, sign, tile};
+use scute::shell::{Scute, fonts};
+use scute_config::Design;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -69,15 +69,15 @@ fn main() -> anyhow::Result<()> {
         gpui_platform::current_headless_renderer,
     );
     cx.update(fonts);
-    cx.update(|cx| seesaw::live::install(None, cx))?;
-    let sheet = std::env::var("SEESAW_MARKS").ok();
+    cx.update(|cx| scute::live::install(None, cx))?;
+    let sheet = std::env::var("SCUTE_MARKS").ok();
     let window = cx.open_window(size(px(w), px(h)), move |window, cx| {
-        let app = cx.new(|cx| Seesaw::new(window, cx));
+        let app = cx.new(|cx| Scute::new(window, cx));
         match sheet {
             Some(theme) => {
                 let mut design = Design::defaults().unwrap_or_else(|e| panic!("{e}"));
                 design.ui.theme = theme;
-                let look = Look::new(&design, seesaw::look::Screen::of(window, cx));
+                let look = Look::new(&design, scute::look::Screen::of(window, cx));
                 look.apply(cx);
                 let sheet = cx.new(|_| Sheet(look));
                 cx.new(|cx| Root::new(sheet, window, cx))
@@ -197,7 +197,7 @@ impl Render for Sheet {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let look = &self.0;
         let programs = &look.ui.programs;
-        let all = seesaw_config::marks()
+        let all = scute_config::marks()
             .iter()
             .chain(&programs.known)
             .chain([&programs.shell]);

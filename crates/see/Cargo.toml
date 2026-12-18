@@ -1,6 +1,6 @@
 [package]
 name = "see"
-description = "Show a picture, film or page in a Seesaw terminal"
+description = "Show a picture, film or page in a Scute terminal"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 [dependencies]
 imagesize = "0.15.0"
 serde_json = "1"
-seesaw-config = { path = "../config" }
+scute-config = { path = "../config" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

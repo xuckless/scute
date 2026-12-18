@@ -1,6 +1,6 @@
 <!doctype html>
 <!--
-  Seesaw, the window, as a mockup to port pixel for pixel into Parallax (crates/app/src/shell.rs).
+  Scute, the window, as a mockup to port pixel for pixel into Parallax (crates/app/src/shell.rs).
   Layout after Wubble (the-wallpaper-project src/wubble/browser): one frosted sidebar inset 8 from the window,
   rows 36 on a pitch of 40, radius 10, the page inset 8 with concentric corners (window 22 - 8 = 14).
   The field and its traced shadows are crates/app/src/shaders/frame.wgsl, ported line for line to GLSL below.
@@ -9,7 +9,7 @@
 <html>
 <head>
 <meta charset="utf-8">
-<title>Seesaw mockup</title>
+<title>Scute mockup</title>
 <style>
 @font-face { font-family: "Geist Plus"; src: url(../assets/fonts/GeistPlus-Regular.ttf); font-weight: 400; }
 @font-face { font-family: "Geist Plus"; src: url(../assets/fonts/GeistPlus-Medium.ttf); font-weight: 500; }
@@ -157,7 +157,7 @@ fetch('roles.json').then(r => r.json()).then(all => {
   document.getElementById('term').innerHTML =
 `<span style="${A('ink3')}">Last login: Thu Dec 17 01:42 on rex</span>
 <span class="seg" style="background:${r.raised}">xuckl@fedora</span><span class="seg" style="background:${r.blue};color:${r.ground}"> ~/Dev/liberate </span> cargo test --workspace
-<span style="${A('green')}">   Compiling</span> seesaw-config v0.1.0
+<span style="${A('green')}">   Compiling</span> scute-config v0.1.0
 <span style="${A('green')}">    Finished</span> test profile in 4.21s
 test result: <span style="${A('green')}">ok</span>. 9 passed; 0 failed
 <span class="seg" style="background:${r.raised}">xuckl@fedora</span><span class="seg" style="background:${r.blue};color:${r.ground}"> ~/Dev/liberate </span> <span class="caret"></span>`;

@@ -3,9 +3,10 @@
 All notable changes are here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
-## [1.0.0] - 2026-12-17
+## [1.0.0] - 2026-12-18
 
-The first release.
+The first release. Scute was called Seesaw while it was made: its config, data, state and cache folders move to their
+new names once, on the first start (Sheldon's paths follow).
 
 ### Added
 
@@ -30,7 +31,7 @@ The first release.
 - zsh prompt marks (OSC 133) added through our own `ZDOTDIR`, with your dotfiles left alone.
 - Packages: the deb, AppImage and Arch package (tar and PKGBUILD) on Linux, with a launcher entry, icons and AppStream metadata;
   `scripts/install-local.sh` for a per-user install.
-- Command line: `seesaw [folder]`, `seesaw -e program`, `--version`, `--help`.
+- Command line: `scute [folder]`, `scute -e program`, `--version`, `--help`.
 - A log file with one old copy kept, and panics written to it.
 - CI on Linux, macOS and Windows, and a release workflow that only ever makes a draft.
 - Settings (Ctrl+Shift+E): every value of every data file with a fitting control, found by name or by pressing a key.

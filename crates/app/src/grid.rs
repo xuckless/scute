@@ -9,7 +9,7 @@ use parallax::gpui::{
     App, Bounds, ContentMask, CornerShape, Corners, DecorationRun, Hsla, LineLayout, PathBuilder,
     Pixels, Rgba, ShapedGlyph, ShapedRun, TextAlign, TextRun, Window, fill, point, px, size,
 };
-use seesaw_vt::{CursorShape, Frame, Line, Run};
+use scute_vt::{CursorShape, Frame, Line, Run};
 
 /// `ui.json` `prompt.caret` → the shape a program's block cursor is drawn as.
 const CARETS: &[(&str, CursorShape)] = &[

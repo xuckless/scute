@@ -1,4 +1,4 @@
-# Oh My Zsh's agnoster theme, rebuilt for Starship by Seesaw (Apache-2.0) so switching changes nothing you can see.
+# Oh My Zsh's agnoster theme, rebuilt for Starship by Scute (Apache-2.0) so switching changes nothing you can see.
 # Agnoster's ⚙ for background jobs never shows in zsh (it counts jobs in a subshell), so jobs is left out here
 # too; add ${jobs} after ${custom.root} to have it. Same segments in the same order, ANSI colours (so the terminal theme paints them), Powerline separators, the same
 # spaces. Segment by segment: status (✘ failed, ⚡ root, ⚙ jobs) and user@host on black, the path on blue, git on

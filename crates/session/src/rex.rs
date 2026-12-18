@@ -5,7 +5,7 @@
 //! its client across drops with the welcome's reconnect token and comes back with backoff; a data connection
 //! resumes its stream by byte count, or starts a new one (a fresh snapshot) when the server can't resume it.
 //!
-//! How Seesaw maps onto Rex (sessions, windows as tabs, blocks as panes) is written at `open_pane` in the app's
+//! How Scute maps onto Rex (sessions, windows as tabs, blocks as panes) is written at `open_pane` in the app's
 //! `shell.rs`; `wire::windows` reads a session's view into tabs and splits.
 
 //! inside one session (`session.view`) are read by `Link::view` for the app to follow.
@@ -50,7 +50,7 @@ pub(crate) fn runtime() -> Result<&'static tokio::runtime::Runtime, Error> {
     RT.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
-            .thread_name("seesaw-rex")
+            .thread_name("scute-rex")
             .enable_all()
             .build()
             .map_err(|e| e.to_string())
@@ -607,7 +607,7 @@ impl Link {
             // We make no calls on other servers for Rex; say so at once rather than let the action wait.
             Route::App { name, payload, .. } if name == "client_call_requested" => {
                 let id = payload["call_id"].as_str().unwrap_or_default();
-                let no = json!({"call_id": id, "error": {"code": "not_supported", "message": "Seesaw makes no calls for Rex"}});
+                let no = json!({"call_id": id, "error": {"code": "not_supported", "message": "Scute makes no calls for Rex"}});
                 if let Err(e) = self.ask("client.reply", no) {
                     log::warn!("Rex: {e}");
                 }

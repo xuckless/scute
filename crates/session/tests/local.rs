@@ -3,13 +3,13 @@
 
 #![cfg(unix)]
 
-use seesaw_session::{Backend, Output, open};
+use scute_session::{Backend, Output, open};
 use std::time::Duration;
 
 /// What a pane's output channel holds (the crate's `OUT_CAP`).
 const HELD_MOST: usize = 64;
 
-fn local(words: &[&str]) -> seesaw_session::Pane {
+fn local(words: &[&str]) -> scute_session::Pane {
     open(
         &Backend::Local {
             command: words.iter().map(|w| (*w).to_owned()).collect(),

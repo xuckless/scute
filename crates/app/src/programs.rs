@@ -9,11 +9,11 @@ use parallax::icons::icon;
 use parallax::motion::chain::AnimateExt as _;
 use parallax::prelude::*;
 use parallax_style::aliases::{LoopExt as _, PING};
-use seesaw_config::{Programs, Rgb, State, contrast, legible};
+use scute_config::{Programs, Rgb, State, contrast, legible};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-// Tab states and known programs are data: `ui.json` `programs` (`seesaw_config::Programs`); the marks we ship are
+// Tab states and known programs are data: `ui.json` `programs` (`scute_config::Programs`); the marks we ship are
 // `data/programs/marks.json` (`scripts/icons.py`).
 
 /// What a menu row or header calls a program's sign: `@command` for its mark, else our glyph's name.
@@ -122,7 +122,7 @@ pub fn tile(
 pub const APP_ICONS: &[(&str, &[u8])] =
     &[("skink", include_bytes!("../../../data/apps/skink.svg"))];
 
-/// A program's own icon, the way a dock finds it: the person's own file first (`~/.config/seesaw/apps/<name>.svg`
+/// A program's own icon, the way a dock finds it: the person's own file first (`~/.config/scute/apps/<name>.svg`
 /// or `.png`), then one we ship, then the one its desktop entry names in the icon theme. `None`: it wears our glyph.
 pub fn app_icon(name: &str) -> Option<Arc<Image>> {
     let home = PathBuf::from(std::env::var_os("HOME")?);
@@ -146,7 +146,7 @@ pub fn app_icon(name: &str) -> Option<Arc<Image>> {
     };
     let own = ["svg", "png"]
         .iter()
-        .find_map(|ext| load(&config.join(format!("seesaw/apps/{name}.{ext}"))));
+        .find_map(|ext| load(&config.join(format!("scute/apps/{name}.{ext}"))));
     let shipped = || {
         APP_ICONS
             .iter()
