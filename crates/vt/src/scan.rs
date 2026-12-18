@@ -81,6 +81,9 @@ pub struct Scanner {
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
 
+/// The longest head we will hold: the longest route prefix (10) plus generous DCS parameters.
+const HEAD_MAX: usize = 64;
+
 fn intro_byte(intro: Intro) -> u8 {
     match intro {
         Intro::Osc => b']',
@@ -95,6 +98,12 @@ impl Scanner {
             state: State::Ground,
             nonce,
         }
+    }
+
+    /// Back to Ground: a new stream (nonce change, reset, snapshot restore) must not splice its bytes
+    /// into a sequence the old stream left unterminated.
+    pub fn reset(&mut self) {
+        self.state = State::Ground;
     }
 
     /// Split `input` into pass-through bytes and signals, in stream order. State carries over to the next call.
@@ -137,6 +146,14 @@ impl Scanner {
                 }
             },
             State::Head { intro, mut name } => {
+                // A head longer than every route's prefix + DCS params can never match; hand the held
+                // bytes back rather than buffer (and re-filter) without bound.
+                if name.len() >= HEAD_MAX {
+                    out.bytes(&[ESC, intro_byte(intro)]);
+                    out.bytes(&name);
+                    self.state = State::Ground;
+                    return self.step(b, out);
+                }
                 name.push(b);
                 let params = |c: &u8| intro == Intro::Dcs && (c.is_ascii_digit() || *c == b';');
                 let named: Vec<u8> = name.iter().filter(|c| !params(c)).copied().collect();
@@ -171,7 +188,8 @@ impl Scanner {
                 mut body,
                 esc,
             } => {
-                let end = (esc && b == b'\\') || (!esc && b == BEL);
+                // BEL ends OSC only; APC and DCS end at ST, so a BEL inside them is body, not terminator.
+                let end = (esc && b == b'\\') || (!esc && b == BEL && intro == Intro::Osc);
                 if end {
                     self.finish(intro, row, body, b == BEL, out);
                     State::Ground
@@ -179,6 +197,9 @@ impl Scanner {
                     out.bytes(&[ESC, intro_byte(intro)]);
                     out.bytes(ROUTES[row].1);
                     out.bytes(&body);
+                    if esc {
+                        out.bytes(&[ESC]);
+                    }
                     self.state = State::Ground;
                     return self.step(b, out);
                 } else if b == ESC {

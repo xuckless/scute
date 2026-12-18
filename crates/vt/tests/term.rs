@@ -109,6 +109,18 @@ fn scanner_splits_streams() {
             &[(Kind::See, b"a=\x1bb")],
         ),
         ("lone esc at end held", b"ab\x1b", b"ab", &[]),
+        (
+            "BEL inside an APC body is body, not terminator",
+            b"\x1b_rex1;42;{\"t\":\"a\x07b\"}\x1b\\",
+            b"",
+            &[(Kind::Rex, b"{\"t\":\"a\x07b\"}")],
+        ),
+        (
+            "BEL inside a sixel body is body, not terminator",
+            b"\x1bPq#0~\x07~\x1b\\",
+            b"",
+            &[(Kind::Sixel, b"#0~\x07~")],
+        ),
     ];
     for (name, input, want_bytes, want_sigs) in rows {
         let want: Vec<(Kind, Vec<u8>)> = want_sigs.iter().map(|(k, b)| (*k, b.to_vec())).collect();
@@ -1027,6 +1039,34 @@ fn sixel_decodes() {
         }
     }
     assert_eq!(sixel(b""), None, "nothing drawn");
+    // Untrusted repeat counts and raster claims are rejected before expanding/allocating.
+    assert_eq!(sixel(b"!4294967295~"), None, "repeat bomb");
+    assert_eq!(sixel(b"!999999999999999999999~"), None, "saturating repeat");
+    assert_eq!(sixel(b"\"1;1;4294967295;4294967295#1~"), None, "raster bomb");
+    assert_eq!(sixel(b"\"1;1;8192;8193#1~"), None, "over the pixel cap");
+}
+
+#[test]
+fn scanner_gives_up_on_a_long_head_and_resets_clean() {
+    // A DCS head with endless parameter digits passes through instead of buffering forever.
+    let mut input = b"\x1bP".to_vec();
+    input.extend(std::iter::repeat_n(b'0', 5000));
+    input.extend_from_slice(b"q#0~\x1b\\after");
+    let (bytes, sigs) = scan_all(None, &[&input]);
+    assert_eq!(bytes, input, "held bytes handed back, the rest streamed through");
+    assert!(sigs.is_empty());
+    // Reset drops an unterminated sequence instead of splicing the next stream into it.
+    let mut s = Scanner::new(None);
+    assert!(s.push(b"a\x1b]7337;kind=image").iter().all(|p| matches!(p, Piece::Bytes(_))));
+    s.reset();
+    let pieces = s.push(b"\x1b]7337;kind=web\x07");
+    assert_eq!(
+        pieces,
+        vec![Piece::Signal {
+            kind: Kind::See,
+            body: b"kind=web".to_vec()
+        }]
+    );
 }
 
 #[test]

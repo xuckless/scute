@@ -551,6 +551,7 @@ impl Term {
     /// new stream, which opens with a snapshot again (as after a reconnect Rex couldn't resume).
     pub fn set_nonce(&mut self, nonce: u64) {
         self.scanner.nonce = Some(nonce);
+        self.scanner.reset();
         self.stage = Stage::Opening(Vec::new());
     }
 
@@ -588,9 +589,10 @@ impl Term {
                 Ok(t) => {
                     self.term = t;
                     self.search = None;
+                    self.scanner.reset();
                     (Stage::Live, held.get(used..).unwrap_or_default().to_vec())
                 }
-                Err(_) => (Stage::Live, Vec::new()),
+                Err(_) => (Stage::Live, held.get(used..).unwrap_or_default().to_vec()),
             },
             Err(_) if held.len() < MAX_SNAPSHOT => (Stage::Opening(held), Vec::new()),
             Err(_) => (Stage::Live, Vec::new()), // never decoded: drop it rather than print binary
@@ -685,15 +687,19 @@ impl Term {
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16, cell_w: u32, cell_h: u32) -> Result<()> {
-        if let Some(e) = self.effects() {
-            e.size = SizeReportSize {
-                rows,
-                columns: cols,
-                cell_width: cell_w,
-                cell_height: cell_h,
-            };
+        // Report only a size the terminal actually took, or queries would echo a fiction.
+        let out = self.term.resize(cols, rows, cell_w, cell_h);
+        if out.is_ok() {
+            if let Some(e) = self.effects() {
+                e.size = SizeReportSize {
+                    rows,
+                    columns: cols,
+                    cell_width: cell_w,
+                    cell_height: cell_h,
+                };
+            }
         }
-        self.term.resize(cols, rows, cell_w, cell_h)
+        out
     }
 
     fn effects(&mut self) -> Option<&mut Effects> {
@@ -950,6 +956,7 @@ impl Term {
         surface: Surface,
     ) -> Result<Option<Vec<u8>>> {
         if self.mouse_tracking() {
+            let (at, surface) = whole(at, surface);
             self.sync_mouse(at, keys::Mods::default(), surface)?;
             let mut out = Vec::new();
             for action in [MouseAction::Press, MouseAction::Release] {
@@ -1236,6 +1243,7 @@ impl Term {
     /// Back to a fresh terminal (RIS), keeping its setup.
     pub fn reset(&mut self) {
         self.term.reset();
+        self.scanner.reset();
         self.search = None;
     }
 

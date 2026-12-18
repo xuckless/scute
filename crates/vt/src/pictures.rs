@@ -6,6 +6,11 @@ use base64::Engine as _;
 /// The most a Kitty command chunk carries (the protocol's own limit).
 const CHUNK: usize = 4096;
 
+/// Picture bounds, checked before any decode or expansion: 16M pixels is 4096×4096, already far past a
+/// terminal cell's need, and keeps the RGBA + base64 transient under ~150 MB.
+const MAX_PIXELS: usize = 1 << 24;
+const MAX_DIM: usize = 16_384;
+
 /// A Kitty command that shows `rgba` (`w`×`h`) at the cursor, over `cells` (columns, rows) when given, and moves
 /// the cursor past it, as a picture printed in the text does.
 pub fn kitty(w: u32, h: u32, rgba: &[u8], cells: (Option<u32>, Option<u32>)) -> Vec<u8> {
@@ -54,7 +59,22 @@ pub fn iterm(body: &[u8]) -> Option<Vec<u8>> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data)
         .ok()?;
-    let rgba = image::load_from_memory(&bytes).ok()?.into_rgba8();
+    // Dimensions first: a small compressed file can declare gigapixels, and decoding it before
+    // checking would materialise the whole RGBA just to reject it.
+    let (dw, dh) = image::ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()?;
+    if dw as usize > MAX_DIM || dh as usize > MAX_DIM || dw as usize * dh as usize > MAX_PIXELS {
+        return None;
+    }
+    let rgba = image::ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()?
+        .into_rgba8();
     let (w, h) = rgba.dimensions();
     Some(kitty(
         w,
@@ -140,6 +160,11 @@ pub fn sixel(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
             b'$' => x = 0,
             b'-' => (x, band) = (0, band + 1),
             b'?'..=b'~' => {
+                // `!n` repeats are untrusted: bound the result before expanding it, or one byte
+                // (`!4294967295~`) allocates billions of pixels before any later size check runs.
+                if x.saturating_add(repeat) > MAX_DIM || band.saturating_mul(6) + 6 > MAX_DIM {
+                    return None;
+                }
                 let bits = b - b'?';
                 for dx in 0..repeat {
                     for bit in 0..6 {
@@ -156,7 +181,8 @@ pub fn sixel(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
         }
     }
     h = h.max(px.iter().map(|p| p.1 + 1).max().unwrap_or(0));
-    if w == 0 || h == 0 || w * h > 1 << 26 {
+    // checked: a raster header alone can claim u32::MAX × u32::MAX.
+    if w == 0 || h == 0 || w.checked_mul(h).is_none_or(|px| px > MAX_PIXELS) {
         return None;
     }
     let mut rgba = vec![0u8; w * h * 4];
