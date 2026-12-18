@@ -156,7 +156,8 @@ fn integrate(cmd: &mut CommandBuilder) {
     let mut path: Vec<PathBuf> = install_see(&data).into_iter().collect();
     if kit_on {
         path.push(kit.join(KIT_BIN));
-        for (k, v) in KIT_ENV {
+        // Only what the kit wrote: where the person has their own config, the kit wrote none.
+        for (k, v) in KIT_ENV.iter().filter(|(_, v)| kit.join(v).exists()) {
             cmd.env(k, kit.join(v));
         }
         cmd.env("SCUTE_KIT", "1");

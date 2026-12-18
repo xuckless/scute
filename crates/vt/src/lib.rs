@@ -533,6 +533,8 @@ pub struct Term {
     cells: CellIterator<'static>,
     /// The rows last drawn: a row libghostty didn't mark dirty is reused, not read again.
     drawn: Vec<Vec<Run>>,
+    /// The cursor last drawn: a cursor that only moved changes no row, yet is a new frame.
+    drawn_cursor: Option<Cursor>,
     scanner: Scanner,
     replies: Replies,
     setup: Setup,
@@ -582,6 +584,7 @@ impl Term {
             rows: RowIterator::new()?,
             cells: CellIterator::new()?,
             drawn: Vec::new(),
+            drawn_cursor: None,
             scanner: Scanner::new(None),
             replies,
             setup,
@@ -1532,10 +1535,6 @@ impl Term {
             None => {}
         }
         let snap = self.render.update(&self.term)?;
-        if snap.dirty()? == Dirty::Clean {
-            return Ok(None);
-        }
-        let colors = snap.colors()?;
         let cursor = match (snap.cursor_visible()?, snap.cursor_viewport()?) {
             (true, Some(at)) => Some(Cursor {
                 col: at.x,
@@ -1551,6 +1550,11 @@ impl Term {
             }),
             _ => None,
         };
+        if snap.dirty()? == Dirty::Clean && cursor == self.drawn_cursor {
+            return Ok(None);
+        }
+        self.drawn_cursor = cursor;
+        let colors = snap.colors()?;
         let cols = snap.cols()?;
         let full = snap.dirty()? == Dirty::Full;
         let resolve = |c: StyleColor| match c {

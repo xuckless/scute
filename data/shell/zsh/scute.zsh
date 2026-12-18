@@ -58,7 +58,9 @@ _scute_kit() {
   [[ -e $kit/on ]] && ours+=($kit/bin(N/))
   path=($ours ${path:|ours})
   [[ -e $kit/on ]] || return 0
-  export STARSHIP_CONFIG=$kit/starship.toml SHELDON_CONFIG_DIR=$kit/sheldon SHELDON_DATA_DIR=$kit/sheldon-data
+  # Only what the kit wrote: where the person has their own Starship or Sheldon config, the kit wrote none.
+  [[ -e $kit/starship.toml ]] && export STARSHIP_CONFIG=$kit/starship.toml
+  [[ -d $kit/sheldon ]] && export SHELDON_CONFIG_DIR=$kit/sheldon SHELDON_DATA_DIR=$kit/sheldon-data
   [[ -r $kit/sheldon/plugins.zsh ]] && source $kit/sheldon/plugins.zsh
   # Starship sets the prompt once; a theme that rebuilds it before every prompt (Powerlevel10k, pure) would win from the
   # second prompt on, so what Starship set is put back each time, last (`_scute_precmd`).

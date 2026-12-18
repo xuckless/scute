@@ -10,6 +10,14 @@ and the project follows [Semantic Versioning](https://semver.org/).
 - `install.ps1` installs Scute on Windows for one person (no admin), checked against `SHA256SUMS`:
   `irm https://github.com/xuckless/scute/releases/latest/download/install.ps1 | iex`.
 
+### Fixed
+
+- A cursor that only moves is drawn at once: a space typed at the end of a line, or a trailing space deleted, in
+  programs that only move the cursor for it (Claude Code), showed late.
+- `scee` shows films, pictures and pages in a Rex session too; it took a Rex shell for a terminal that can't.
+- The shell setup finds your own Starship and Sheldon in `~/.local/bin` and the like when Scute was started from the
+  launcher, and leaves your own `starship.toml` and Sheldon plugins in charge instead of covering them with its own.
+
 ## [1.0.0] - 2026-12-18
 
 The first release. Scute was called Seesaw while it was made: its config, data, state and cache folders move to their

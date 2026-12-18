@@ -732,6 +732,18 @@ fn render_hold_keeps_the_last_frame() {
     assert!(text.starts_with("before half done"), "{text:?}");
 }
 
+/// A cursor that only moves (a space typed at the end of a line, a trailing space deleted) is a new frame.
+#[test]
+fn a_cursor_move_alone_is_a_new_frame() {
+    let mut t = Term::new(20, 5, 100, Replies::Drop).unwrap();
+    t.feed(b"hello");
+    assert!(t.frame().unwrap().is_some(), "first frame");
+    t.feed(b"\x1b[?25l\x1b[1;7H\x1b[?25h");
+    let f = t.frame().unwrap().expect("the cursor moved");
+    assert_eq!(f.cursor.map(|c| (c.col, c.row)), Some((6, 0)));
+    assert!(t.frame().unwrap().is_none(), "nothing changed since");
+}
+
 #[test]
 fn anchors_follow_their_text() {
     // (what, bytes before, anchor at screen row, bytes after, resize to cols, where it is then)

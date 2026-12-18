@@ -64,6 +64,26 @@ const SIGNS: &[(Kit, &str, &[&str], &[&str], &[&str])] = &[
 ];
 const SHELLS: usize = 4;
 
+/// Where people's own programs are besides the app's PATH, under home (or absolute): an app started from the
+/// launcher has the session's PATH, without what a shell's startup files add, so their Starship looked missing.
+const USER_BINS: &[&str] = &[
+    ".local/bin",
+    "bin",
+    ".cargo/bin",
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+];
+
+/// The person has their own config for this tool (a file `SIGNS` names under home): the kit leaves the tool's
+/// config to them, and writes, and points the shell at, none of its own.
+fn their_config(tool: &str) -> bool {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    SIGNS.iter().filter(|s| s.1 == tool).any(|s| {
+        home.as_ref()
+            .is_some_and(|h| s.3.iter().any(|f| h.join(f).exists()))
+    })
+}
+
 impl Kit {
     pub fn id(self) -> &'static str {
         SIGNS.iter().find(|s| s.0 == self).map_or("", |s| s.1)
@@ -83,6 +103,12 @@ pub fn detect(env: &dyn Fn(&str) -> Option<String>, exists: &dyn Fn(&Path) -> bo
         .and_then(|n| n.to_str())
         .unwrap_or("");
     let path = env("PATH").unwrap_or_default();
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path)
+        .chain(
+            home.iter()
+                .flat_map(|h| USER_BINS.iter().map(|d| h.join(d))),
+        )
+        .collect();
     SIGNS
         .iter()
         .filter(|(kit, id, vars, files, programs)| {
@@ -93,7 +119,7 @@ pub fn detect(env: &dyn Fn(&str) -> Option<String>, exists: &dyn Fn(&Path) -> bo
                     .is_some_and(|h| files.iter().any(|f| exists(&h.join(f))))
                 || programs
                     .iter()
-                    .any(|p| std::env::split_paths(&path).any(|d| exists(&d.join(p))))
+                    .any(|p| dirs.iter().any(|d| exists(&d.join(p))))
         })
         .map(|s| s.0)
         .collect()
@@ -111,11 +137,14 @@ pub fn probe_script() -> String {
                 .into_iter()
                 .chain(vars.iter().map(|v| format!("[ -n \"${v}\" ]")))
                 .chain(files.iter().map(|f| format!("[ -e \"$HOME/{f}\" ]")))
-                .chain(
-                    programs
-                        .iter()
-                        .map(|p| format!("command -v {p} >/dev/null 2>&1")),
-                )
+                .chain(programs.iter().flat_map(|p| {
+                    std::iter::once(format!("command -v {p} >/dev/null 2>&1")).chain(
+                        USER_BINS.iter().map(move |d| match d.starts_with('/') {
+                            true => format!("[ -x {d}/{p} ]"),
+                            false => format!("[ -x \"$HOME/{d}/{p}\" ]"),
+                        }),
+                    )
+                }))
                 .collect::<Vec<_>>()
                 .join(" || ");
             format!("{{ {tests}; }} && echo {id}\n")
@@ -162,10 +191,12 @@ pub fn found_line(kit: &ShellKit, found: &[Kit]) -> String {
 // Where things go, all under Scute's own data folder (`$XDG_DATA_HOME/scute`).
 const STARSHIP_TOML: &str = "starship.toml";
 const SHELDON_DIR: &str = "sheldon";
+const SHELDON_DATA: &str = "sheldon-data";
 const PLUGINS_TOML: &str = "plugins.toml";
 /// What `sheldon source` printed once the plugins were fetched: the zsh a shell loads them with, no Sheldon at its start.
 const PLUGINS_ZSH: &str = "plugins.zsh";
 const SHELDON: &str = "sheldon";
+const STARSHIP: &str = "starship";
 /// How long the first fetch of the plugins may take (a slow link, a stalled one); then it is told as failed.
 const FETCH_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 pub use scute_config::store::{data_dir, state_dir};
@@ -183,7 +214,7 @@ pub enum State {
 
 pub fn state(data: &Path) -> State {
     let kit = data.join(KIT);
-    match (kit.join(STARSHIP_TOML).exists(), kit.join(ON).exists()) {
+    match (kit.exists(), kit.join(ON).exists()) {
         (false, _) => State::Missing,
         (true, false) => State::Off,
         (true, true) => State::On,
@@ -377,12 +408,26 @@ pub fn install(kit: &ShellKit, roles: &Roles, data: &Path) -> std::io::Result<()
         write_atomic(&dir.join(NU_AUTOLOAD).join("starship.nu"), &script)?;
     }
     repaint(kit, roles, data)?;
+    switch(data, true)?;
+    if their_config(SHELDON) {
+        for d in [SHELDON_DIR, SHELDON_DATA] {
+            gone(std::fs::remove_dir_all(dir.join(d)))?;
+        }
+        return Ok(());
+    }
     write_atomic(
         &dir.join(SHELDON_DIR).join(PLUGINS_TOML),
         sheldon_toml(kit).as_bytes(),
     )?;
-    switch(data, true)?;
     fetch_plugins(kit, data)
+}
+
+/// A removal that found nothing to remove has done its job.
+fn gone(removed: std::io::Result<()>) -> std::io::Result<()> {
+    removed.or_else(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err(e),
+    })
 }
 
 /// Fetches the plugins and writes the zsh that loads them. Sheldon clones them at their pinned tags into its own data
@@ -401,10 +446,7 @@ fn fetch_plugins(kit: &ShellKit, data: &Path) -> std::io::Result<()> {
         Have::Missing => return Ok(()),
     };
     if !kit.plugins.iter().any(|p| p.on) {
-        return std::fs::remove_file(&out).or_else(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => Ok(()),
-            _ => Err(e),
-        });
+        return gone(std::fs::remove_file(&out));
     }
     let mut script = Vec::new();
     for step in ["lock", "source"] {
@@ -585,9 +627,10 @@ pub fn repaint(kit: &ShellKit, roles: &Roles, data: &Path) -> std::io::Result<()
         .and_then(|h| std::fs::read_to_string(h.join(".zshrc")).ok())
         .unwrap_or_default();
     let text = preset(kit, &zshrc).map_or_else(|| starship_toml(kit, roles), str::to_owned);
-    match dir.exists() {
-        true => write_atomic(&dir.join(STARSHIP_TOML), text.as_bytes()),
-        false => Ok(()),
+    match (dir.exists(), their_config(STARSHIP)) {
+        (false, _) => Ok(()),
+        (true, false) => write_atomic(&dir.join(STARSHIP_TOML), text.as_bytes()),
+        (true, true) => gone(std::fs::remove_file(dir.join(STARSHIP_TOML))),
     }
 }
 
@@ -603,10 +646,7 @@ pub fn switch(data: &Path, on: bool) -> std::io::Result<()> {
 
 /// Removes everything the kit installed.
 pub fn uninstall(data: &Path) -> std::io::Result<()> {
-    match data.join(KIT).exists() {
-        true => std::fs::remove_dir_all(data.join(KIT)),
-        false => Ok(()),
-    }
+    gone(std::fs::remove_dir_all(data.join(KIT)))
 }
 
 /// A host's answer to the offer, remembered in `answers.json` in Scute's state folder.
@@ -687,8 +727,13 @@ pub fn agents_plan(home: &Path, data: &Path) -> Vec<(String, PathBuf)> {
 /// A program on PATH: an executable file, as a shell would resolve it (a data file named
 /// `starship` on PATH is not their Starship).
 fn which(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
     std::env::split_paths(&path)
+        .chain(
+            home.iter()
+                .flat_map(|h| USER_BINS.iter().map(|d| h.join(d))),
+        )
         .map(|d| d.join(name))
         .find(|p| {
             #[cfg(unix)]

@@ -114,6 +114,15 @@ fn cell_aspect() -> f32 {
     0.5
 }
 
+/// Signs of a terminal that shows what we send: (variable, the value it must have, or any). Scute sets the first and
+/// the third in its own shells; a Rex session has the others, whether Scute or another Rex client is looking.
+const IN_SCUTE: &[(&str, Option<&str>)] = &[
+    ("SCUTE", None),
+    ("REX_BLOCK", None),
+    ("TERM_PROGRAM", Some("scute")),
+    ("TERM_PROGRAM", Some("rex")),
+];
+
 /// `scee --init <shell>`: the one line to add to a shell's own startup file on a host where Scute doesn't start the
 /// shell (ssh, Rex). It reads Scute's integration from where the app writes it, and only inside Scute (SCUTE, or
 /// LC_TERMINAL, which ssh passes on by default) or Rex (REX_SERVER). Nushell's `source` needs the file at parse time,
@@ -225,8 +234,9 @@ fn main() {
         }
     }
     let rows_given = number(cmd, &argv, "rows");
-    let in_scute = std::env::var("TERM_PROGRAM").is_ok_and(|t| t == "scute")
-        || std::env::var_os("SCUTE").is_some();
+    let in_scute = IN_SCUTE.iter().any(|(var, want)| {
+        std::env::var(var).is_ok_and(|v| want.is_none_or(|w| v.eq_ignore_ascii_case(w)))
+    });
     let in_tmux = std::env::var_os("TMUX").is_some();
     // Folders by name; texts as they are. `cap` bounds the read: inside Scute only the count up to
     // the rows limit is ever used, outside the rows flag (or all of it) is printed.

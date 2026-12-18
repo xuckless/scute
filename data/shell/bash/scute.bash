@@ -28,7 +28,9 @@ for _scute_d in "$_scute_kit/bin" "$_scute_root/bin"; do
 done
 unset _scute_d _scute_p
 if [[ -e $_scute_kit/on ]]; then
-  export STARSHIP_CONFIG=$_scute_kit/starship.toml SHELDON_CONFIG_DIR=$_scute_kit/sheldon SHELDON_DATA_DIR=$_scute_kit/sheldon-data
+  # Only what the kit wrote: where the person has their own Starship or Sheldon config, the kit wrote none.
+  [[ -e $_scute_kit/starship.toml ]] && export STARSHIP_CONFIG=$_scute_kit/starship.toml
+  [[ -d $_scute_kit/sheldon ]] && export SHELDON_CONFIG_DIR=$_scute_kit/sheldon SHELDON_DATA_DIR=$_scute_kit/sheldon-data
   command -v starship >/dev/null && eval "$(starship init bash)"
 fi
 
