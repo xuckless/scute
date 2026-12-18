@@ -1,7 +1,7 @@
 #!/bin/sh
 # Linux packages (deb, AppImage, Arch) with `see` next to `seesaw`, the launcher entry, icons and licences.
 # Output: target/release (outside git). Needs cargo-packager 0.11 (cargo install cargo-packager --locked).
-# For the AppImage: libfuse2 and file. `cargo parallax package linux` packs one binary only, so Linux goes through
+# For the AppImage: file. `cargo parallax package linux` packs one binary only, so Linux goes through
 # cargo-packager directly with packaging/packager.json; `cargo parallax package windows|macos` is used elsewhere.
 #   scripts/package.sh [deb] [appimage] [pacman]     default: deb and appimage
 set -eu
@@ -13,6 +13,8 @@ for f in $formats; do flags="$flags --formats $f"; done
 cargo build --release --locked -p seesaw -p see
 # cargo-packager takes the config as a raw JSON string; the version comes from Cargo.toml.
 config=$(sed "s|\"productName\"|\"version\": \"$version\", \"productName\"|" packaging/packager.json)
+# The AppImage tools unpack themselves instead of mounting through FUSE, so libfuse2 isn't needed.
+export APPIMAGE_EXTRACT_AND_RUN=1
 # linuxdeploy's bundled strip cannot read the RELR sections of current distributions' libraries.
 pack() {
   # shellcheck disable=SC2086

@@ -24,7 +24,7 @@ jobs:
   check:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    # Windows is allowed to fail until seesaw-session has a Rex transport there (tokio's UnixStream is Unix only).
+    # Windows builds (Rex is Unix-only there, the local shell works) but has never run green: allowed to fail until it has.
     continue-on-error: ${{ matrix.name == 'windows' }}
     strategy:
       fail-fast: false
@@ -34,17 +34,17 @@ jobs:
           - { name: macos, os: macos-15 }
           - { name: windows, os: windows-2025 }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Rust
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_VERSION }}
           components: rustfmt, clippy
 
       # libghostty is compiled from source by Zig (and fetches Ghostty's source when it builds).
       - name: Zig
-        uses: mlugg/setup-zig@v2
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
         with:
           version: ${{ env.ZIG_VERSION }}
 
@@ -61,7 +61,7 @@ jobs:
             libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev libxcb1-dev libvulkan-dev mesa-vulkan-drivers
 
       - name: Cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: README keys table
         if: matrix.name == 'linux'
@@ -76,13 +76,15 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
+      # The test build and the release build together outgrow the runner's disk: the tests are done, so theirs goes.
       - name: Release build
-        run: cargo build --release --locked -p seesaw -p see
+        shell: bash
+        run: rm -rf target/debug && cargo build --release --locked -p seesaw -p see
 
   licences:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
         with:
           command: check licenses sources

@@ -1,16 +1,19 @@
 name: release
 
-# A tag v1.2.3 builds the packages and puts them on a draft release. Nothing is published here: the owner reads the
-# draft and presses the button.
+# Every runner runs scripts/release.sh, the same script a person runs at home, and keeps target/dist as an artifact
+# (dist-<name>). `scripts/release.sh all` starts this by hand and downloads them. A tag v1.2.3 also puts them on a
+# draft release; nothing is published here: the owner reads the draft and presses the button.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  # Keep in step with rust-toolchain.toml, ci.yml and README.md.
   RUST_VERSION: 1.100.0
   ZIG_VERSION: 0.17.0
 
@@ -22,19 +25,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: linux, os: ubuntu-24.04, command: "scripts/package.sh deb appimage pacman" }
-          - { name: macos, os: macos-15, command: "cd crates/app && cargo parallax package macos" }
-          - { name: windows, os: windows-2025, command: "cd crates/app && cargo parallax package windows --format nsis --format wix" }
+          - { name: linux, os: ubuntu-24.04 }
+          - { name: macos-arm64, os: macos-15 }
+          - { name: macos-x86_64, os: macos-15-intel }
+          - { name: windows, os: windows-2025 }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Rust
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_VERSION }}
 
       - name: Zig
-        uses: mlugg/setup-zig@v2
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
         with:
           version: ${{ env.ZIG_VERSION }}
 
@@ -47,23 +51,41 @@ jobs:
             libfuse2t64 file
 
       - name: Cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: cargo-parallax and cargo-packager
         run: |
-          cargo install cargo-parallax --version "^0.10" --locked
+          cargo install cargo-parallax --version 0.10.1 --locked
           cargo install cargo-packager --version 0.11.8 --locked
 
-      # Linux goes through scripts/package.sh so that `see` sits next to seesaw; cargo parallax packs one binary.
-      - name: Package
+      - name: Release files
         shell: bash
-        run: ${{ matrix.command }}
+        run: scripts/release.sh
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dist-${{ matrix.name }}
+          path: target/dist/*
+          if-no-files-found: error
+
+  draft:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: dist
+          merge-multiple: true
 
       - name: Draft release
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
+          rm -f dist/SHA256SUMS
+          (cd dist && sha256sum -- * > SHA256SUMS)
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Seesaw ${GITHUB_REF_NAME#v}" --notes "Draft. See CHANGELOG.md."
-          find target -maxdepth 3 -type f \( -iname 'seesaw_*.deb' -o -iname 'seesaw_*.AppImage' -o -iname 'seesaw_*.tar.gz' -o -iname 'seesaw_*.exe' -o -iname 'seesaw_*.msi' -o -iname '*.dmg' \) -print0 \
-            | xargs -0 -I{} gh release upload "$GITHUB_REF_NAME" {} --clobber
+          gh release upload "$GITHUB_REF_NAME" dist/* --clobber
