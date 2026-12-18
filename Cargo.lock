@@ -5752,7 +5752,7 @@ dependencies = [
 
 [[package]]
 name = "scee"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "imagesize",
  "libc",
@@ -5800,7 +5800,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "scute"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "async-channel",
  "base64 0.23.1",
@@ -5827,7 +5827,7 @@ dependencies = [
 
 [[package]]
 name = "scute-config"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.23.1",
  "log",
@@ -5837,7 +5837,7 @@ dependencies = [
 
 [[package]]
 name = "scute-kit"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "log",
  "portable-pty",
@@ -5850,7 +5850,7 @@ dependencies = [
 
 [[package]]
 name = "scute-session"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "async-channel",
  "base64 0.23.1",
@@ -5870,7 +5870,7 @@ dependencies = [
 
 [[package]]
 name = "scute-twin"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "env_logger",
@@ -5885,7 +5885,7 @@ dependencies = [
 
 [[package]]
 name = "scute-vt"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.23.1",
  "image",
