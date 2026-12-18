@@ -3,7 +3,7 @@
 //! the shells Seesaw starts find the kit through `STARSHIP_CONFIG` and `SHELDON_CONFIG_DIR` (see `seesaw-session`
 //! `local`), and every change is undone by removing what was added.
 
-use seesaw_config::{Roles, ShellKit, Tool};
+use seesaw_config::{Roles, ShellKit, Tool, tool_name_ok};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -74,7 +74,8 @@ impl Kit {
 
 /// What this host has, from its environment and files. Pure: `env` reads a variable, `exists` asks about a path.
 pub fn detect(env: &dyn Fn(&str) -> Option<String>, exists: &dyn Fn(&Path) -> bool) -> Vec<Kit> {
-    let home = env("HOME").map(PathBuf::from).unwrap_or_default();
+    // No home means no home files to find: an empty HOME would make the checks cwd-relative.
+    let home = env("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
     let shell = env("SHELL").unwrap_or_default();
     let shell = Path::new(&shell)
         .file_name()
@@ -86,7 +87,9 @@ pub fn detect(env: &dyn Fn(&str) -> Option<String>, exists: &dyn Fn(&Path) -> bo
         .filter(|(kit, id, vars, files, programs)| {
             (kit.is_shell() && shell == *id)
                 || vars.iter().any(|v| env(v).is_some_and(|s| !s.is_empty()))
-                || files.iter().any(|f| exists(&home.join(f)))
+                || home
+                    .as_ref()
+                    .is_some_and(|h| files.iter().any(|f| exists(&h.join(f))))
                 || programs
                     .iter()
                     .any(|p| std::env::split_paths(&path).any(|d| exists(&d.join(p))))
@@ -213,6 +216,11 @@ pub fn preset(kit: &ShellKit, zshrc: &str) -> Option<&'static str> {
     PRESETS.iter().find(|p| p.0 == name).map(|p| p.1)
 }
 
+/// A string as a TOML basic string, quotes and escapes included (JSON's escaping is TOML's here).
+fn toml_str(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_owned())
+}
+
 /// Starship's config: the prompt parts in order, and the current theme's roles as its palette.
 pub fn starship_toml(kit: &ShellKit, roles: &Roles) -> String {
     let parts: String = kit.prompt.iter().map(|p| format!("${p}")).collect();
@@ -221,22 +229,22 @@ pub fn starship_toml(kit: &ShellKit, roles: &Roles) -> String {
         .as_object()
         .into_iter()
         .flatten()
-        .filter_map(|(k, v)| Some(format!("{k} = \"{}\"\n", v.as_str()?)))
+        .filter_map(|(k, v)| Some(format!("{k} = {}\n", toml_str(v.as_str()?))))
         .collect();
     let role = |part: &str| kit.palette.get(part).cloned().unwrap_or_default();
     let styles: String = kit
         .palette
         .iter()
         .filter(|(part, _)| kit.prompt.contains(part))
-        .map(|(part, colour)| format!("\n[{part}]\nstyle = \"{colour}\"\n"))
+        .map(|(part, colour)| format!("\n[{part}]\nstyle = {}\n", toml_str(colour)))
         .collect();
     format!(
         "# Written by Seesaw from the current theme; rewritten when the theme changes.\n\
-         format = \"{parts}\"\npalette = \"seesaw\"\n\n[palettes.seesaw]\n{palette}{styles}\n[character]\n\
-         success_symbol = \"[{s}]({ok})\"\nerror_symbol = \"[{s}]({bad})\"\n",
-        s = kit.symbol,
-        ok = role("success"),
-        bad = role("error"),
+         format = {parts}\npalette = \"seesaw\"\n\n[palettes.seesaw]\n{palette}{styles}\n[character]\n\
+         success_symbol = {ok}\nerror_symbol = {bad}\n",
+        parts = toml_str(&parts),
+        ok = toml_str(&format!("[{}]({})", kit.symbol, role("success"))),
+        bad = toml_str(&format!("[{}]({})", kit.symbol, role("error"))),
     )
 }
 
@@ -248,8 +256,12 @@ pub fn sheldon_toml(kit: &ShellKit) -> String {
         .filter(|p| p.on)
         .map(|p| {
             format!(
-                "\n# {} ({})\n[plugins.{}]\ngithub = \"{}\"\ntag = \"{}\"\n",
-                p.about, p.licence, p.name, p.github, p.tag
+                "\n# {} ({})\n[plugins.{}]\ngithub = {}\ntag = {}\n",
+                p.about.replace('\n', " "),
+                p.licence.replace('\n', " "),
+                p.name,
+                toml_str(&p.github),
+                toml_str(&p.tag)
             )
         })
         .collect();
@@ -289,8 +301,13 @@ pub fn install_plan(kit: &ShellKit, data: &Path) -> Vec<(String, PathBuf)> {
 pub fn install(kit: &ShellKit, roles: &Roles, data: &Path) -> std::io::Result<()> {
     let dir = data.join(KIT);
     let bin = dir.join(BIN);
+    // The kit folder exists from the first step, or an all-theirs install writes configs nowhere.
+    std::fs::create_dir_all(&dir)?;
     for tool in &kit.tools {
-        if matches!(have(tool, data), Have::Missing | Have::Ours { .. }) {
+        // Bulk install skips a tool with no build here (a direct install still says so).
+        if matches!(have(tool, data), Have::Missing | Have::Ours { .. })
+            && tool.assets.contains_key(&platform())
+        {
             install_tool(tool, data)?;
         }
     }
@@ -299,13 +316,13 @@ pub fn install(kit: &ShellKit, roles: &Roles, data: &Path) -> std::io::Result<()
     let starship = bin.join(format!("starship{}", std::env::consts::EXE_SUFFIX));
     if starship.exists() {
         let nu = Command::new(&starship).args(["init", "nu"]).output()?;
-        let autoload = dir.join(NU_AUTOLOAD);
-        std::fs::create_dir_all(&autoload)?;
-        std::fs::write(autoload.join("starship.nu"), nu.stdout)?;
+        write_atomic(&dir.join(NU_AUTOLOAD).join("starship.nu"), &nu.stdout)?;
     }
     repaint(kit, roles, data)?;
-    std::fs::create_dir_all(dir.join(SHELDON_DIR))?;
-    std::fs::write(dir.join(SHELDON_DIR).join(PLUGINS_TOML), sheldon_toml(kit))?;
+    write_atomic(
+        &dir.join(SHELDON_DIR).join(PLUGINS_TOML),
+        sheldon_toml(kit).as_bytes(),
+    )?;
     switch(data, true)
 }
 
@@ -328,6 +345,9 @@ fn exe(tool: &Tool) -> String {
 }
 
 pub fn have(tool: &Tool, data: &Path) -> Have {
+    if !tool_name_ok(&tool.name) {
+        return Have::Missing;
+    }
     let bin = data.join(KIT).join(BIN);
     let ours = bin.join(exe(tool));
     match (ours.exists(), which(&exe(tool))) {
@@ -346,17 +366,29 @@ pub fn have(tool: &Tool, data: &Path) -> Have {
 /// Run only on the person's click.
 pub fn install_tool(tool: &Tool, data: &Path) -> std::io::Result<()> {
     use sha2::Digest;
+    use std::io::Read as _;
     let plat = platform();
     let Some(asset) = tool.assets.get(&plat) else {
         return Err(io(format!("{} has no build for {plat}", tool.name)));
     };
+    if !tool_name_ok(&tool.name) {
+        return Err(io(format!("{} is not a plain tool name", tool.name)));
+    }
     let bin = data.join(KIT).join(BIN);
     let unpack = data.join(KIT).join(DOWNLOADS).join(&tool.name);
+    // Fresh staging: a failed earlier attempt's tree must never supply this one's program.
+    if unpack.exists() {
+        std::fs::remove_dir_all(&unpack)?;
+    }
     std::fs::create_dir_all(&unpack)?;
     std::fs::create_dir_all(&bin)?;
-    let archive = unpack.join(asset.url.rsplit('/').next().unwrap_or("archive"));
+    let base = asset.url.rsplit('/').next().unwrap_or_default();
+    if !tool_name_ok(base) {
+        return Err(io(format!("{} ends in no file name", asset.url)));
+    }
+    let archive = unpack.join(base);
     let fetched = Command::new("curl")
-        .arg("-fsSL")
+        .args(["-fsSL", "--max-time", "600", "--max-filesize", "536870912"])
         .arg("-o")
         .arg(&archive)
         .arg(&asset.url)
@@ -364,10 +396,18 @@ pub fn install_tool(tool: &Tool, data: &Path) -> std::io::Result<()> {
     if !fetched.success() {
         return Err(io(format!("could not download {}", asset.url)));
     }
-    let sum: String = sha2::Sha256::digest(std::fs::read(&archive)?)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    // Hashed as it streams, never whole in memory.
+    let mut hasher = sha2::Sha256::new();
+    let mut file = std::fs::File::open(&archive)?;
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let sum: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
     if sum != asset.sha256 {
         std::fs::remove_dir_all(&unpack)?;
         return Err(io(format!(
@@ -403,6 +443,9 @@ pub fn install_tool(tool: &Tool, data: &Path) -> std::io::Result<()> {
 
 /// Takes away a tool the kit installed; one from elsewhere stays.
 pub fn remove_tool(tool: &Tool, data: &Path) -> std::io::Result<()> {
+    if !tool_name_ok(&tool.name) {
+        return Err(io(format!("{} is not a plain tool name", tool.name)));
+    }
     let bin = data.join(KIT).join(BIN);
     for f in [exe(tool), format!("{}{VERSION}", tool.name)] {
         if bin.join(&f).exists() {
@@ -423,7 +466,7 @@ pub fn repaint(kit: &ShellKit, roles: &Roles, data: &Path) -> std::io::Result<()
         .unwrap_or_default();
     let text = preset(kit, &zshrc).map_or_else(|| starship_toml(kit, roles), str::to_owned);
     match dir.exists() {
-        true => std::fs::write(dir.join(STARSHIP_TOML), text),
+        true => write_atomic(&dir.join(STARSHIP_TOML), text.as_bytes()),
         false => Ok(()),
     }
 }
@@ -471,10 +514,9 @@ pub fn remember(state: &Path, host: &str, answer: Answer) -> std::io::Result<()>
     let mut all = answers(state);
     let word = ANSWERS.iter().find(|a| a.0 == answer).map_or("", |a| a.1);
     all.insert(host.into(), word.into());
-    std::fs::create_dir_all(state)?;
-    std::fs::write(
-        state.join(ANSWERS_FILE),
-        serde_json::to_string_pretty(&all).map_err(io)?,
+    write_atomic(
+        &state.join(ANSWERS_FILE),
+        serde_json::to_string_pretty(&all).map_err(io)?.as_bytes(),
     )
 }
 
@@ -522,12 +564,32 @@ pub fn agents_plan(home: &Path, data: &Path) -> Vec<(String, PathBuf)> {
     .collect()
 }
 
-/// A program on PATH.
+/// A program on PATH: an executable file, as a shell would resolve it (a data file named
+/// `starship` on PATH is not their Starship).
 fn which(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|d| d.join(name))
-        .find(|p| p.is_file())
+    std::env::split_paths(&path).map(|d| d.join(name)).find(|p| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            p.metadata()
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        }
+        #[cfg(not(unix))]
+        {
+            p.is_file()
+        }
+    })
+}
+
+/// Writes `bytes` beside `path` and renames over it: a crash mid-write never leaves half a file.
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let fresh = path.with_extension("new");
+    std::fs::write(&fresh, bytes)?;
+    std::fs::rename(&fresh, path)
 }
 
 /// `settings` with our hook added to every event, leaving what is there alone; adding twice changes nothing.
@@ -580,9 +642,38 @@ fn mentions(entry: &Value, command: &str) -> bool {
         .contains(&serde_json::to_string(command).unwrap_or_default())
 }
 
+/// Whether the settings' `hooks` is a shape our hook cannot be added to (not an object, or an event
+/// that is not a list): setup refuses rather than reports success with no hook installed.
+fn hooks_alien(home: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(home.join(CLAUDE_SETTINGS)) else {
+        return false;
+    };
+    let Ok(settings) = serde_json::from_str::<Value>(&text) else {
+        return false;
+    };
+    let Some(hooks) = settings.get("hooks") else {
+        return false;
+    };
+    !hooks.is_object()
+        || EVENTS
+            .iter()
+            .any(|e| hooks.get(*e).is_some_and(|v| !v.is_array()))
+}
+
+/// The hook's command as Claude Code will run it: the path shell-quoted, spaces and all.
+fn hook_command(data: &Path) -> String {
+    seesaw_config::see::quote(&[data.join(HOOK_FILE).display().to_string()])
+}
+
 /// Sets agents up: Rex's skill (if Rex is here), our status hook and our `see` skill. Run only on the person's
 /// click, after `agents_plan` was shown. Safe to run again.
 pub fn setup_agents(home: &Path, data: &Path) -> std::io::Result<()> {
+    if hooks_alien(home) {
+        return Err(io(format!(
+            "{} has a hooks shape we cannot add to; left alone",
+            home.join(CLAUDE_SETTINGS).display()
+        )));
+    }
     if let Some(rex) = which("rex") {
         let done = Command::new(rex).args(["skill", "setup"]).status()?;
         if !done.success() {
@@ -590,26 +681,32 @@ pub fn setup_agents(home: &Path, data: &Path) -> std::io::Result<()> {
         }
     }
     let hook = data.join(HOOK_FILE);
-    std::fs::create_dir_all(hook.parent().unwrap_or(data))?;
-    std::fs::write(&hook, HOOK_SCRIPT)?;
+    write_atomic(&hook, HOOK_SCRIPT.as_bytes())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))?;
     }
-    edit_settings(home, |s| with_hooks(s, &hook.display().to_string()))?;
+    let command = hook_command(data);
+    if let Err(e) = edit_settings(home, |s| with_hooks(s, &command)) {
+        let _ = std::fs::remove_file(&hook);
+        return Err(e);
+    }
     let skill = home.join(CLAUDE_SKILL);
-    std::fs::create_dir_all(&skill)?;
-    std::fs::write(skill.join("SKILL.md"), SKILL)
+    write_atomic(&skill.join("SKILL.md"), SKILL.as_bytes())
 }
 
 /// Undoes `setup_agents`, Rex's part included.
 pub fn remove_agents(home: &Path, data: &Path) -> std::io::Result<()> {
     if let Some(rex) = which("rex") {
-        Command::new(rex).args(["skill", "remove"]).status()?;
+        let done = Command::new(rex).args(["skill", "remove"]).status()?;
+        if !done.success() {
+            log::warn!("rex skill remove did not finish");
+        }
     }
     let hook = data.join(HOOK_FILE);
-    edit_settings(home, |s| without_hooks(s, &hook.display().to_string()))?;
+    let command = hook_command(data);
+    let edited = edit_settings(home, |s| without_hooks(s, &command));
     for gone in [hook, home.join(CLAUDE_SKILL)] {
         match (gone.is_dir(), gone.exists()) {
             (true, _) => std::fs::remove_dir_all(gone)?,
@@ -617,7 +714,7 @@ pub fn remove_agents(home: &Path, data: &Path) -> std::io::Result<()> {
             _ => {}
         }
     }
-    Ok(())
+    edited
 }
 
 /// Reads Claude's settings (empty when missing), changes them, and writes them back only if they changed. A file that
@@ -634,9 +731,8 @@ fn edit_settings(home: &Path, change: impl Fn(Value) -> Value) -> std::io::Resul
     if after == before {
         return Ok(());
     }
-    std::fs::create_dir_all(path.parent().unwrap_or(home))?;
-    std::fs::write(
+    write_atomic(
         &path,
-        serde_json::to_string_pretty(&after).map_err(io)? + "\n",
+        (serde_json::to_string_pretty(&after).map_err(io)? + "\n").as_bytes(),
     )
 }

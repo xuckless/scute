@@ -1757,6 +1757,17 @@ pub struct Asset {
     pub sha256: String,
 }
 
+/// A tool name the kit may join paths with: one plain component. Anything else (`../x`, `/abs`, a
+/// separator) would let a config patch aim the kit's writes and `remove_dir_all`s outside its folder.
+pub fn tool_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 /// Everything the app reads at start.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Design {
