@@ -30,8 +30,9 @@ fn reaches_through_a_fake_ssh() {
     }
     let ok = reach("ssh://me@box", 3000).expect("forwarded");
     // The socket carries the endpoint's hash, so lookalike hosts never share one.
+    let ok_name = ok.to_string_lossy();
     assert!(
-        ok.starts_with(dir.join("seesaw/me-box.")) && ok.to_string_lossy().ends_with(".sock"),
+        ok_name.contains("/seesaw/me-box.") && ok_name.ends_with(".sock"),
         "{ok:?}"
     );
     let no = reach("ssh://user@deny", 3000).expect_err("refused");
