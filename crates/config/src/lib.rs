@@ -1796,14 +1796,15 @@ impl Design {
         trust: &str,
         icons: &str,
     ) -> Result<Self, serde_json::Error> {
-        Ok(Self {
-            themes: serde_json::from_str(themes)?,
-            ui: serde_json::from_str(ui)?,
-            commands: serde_json::from_str(commands)?,
-            trust: serde_json::from_str(trust)?,
-            icons: serde_json::from_str(icons)?,
-            shell: serde_json::from_str(DEFAULT_SHELL)?,
-        })
+        // Through the store's one validation (`too_big`, `CANNOT`), so a design this entry point
+        // builds is a design the store would have accepted too.
+        let texts = [themes, ui, commands, trust, icons, DEFAULT_SHELL];
+        let mut values: [serde_json::Value; 6] =
+            std::array::from_fn(|_| serde_json::Value::Null);
+        for (value, text) in values.iter_mut().zip(texts) {
+            *value = serde_json::from_str(text)?;
+        }
+        crate::store::build(&values)
     }
     pub fn theme(&self, name: &str) -> Option<&Theme> {
         self.themes.iter().find(|t| t.name == name)

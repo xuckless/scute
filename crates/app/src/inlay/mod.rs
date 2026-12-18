@@ -563,11 +563,13 @@ impl Shown {
             Do::Sort(i) => {
                 if let Body::Table(t) = &mut self.body {
                     let name = t.head.get(i).cloned().unwrap_or_default();
-                    let by = match self.show.flag("sort") == Some(name.as_str()) {
+                    // Sorted by index (duplicate headers included); the command still names it.
+                    let down = self.show.flag("sort") == Some(name.as_str());
+                    let by = match down {
                         true => format!("-{name}"),
                         false => name,
                     };
-                    t.sort(&by);
+                    t.sort_at(i, down);
                     self.show.argv = self.show.rewrite("sort", Some(&by));
                 }
             }

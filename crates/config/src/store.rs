@@ -200,6 +200,23 @@ const CANNOT: &[(fn(&Design) -> bool, &str)] = &[
     ),
 ];
 
+/// Whether `v` nests past where the file parser would have stopped it (128): values built in code
+/// can be far deeper, and merge/diff/walk recurse over them. Iterative, so asking is safe.
+fn too_deep(v: &Value) -> bool {
+    let mut stack = vec![(v, 0usize)];
+    while let Some((value, depth)) = stack.pop() {
+        if depth > 128 {
+            return true;
+        }
+        match value {
+            Value::Array(a) => a.iter().for_each(|x| stack.push((x, depth + 1))),
+            Value::Object(m) => m.values().for_each(|x| stack.push((x, depth + 1))),
+            _ => {}
+        }
+    }
+    false
+}
+
 /// A number past what the design's `f32`s hold: it would turn into infinity there.
 fn too_big(v: &Value) -> bool {
     match v {
@@ -210,7 +227,7 @@ fn too_big(v: &Value) -> bool {
     }
 }
 
-fn build(values: &[Value; FILES.len()]) -> Result<Design, serde_json::Error> {
+pub(crate) fn build(values: &[Value; FILES.len()]) -> Result<Design, serde_json::Error> {
     use serde::de::Error as _;
     if values.iter().any(too_big) {
         return Err(serde_json::Error::custom("a number too large"));
@@ -346,6 +363,9 @@ impl Store {
     /// Puts `value` at `path`, to be saved by the next `flush` (or when the store goes). Refused, with the reason, when the design can't hold it. `null` takes an object's
     /// key away; a key that isn't there yet is added.
     pub fn set(&mut self, path: &str, value: Value) -> Result<(), String> {
+        if too_deep(&value) {
+            return Err(format!("{path} is nested too deep"));
+        }
         let (i, rest) = split(path).ok_or_else(|| format!("no setting at {path}"))?;
         let mut whole = self.values[i].clone();
         match rest.rsplit_once('/') {

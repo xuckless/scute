@@ -232,6 +232,13 @@ pub fn clock(s: f64) -> String {
 const MAX_COLS: usize = 128;
 const MAX_ROWS: usize = 4096;
 
+/// Pushes `c` onto the row's current field (a row always has one by construction).
+fn push_char(row: &mut Vec<String>, c: char) {
+    if let Some(f) = row.last_mut() {
+        f.push(c);
+    }
+}
+
 /// A table: a header row and the rows under it, every row as wide as the header.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Table {
@@ -251,29 +258,94 @@ impl Table {
             true => '\t',
             false => ',',
         };
-        let mut lines = text.lines().filter(|l| !l.trim().is_empty()).map(|l| {
-            let mut out = vec![String::new()];
-            let mut quoted = false;
-            let mut chars = l.chars().peekable();
-            while let Some(c) = chars.next() {
-                match (c, quoted) {
-                    ('"', true) if chars.peek() == Some(&'"') => {
-                        chars.next();
-                        if let Some(f) = out.last_mut() {
-                            f.push('"')
+        // One pass over the whole text, one state per field position: a quote is special only at a
+        // field's start (and doubled inside a quoted field), so `5" pipe` keeps its quote and a
+        // quoted field may span lines. Blank lines (nothing consumed) make no row.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Csv {
+            Start,
+            Field,
+            Quoted,
+            Quote,
+        }
+        let mut parsed: Vec<Vec<String>> = Vec::new();
+        let mut row = vec![String::new()];
+        let mut state = Csv::Start;
+        let mut touched = false;
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            match state {
+                Csv::Start => match c {
+                    '"' => {
+                        state = Csv::Quoted;
+                        touched = true;
+                    }
+                    c if c == sep => {
+                        row.push(String::new());
+                        touched = true;
+                    }
+                    '\n' | '\r' => {
+                        if c == '\r' && chars.peek() == Some(&'\n') {
+                            chars.next();
+                        }
+                        if touched {
+                            parsed.push(std::mem::replace(&mut row, vec![String::new()]));
+                            touched = false;
                         }
                     }
-                    ('"', _) => quoted = !quoted,
-                    (c, false) if c == sep => out.push(String::new()),
-                    (c, _) => {
-                        if let Some(f) = out.last_mut() {
-                            f.push(c)
-                        }
+                    c => {
+                        push_char(&mut row, c);
+                        state = Csv::Field;
+                        touched = true;
                     }
-                }
+                },
+                Csv::Field => match c {
+                    c if c == sep => {
+                        row.push(String::new());
+                        state = Csv::Start;
+                    }
+                    '\n' | '\r' => {
+                        if c == '\r' && chars.peek() == Some(&'\n') {
+                            chars.next();
+                        }
+                        parsed.push(std::mem::replace(&mut row, vec![String::new()]));
+                        touched = false;
+                        state = Csv::Start;
+                    }
+                    c => push_char(&mut row, c),
+                },
+                Csv::Quoted => match c {
+                    '"' => state = Csv::Quote,
+                    c => push_char(&mut row, c),
+                },
+                Csv::Quote => match c {
+                    '"' => {
+                        push_char(&mut row, '"');
+                        state = Csv::Quoted;
+                    }
+                    c if c == sep => {
+                        row.push(String::new());
+                        state = Csv::Start;
+                    }
+                    '\n' | '\r' => {
+                        if c == '\r' && chars.peek() == Some(&'\n') {
+                            chars.next();
+                        }
+                        parsed.push(std::mem::replace(&mut row, vec![String::new()]));
+                        touched = false;
+                        state = Csv::Start;
+                    }
+                    c => {
+                        push_char(&mut row, c);
+                        state = Csv::Field;
+                    }
+                },
             }
-            out
-        });
+        }
+        if touched {
+            parsed.push(row);
+        }
+        let mut lines = parsed.into_iter();
         let mut head = lines.next().unwrap_or_default();
         head.truncate(MAX_COLS);
         let rows = lines
@@ -342,6 +414,15 @@ impl Table {
         let Some(i) = self.head.iter().position(|h| h.eq_ignore_ascii_case(name)) else {
             return;
         };
+        self.sort_at(i, down);
+    }
+
+    /// Rows ordered by column `i` (reversed when `down`): for duplicate headers, where the name
+    /// cannot say which column was meant.
+    pub fn sort_at(&mut self, i: usize, down: bool) {
+        if i >= self.head.len() {
+            return;
+        }
         // One rule for the whole column, decided once: per-pair numeric/text mixing is intransitive
         // ("2" < "10" numerically, "10" < "1a" < "2" as text) and std sort may panic on it.
         let numeric_col = self.rows.iter().all(|r| {
@@ -610,6 +691,12 @@ mod tests {
             ),
             ("a,b,c\n1\n", &["a", "b", "c"], &[&["1", "", ""]]),
             ("a,b\n\n1,2\n\n", &["a", "b"], &[&["1", "2"]]),
+            // A quote mid-field is a literal quote, not a mode switch.
+            ("a,b\n5\" pipe,x\n", &["a", "b"], &[&["5\" pipe", "x"]]),
+            // A quoted field may span lines.
+            ("a,b\n\"x\ny\",z\n", &["a", "b"], &[&["x\ny", "z"]]),
+            // CRLF rows.
+            ("a,b\r\n1,2\r\n", &["a", "b"], &[&["1", "2"]]),
             (
                 r#"[{"a":1,"b":"x"},{"b":"y","c":true}]"#,
                 &["a", "b", "c"],
@@ -667,6 +754,11 @@ mod tests {
         ragged.sort("c");
         ragged.sort("-a");
         assert_eq!(ragged.numeric(), Vec::<usize>::new());
+        // Duplicate headers sort by index, not by first match of the name.
+        let mut dup = Table::parse("a,a\n2,1\n1,2\n");
+        dup.sort_at(1, false);
+        let firsts: Vec<&str> = dup.rows.iter().map(|r| r[0].as_str()).collect();
+        assert_eq!(firsts, vec!["2", "1"]);
         // Mixed numeric/text column sorts as one text column (no intransitive comparator).
         let mut mixed = Table::parse("v\n2\n10\n1a\n");
         mixed.sort("v");
