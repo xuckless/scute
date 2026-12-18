@@ -227,8 +227,12 @@ impl TermPane {
             Replies::Drop
         };
         let mut term = Term::new(80, 24, look.ui.scroll.scrollback, replies).unwrap_or_else(|e| {
-            log::error!("terminal: {e:?}");
-            std::process::exit(1)
+            // A setting the terminal core rejects costs one pane its fancy size, not the app.
+            log::error!("terminal ({e:?}); retrying with the default scrollback");
+            Term::new(80, 24, 10_000, replies).unwrap_or_else(|e| {
+                log::error!("terminal: {e:?}");
+                std::process::exit(1)
+            })
         });
         Self::colour(&mut term, &look, pane.remote.as_ref());
         let output = pane.output.clone();
@@ -817,6 +821,9 @@ impl TermPane {
         self.term.reset();
         self.shown.clear();
         self.frame = None;
+        // Fresh means fresh: no pre-reset agent state survives on the tab.
+        (self.status, self.progress, self.ran, self.unread, self.preedit) =
+            (Status::default(), None, None, false, None);
         self.close_find(cx);
     }
 
@@ -824,6 +831,8 @@ impl TermPane {
     fn rest_hands(&mut self) {
         (self.mouse, self.popup) = (Mouse::Idle(None), Popup::None);
         (self._autoscroll, self._settle, self.look_later) = (None, None, None);
+        (self.status, self.progress, self.ran, self.preedit, self.find) =
+            (Status::default(), None, None, None, None);
     }
 
     /// Opens the find bar (or gives it the keys again).
@@ -1113,6 +1122,13 @@ impl TermPane {
         if app_key {
             return; // bubbles up to the window's shortcuts
         }
+        // Escape closes our own popup; the program only sees it when no popup is up.
+        if k.key == "escape" && !m.modified() && self.popup != Popup::None {
+            self.popup = Popup::None;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         // Plain typing goes on to the input method, which hands back the text (dead keys, compose, IME).
         let typing = k
             .key_char
@@ -1151,6 +1167,8 @@ impl TermPane {
         if rows == 0.0 {
             return;
         }
+        // Bounded work per event; the rest stays in the accumulator for the next one.
+        let rows = rows.clamp(-256.0, 256.0);
         self.scroll_rows -= rows;
         let at = ev.position - self.origin;
         let at = (f32::from(at.x), f32::from(at.y));

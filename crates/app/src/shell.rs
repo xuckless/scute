@@ -1288,15 +1288,15 @@ impl Seesaw {
         let gone = self.tabs.remove(i);
         // What was open about this tab goes with it.
         let about = match &self.over {
-            Over::Tab(id) | Over::Rename { tab: id, .. } | Over::Confirm(Shut::Tab(id)) => {
-                Some(*id)
-            }
+            Over::Tab(id)
+            | Over::Rename { tab: id, .. }
+            | Over::Confirm(Shut::Tab(id) | Shut::Others(id)) => Some(*id),
             Over::None
             | Over::Palette { .. }
             | Over::Activity { .. }
             | Over::Sessions { .. }
             | Over::Commands
-            | Over::Confirm(Shut::Others(_) | Shut::Window)
+            | Over::Confirm(Shut::Window)
             | Over::Prompt { .. } => None,
         };
         if about == Some(gone.id) {
@@ -2540,9 +2540,15 @@ impl Seesaw {
                 after,
             } => {
                 let axis = if *across { Axis::Across } else { Axis::Down };
+                // The ratio is server JSON: keep it a share a layout can hold.
+                let ratio = if ratio.is_finite() {
+                    ratio.clamp(0.05, 0.95)
+                } else {
+                    0.5
+                };
                 // `before` weighs `ratio` and `after` the rest; a run along the same axis spreads its share over its
                 // own weights.
-                let mut kids: Vec<(f32, Split)> = [(*ratio, before), (1. - ratio, after)]
+                let mut kids: Vec<(f32, Split)> = [(ratio, before), (1. - ratio, after)]
                     .into_iter()
                     .filter_map(|(w, k)| {
                         Some((w, self.grow(socket, session, k, keep, window, cx)?))
@@ -2550,7 +2556,18 @@ impl Seesaw {
                     .flat_map(|(w, k)| match k {
                         Split::Run(a, inner) if a == axis => {
                             let sum: f32 = inner.iter().map(|(x, _)| x).sum();
-                            inner.into_iter().map(|(x, k)| (w * x / sum, k)).collect()
+                            let n = inner.len().max(1) as f32;
+                            inner
+                                .into_iter()
+                                .map(|(x, k)| {
+                                    let share = if sum > 0. && sum.is_finite() {
+                                        w * x / sum
+                                    } else {
+                                        w / n
+                                    };
+                                    (share, k)
+                                })
+                                .collect()
                         }
                         k => vec![(w, k)],
                     })
@@ -3542,7 +3559,8 @@ impl Render for Seesaw {
                     } else {
                         from_left
                     };
-                    s.rail_w = px(width).clamp(s.look.g(t.rail_min), s.look.g(t.rail_max));
+                    let (lo, hi) = (s.look.g(t.rail_min), s.look.g(t.rail_max));
+                    s.rail_w = px(width).clamp(lo.min(hi), lo.max(hi));
                     cx.notify()
                 }),
             )
