@@ -1585,7 +1585,10 @@ impl Scute {
 
     /// Shows the last word said anywhere, unless this window already shows that very saying.
     fn show_said(&mut self, cx: &mut Context<Self>) {
-        let crate::toast::Said(said, word) = cx.global::<crate::toast::Said>();
+        // Nothing said yet means no `Said` at all: the window may come to the front before the first word.
+        let Some(crate::toast::Said(said, word)) = cx.try_global::<crate::toast::Said>() else {
+            return;
+        };
         let (said, word) = (*said, word.clone());
         if said == 0
             || matches!(&self.toast, crate::toast::Toast::Saying { said: shown, .. } if *shown == said)
