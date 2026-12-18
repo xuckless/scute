@@ -1757,12 +1757,23 @@ pub struct Asset {
     pub sha256: String,
 }
 
+const WINDOWS_RESERVED: [&str; 22] = [
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
 /// A tool name the kit may join paths with: one plain component. Anything else (`../x`, `/abs`, a
 /// separator) would let a config patch aim the kit's writes and `remove_dir_all`s outside its folder.
 pub fn tool_name_ok(name: &str) -> bool {
+    // Windows treats these as devices whatever the extension (`nul.txt`), and drops a trailing dot or space.
+    let stem = name.split('.').next().unwrap_or_default();
     !name.is_empty()
         && name != "."
         && name != ".."
+        && !name.ends_with(['.', ' '])
+        && !WINDOWS_RESERVED
+            .iter()
+            .any(|r| r.eq_ignore_ascii_case(stem))
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
@@ -1976,6 +1987,33 @@ mod tests {
                     assert_eq!(back, spec, "{platform:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn tool_names_are_one_plain_folder() {
+        let rows = [
+            ("starship", true),
+            ("my-tool_2.0", true),
+            ("", false),
+            (".", false),
+            ("..", false),
+            ("../x", false),
+            ("/abs", false),
+            ("a/b", false),
+            ("a\\b", false),
+            ("a b", false),
+            ("tool.", false),
+            ("con", false),
+            ("NUL", false),
+            ("nul.txt", false),
+            ("Com1.exe", false),
+            ("lpt9", false),
+            ("com0", true),
+            ("console", true),
+        ];
+        for (name, ok) in rows {
+            assert_eq!(tool_name_ok(name), ok, "{name:?}");
         }
     }
 

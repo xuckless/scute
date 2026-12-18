@@ -1,5 +1,5 @@
 #![cfg(unix)]
-use seesaw_config::Design;
+use seesaw_config::{Design, Tool};
 use seesaw_kit::*;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -195,6 +195,65 @@ fn agents_set_up_and_come_out_in_a_scratch_home() {
         !home.join(".claude/skills/seesaw").exists()
             && !data.join("agents/claude-status.sh").exists()
     );
+    // Settings we can't safely change stay byte for byte, and no hook is left behind.
+    // (name, what is on disk)
+    let rows: [(&str, &[u8]); 5] = [
+        ("hooks is a string", br#"{"hooks": "mine"}"#),
+        ("an event is not a list", br#"{"hooks": {"Stop": {}}}"#),
+        ("not json", b"{ nope"),
+        ("not utf-8", &[0xff, 0xfe, 0x00]),
+        ("not json, a list", b"[1,"),
+    ];
+    for (name, disk) in rows {
+        std::fs::write(&settings, disk).expect("theirs");
+        assert!(setup_agents(&home, &data).is_err(), "{name}");
+        assert_eq!(std::fs::read(&settings).expect("settings"), disk, "{name}");
+        assert!(!data.join("agents/claude-status.sh").exists(), "{name}");
+    }
+    // A file that can't be read at all (a folder where it goes) is an error, not an empty `{}` to overwrite.
+    std::fs::remove_file(&settings).expect("rm");
+    std::fs::create_dir(&settings).expect("dir");
+    assert!(setup_agents(&home, &data).is_err(), "unreadable");
+    assert!(settings.is_dir() && !data.join("agents/claude-status.sh").exists());
+    // A failure after the hooks went in puts the settings back as they were.
+    std::fs::remove_dir(&settings).expect("rm");
+    std::fs::write(&settings, r#"{"theme": "dark"}"#).expect("theirs");
+    std::fs::create_dir_all(home.join(".claude/skills/seesaw/SKILL.md")).expect("blocks the skill");
+    assert!(setup_agents(&home, &data).is_err(), "skill write fails");
+    assert_eq!(
+        std::fs::read_to_string(&settings).expect("settings"),
+        r#"{"theme": "dark"}"#
+    );
+    assert!(!data.join("agents/claude-status.sh").exists());
+}
+
+#[test]
+fn a_tool_name_that_leaves_its_folder_touches_nothing() {
+    let design = Design::defaults().expect("design");
+    let data = scratch("names");
+    let outside = data.join("keep");
+    std::fs::create_dir_all(&outside).expect("keep");
+    let asset = design.shell.tools[0]
+        .assets
+        .values()
+        .next()
+        .expect("asset")
+        .clone();
+    let plat = platform();
+    for name in [
+        "../keep", "..", "/abs", "a/b", "", "nul", "tool.", "CON.txt",
+    ] {
+        let tool = Tool {
+            name: name.into(),
+            version: "1".into(),
+            licence: String::new(),
+            assets: [(plat.clone(), asset.clone())].into(),
+        };
+        assert_eq!(have(&tool, &data), Have::Missing, "{name:?}");
+        assert!(install_tool(&tool, &data).is_err(), "{name:?}");
+        assert!(remove_tool(&tool, &data).is_err(), "{name:?}");
+    }
+    assert!(outside.exists() && !data.join("kit").exists());
 }
 
 /// Downloads the pinned Starship and Sheldon into a scratch folder: `cargo test -p seesaw-kit -- --ignored`.

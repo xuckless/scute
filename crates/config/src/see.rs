@@ -244,6 +244,22 @@ fn push_char(row: &mut [String], c: char) {
 pub struct Table {
     pub head: Vec<String>,
     pub rows: Vec<Vec<String>>,
+    /// Set when the input had more than the parse caps keep: what it really held.
+    pub cut: Option<Cut>,
+}
+
+/// The size of a table the caps cut short: say "first 4096 of N rows" from it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Cut {
+    pub rows: usize,
+    pub cols: usize,
+}
+
+impl Cut {
+    /// `Some` only when `rows` or `cols` is past what a table keeps.
+    fn of(rows: usize, cols: usize) -> Option<Cut> {
+        (rows > MAX_ROWS || cols > MAX_COLS).then_some(Cut { rows, cols })
+    }
 }
 
 impl Table {
@@ -345,6 +361,10 @@ impl Table {
         if touched {
             parsed.push(row);
         }
+        let cut = Cut::of(
+            parsed.len().saturating_sub(1),
+            parsed.first().map_or(0, Vec::len),
+        );
         let mut lines = parsed.into_iter();
         let mut head = lines.next().unwrap_or_default();
         head.truncate(MAX_COLS);
@@ -356,7 +376,7 @@ impl Table {
                 r
             })
             .collect();
-        Table { head, rows }
+        Table { head, rows, cut }
     }
 
     fn from_json(items: &[serde_json::Value]) -> Table {
@@ -364,24 +384,24 @@ impl Table {
             serde_json::Value::String(s) => s.clone(),
             v => v.to_string(),
         };
+        // Every column is counted (names only, bounded by the input) so the cut can say how many there were.
         let mut head: Vec<String> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut widest = 0;
         for item in items {
             match item {
                 serde_json::Value::Object(o) => {
-                    for k in o.keys() {
-                        if head.len() < MAX_COLS && !head.contains(k) {
-                            head.push(k.clone());
-                        }
+                    for k in o.keys().filter(|k| seen.insert(k.as_str())) {
+                        head.push(k.clone());
                     }
                 }
-                serde_json::Value::Array(a) => {
-                    for i in head.len()..a.len().min(MAX_COLS) {
-                        head.push((i + 1).to_string());
-                    }
-                }
+                serde_json::Value::Array(a) => widest = widest.max(a.len()),
                 _ => {}
             }
         }
+        head.extend((head.len()..widest).map(|i| (i + 1).to_string()));
+        let cut = Cut::of(items.len(), head.len());
+        head.truncate(MAX_COLS);
         // An array of scalars has no keys to name its one column; name it "1" like arrays of arrays.
         if head.is_empty() && !items.is_empty() {
             head.push("1".to_string());
@@ -404,7 +424,7 @@ impl Table {
                 r
             })
             .collect();
-        Table { head, rows }
+        Table { head, rows, cut }
     }
 
     /// Rows ordered by the column named `by` (a leading `-` reverses): as numbers where both cells read as one,
@@ -425,19 +445,22 @@ impl Table {
         }
         // One rule for the whole column, decided once: per-pair numeric/text mixing is intransitive
         // ("2" < "10" numerically, "10" < "1a" < "2" as text) and std sort may panic on it.
-        let numeric_col = self.rows.iter().all(|r| {
-            r.get(i)
-                .is_some_and(|c| c.trim().parse::<f64>().is_ok_and(f64::is_finite))
-        });
+        let numeric_col = self.numeric_at(i);
         self.rows.sort_by(|a, b| {
             let sa = a.get(i).map_or("", String::as_str);
             let sb = b.get(i).map_or("", String::as_str);
             let order = match numeric_col {
-                true => sa
-                    .trim()
-                    .parse::<f64>()
-                    .unwrap_or(0.0)
-                    .total_cmp(&sb.trim().parse().unwrap_or(0.0)),
+                // A blank cell is missing, not zero: it goes last whichever way the column runs.
+                true => match (sa.trim().is_empty(), sb.trim().is_empty()) {
+                    (true, true) => return std::cmp::Ordering::Equal,
+                    (true, false) => return std::cmp::Ordering::Greater,
+                    (false, true) => return std::cmp::Ordering::Less,
+                    (false, false) => sa
+                        .trim()
+                        .parse::<f64>()
+                        .unwrap_or(0.0)
+                        .total_cmp(&sb.trim().parse().unwrap_or(0.0)),
+                },
                 false => sa.to_lowercase().cmp(&sb.to_lowercase()),
             };
             match down {
@@ -447,16 +470,23 @@ impl Table {
         });
     }
 
-    /// The columns whose every cell is a number, by index: what a plot draws.
+    /// Whether column `i` is numbers: at least one filled cell, and every filled cell a finite number (a blank is
+    /// missing, so it doesn't turn a numeric column into text).
+    fn numeric_at(&self, i: usize) -> bool {
+        let filled = || {
+            self.rows
+                .iter()
+                .filter_map(|r| r.get(i))
+                .map(|c| c.trim())
+                .filter(|c| !c.is_empty())
+        };
+        filled().next().is_some() && filled().all(|c| c.parse::<f64>().is_ok_and(f64::is_finite))
+    }
+
+    /// The columns whose every filled cell is a number, by index: what a plot draws.
     pub fn numeric(&self) -> Vec<usize> {
         (0..self.head.len())
-            .filter(|&i| {
-                !self.rows.is_empty()
-                    && self.rows.iter().all(|r| {
-                        r.get(i)
-                            .is_some_and(|c| c.trim().parse::<f64>().is_ok_and(f64::is_finite))
-                    })
-            })
+            .filter(|&i| self.numeric_at(i))
             .collect()
     }
 }
@@ -741,6 +771,81 @@ mod tests {
     }
 
     #[test]
+    fn tables_say_what_was_cut_and_blanks_are_missing() {
+        let wide_csv = (0..MAX_COLS + 2)
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let tall_json = format!("[{}]", vec!["{\"a\":1}"; MAX_ROWS + 3].join(","));
+        let wide_json = format!(
+            "[{{{}}}]",
+            (0..MAX_COLS + 1)
+                .map(|i| format!("\"k{i}\":1"))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        let tall_csv = format!("a\n{}", "1\n".repeat(MAX_ROWS + 5));
+        // (name, text, what the table says it was cut from)
+        let rows: [(&str, &str, Option<Cut>); 6] = [
+            ("fits", "a,b\n1,2\n", None),
+            (
+                "wide csv",
+                &wide_csv,
+                Some(Cut {
+                    rows: 0,
+                    cols: MAX_COLS + 2,
+                }),
+            ),
+            (
+                "tall csv",
+                &tall_csv,
+                Some(Cut {
+                    rows: MAX_ROWS + 5,
+                    cols: 1,
+                }),
+            ),
+            (
+                "tall json",
+                &tall_json,
+                Some(Cut {
+                    rows: MAX_ROWS + 3,
+                    cols: 1,
+                }),
+            ),
+            (
+                "wide json",
+                &wide_json,
+                Some(Cut {
+                    rows: 1,
+                    cols: MAX_COLS + 1,
+                }),
+            ),
+            ("json fits", "[{\"a\":1}]", None),
+        ];
+        for (name, text, cut) in rows {
+            assert_eq!(Table::parse(text).cut, cut, "{name}");
+        }
+        // (name, csv, numeric columns, first column after sorting by it)
+        let rows: [(&str, &str, Vec<usize>, &str); 4] = [
+            ("one blank stays numeric", "w,v\n,3\n,\n,1\n", vec![1], "1"),
+            ("all blank is no numbers", "w,v\n,\n,\n", vec![], ""),
+            ("text stays text", "w,v\n,x\n,\n,1\n", vec![], ""),
+            (
+                "a blank sorts last, not as zero",
+                "w,v\n,\n,-3\n,2\n",
+                vec![1],
+                "-3",
+            ),
+        ];
+        for (name, text, numeric, first) in rows {
+            let mut t = Table::parse(text);
+            assert_eq!(t.numeric(), numeric, "{name}");
+            t.sort("v");
+            assert_eq!(t.rows[0].last().map(String::as_str), Some(first), "{name}");
+        }
+    }
+
+    #[test]
     fn tables_are_capped_and_ragged_rows_are_safe() {
         // A header wider than the cap truncates, and every row matches it.
         let wide = format!(
@@ -760,10 +865,11 @@ mod tests {
         let mut ragged = Table {
             head: words("a b c"),
             rows: vec![words("2"), words("10 5"), vec![]],
+            ..Table::default()
         };
         ragged.sort("c");
         ragged.sort("-a");
-        assert_eq!(ragged.numeric(), Vec::<usize>::new());
+        assert_eq!(ragged.numeric(), vec![0, 1], "a missing cell is blank");
         // Duplicate headers sort by index, not by first match of the name.
         let mut dup = Table::parse("a,a\n2,1\n1,2\n");
         dup.sort_at(1, false);

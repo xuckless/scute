@@ -13,6 +13,8 @@ use std::path::Path;
 const FALLBACK_COLS: u16 = 56;
 /// Width over height of a film or page whose command names no `aspect`.
 const FALLBACK_ASPECT: f32 = 16.0 / 9.0;
+/// The most bytes read from a file to list or print: a huge file, or one long line, never swells `see`.
+const READ_LIMIT: u64 = 8 << 20;
 /// What each kind is called when `see` can't show it.
 const WORDS: &[(Kind, &str)] = &[
     (Kind::Image, "a picture"),
@@ -231,25 +233,27 @@ fn main() {
     let listing = |cap: Option<usize>| -> std::io::Result<Vec<String>> {
         match kind {
             Kind::Files => {
-                let mut names: Vec<String> = std::fs::read_dir(&path)?
+                let names = std::fs::read_dir(&path)?
                     .filter_map(Result::ok)
-                    .map(|e| e.file_name().to_string_lossy().into_owned())
-                    .collect();
-                match cap {
-                    // Counting only: no sort, no keeping more than the cap.
-                    Some(n) => names.truncate(n),
-                    None => names.sort(),
-                }
-                Ok(names)
+                    .map(|e| e.file_name().to_string_lossy().into_owned());
+                Ok(match cap {
+                    // Counting only: no sort, and never more than the cap is kept.
+                    Some(n) => names.take(n).collect(),
+                    None => {
+                        let mut all: Vec<String> = names.collect();
+                        all.sort();
+                        all
+                    }
+                })
             }
             _ => {
-                use std::io::BufRead as _;
+                use std::io::{BufRead as _, Read as _};
                 let file = std::fs::File::open(&path)?;
                 if !file.metadata()?.is_file() {
                     // A FIFO or device would block (or swell) the read forever.
                     return Err(std::io::Error::other(format!("not a regular file: {path}")));
                 }
-                std::io::BufReader::new(file)
+                std::io::BufReader::new(file.take(READ_LIMIT))
                     .lines()
                     .take(cap.unwrap_or(usize::MAX))
                     .collect()

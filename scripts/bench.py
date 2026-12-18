@@ -3,12 +3,13 @@
 
 Every test writes a payload and then asks "are you there?" (DSR, `ESC [ 5 n`); the clock stops at the answer, so all of
 the payload has been read and parsed, not just buffered. `scripts/bench.sh` starts each terminal with it."""
-import json, os, random, statistics, subprocess, sys, termios, time, tty
+import atexit, json, os, random, statistics, subprocess, sys, termios, time, tty
 
 out, pid, t0 = sys.argv[1], int(sys.argv[2]), float(sys.argv[3])
 fd = os.open("/dev/tty", os.O_RDWR)
 old = termios.tcgetattr(fd)
 tty.setraw(fd)
+atexit.register(termios.tcsetattr, fd, termios.TCSADRAIN, old)
 
 
 def put(b):

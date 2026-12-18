@@ -1,4 +1,4 @@
-use seesaw_config::store::{Store, diff, merge};
+use seesaw_config::store::{Store, diff, merge, write_atomic};
 use serde_json::{Value, json};
 
 #[test]
@@ -99,5 +99,168 @@ fn settings_change_save_and_reset() {
     assert_eq!(bad.len(), 1, "a bad section is named");
     assert_eq!(half.design.ui.kind.size, 17., "and the others still count");
     assert_eq!(half.design.ui.wallpaper, again.design.ui.wallpaper);
+    // The bad section is held, not lost: a change elsewhere in the file writes it back as it was...
+    let (mut half, _) = open();
+    half.set("ui/type/size", json!(15)).unwrap();
+    half.flush().unwrap();
+    let disk = |d: &std::path::Path| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(d.join("ui.json")).unwrap()).unwrap()
+    };
+    assert_eq!(disk(&dir)["wallpaper"]["source"], "nonsense", "held");
+    assert_eq!(disk(&dir)["type"]["size"], 15, "and the change is saved");
+    // ...until the person changes that section, which replaces it.
+    half.reset("ui/wallpaper").unwrap();
+    half.flush().unwrap();
+    assert!(disk(&dir).get("wallpaper").is_none(), "replaced");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("seesaw-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn what_a_design_cannot_be_is_refused() {
+    let (mut s, _) = Store::load(None).unwrap();
+    let plat = {
+        let d = &s.design;
+        d.shell.tools[0].assets.keys().next().unwrap().clone()
+    };
+    let hash = format!("shell/tools/0/assets/{plat}/sha256");
+    let rows: [(&str, Value); 12] = [
+        ("ui/tabs/railMax", json!(10)),
+        ("commands/show/flags/cols/min", json!(500)),
+        ("commands/show/flags/cols/max", json!(1)),
+        ("shell/tools/0/name", json!("../x")),
+        ("shell/tools/0/name", json!("/abs")),
+        ("shell/tools/0/name", json!("nul")),
+        ("shell/tools/0/name", json!("tool.")),
+        ("shell/tools/0/name", json!("")),
+        (&hash, json!("abc")),
+        (&hash, json!("A".repeat(64))),
+        ("shell/plugins/0/name", json!("a/b")),
+        ("ui/fit/most", json!(0.001)),
+    ];
+    for (path, value) in rows {
+        assert!(s.set(path, value.clone()).is_err(), "{path} = {value}");
+    }
+    assert!(s.set(&hash, json!("a".repeat(64))).is_ok());
+}
+
+#[test]
+fn a_file_we_could_not_take_is_never_overwritten() {
+    let dir = scratch("unread");
+    // (name, what is on disk)
+    let rows: [(&str, &[u8]); 3] = [
+        ("broken json", b"{ not json"),
+        ("bad utf-8", &[0xff, 0xfe, b'{', b'}']),
+        ("not an object", b"[1, 2]"),
+    ];
+    for (name, disk) in rows {
+        std::fs::write(dir.join("ui.json"), disk).unwrap();
+        let (mut s, bad) = Store::load(Some(dir.clone())).unwrap();
+        assert_eq!(bad.len(), 1, "{name}: named");
+        assert!(!s.stale(), "{name}: not stale again and again");
+        let why = s.set("ui/type/size", json!(15)).unwrap_err();
+        assert!(
+            why.contains("ui.json") && why.contains("fixed"),
+            "{name}: {why}"
+        );
+        assert!(
+            s.set("themes/0/accent", json!("#ff0000")).is_ok(),
+            "{name}: other files still change"
+        );
+        s.flush().unwrap();
+        assert_eq!(
+            std::fs::read(dir.join("ui.json")).unwrap(),
+            disk,
+            "{name}: left as it was"
+        );
+        assert!(s.save_failure().is_none(), "{name}");
+        // Fixed on disk: stale, read again, and settings change again.
+        std::fs::write(dir.join("ui.json"), "{}").unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        std::fs::File::options()
+            .write(true)
+            .open(dir.join("ui.json"))
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        assert!(s.stale(), "{name}: the fix is seen");
+        assert!(s.read().is_empty(), "{name}");
+        assert!(
+            s.set("ui/type/size", json!(15)).is_ok(),
+            "{name}: taken once fixed"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_save_is_kept_and_retried() {
+    let dir = scratch("failed");
+    let (mut s, _) = Store::load(Some(dir.clone())).unwrap();
+    // A folder where the file goes: the rename can't replace it.
+    std::fs::create_dir_all(dir.join("ui.json")).unwrap();
+    s.set("ui/type/size", json!(15.5)).unwrap();
+    assert!(s.flush().is_err());
+    assert!(s.save_failure().is_some_and(|w| w.contains("ui.json")));
+    assert!(!dir.join("ui.json.new").exists(), "no temp left behind");
+    std::fs::remove_dir_all(dir.join("ui.json")).unwrap();
+    s.flush().unwrap();
+    assert!(s.save_failure().is_none());
+    assert!(
+        std::fs::read_to_string(dir.join("ui.json"))
+            .unwrap()
+            .contains("15.5")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn atomic_writes_keep_links_and_modes() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = scratch("atomic");
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    // plain file
+    let plain = dir.join("plain");
+    std::fs::write(&plain, "old").unwrap();
+    write_atomic(&plain, b"new").unwrap();
+    assert_eq!(std::fs::read_to_string(&plain).unwrap(), "new");
+    // private file keeps its mode
+    let private = dir.join("private");
+    std::fs::write(&private, "old").unwrap();
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o600)).unwrap();
+    write_atomic(&private, b"new").unwrap();
+    assert_eq!(
+        (mode(&private), std::fs::read(&private).unwrap()),
+        (0o600, b"new".to_vec())
+    );
+    // a link stays a link and its target changes
+    let (target, link) = (dir.join("target"), dir.join("link"));
+    std::fs::write(&target, "old").unwrap();
+    symlink(&target, &link).unwrap();
+    write_atomic(&link, b"new").unwrap();
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+    // a missing file (and its folder) is made
+    let fresh = dir.join("deep/fresh");
+    write_atomic(&fresh, b"hi").unwrap();
+    assert_eq!(std::fs::read_to_string(&fresh).unwrap(), "hi");
+    // a failure leaves no temp file
+    let blocked = dir.join("blocked");
+    std::fs::create_dir_all(&blocked).unwrap();
+    assert!(write_atomic(&blocked, b"x").is_err());
+    assert!(!dir.join("blocked.new").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }

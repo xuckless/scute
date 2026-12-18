@@ -3,6 +3,7 @@
 //! the shells Seesaw starts find the kit through `STARSHIP_CONFIG` and `SHELDON_CONFIG_DIR` (see `seesaw-session`
 //! `local`), and every change is undone by removing what was added.
 
+use seesaw_config::store::write_atomic;
 use seesaw_config::{Roles, ShellKit, Tool, tool_name_ok};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -414,8 +415,6 @@ pub fn have(tool: &Tool, data: &Path) -> Have {
 /// Downloads one tool's pinned build for this platform, checks its sha256 and puts its program in the kit's `bin`.
 /// Run only on the person's click.
 pub fn install_tool(tool: &Tool, data: &Path) -> std::io::Result<()> {
-    use sha2::Digest;
-    use std::io::Read as _;
     let plat = platform();
     let Some(asset) = tool.assets.get(&plat) else {
         return Err(io(format!("{} has no build for {plat}", tool.name)));
@@ -437,7 +436,8 @@ pub fn install_tool(tool: &Tool, data: &Path) -> std::io::Result<()> {
     }
     let archive = unpack.join(base);
     let fetched = Command::new("curl")
-        .args(["-fsSL", "--max-time", "600", "--max-filesize", "536870912"])
+        .args(["-fsSL", "--proto", "=https", "--proto-redir", "=https"])
+        .args(["--max-time", "600", "--max-filesize", "536870912"])
         .arg("-o")
         .arg(&archive)
         .arg(&asset.url)
@@ -445,29 +445,7 @@ pub fn install_tool(tool: &Tool, data: &Path) -> std::io::Result<()> {
     if !fetched.success() {
         return Err(io(format!("could not download {}", asset.url)));
     }
-    // Hashed as it streams, never whole in memory.
-    let mut hasher = sha2::Sha256::new();
-    let mut file = std::fs::File::open(&archive)?;
-    let mut buf = [0u8; 65536];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    let sum: String = hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    if sum != asset.sha256 {
-        std::fs::remove_dir_all(&unpack)?;
-        return Err(io(format!(
-            "{} is not the file we pinned (sha256 {sum})",
-            asset.url
-        )));
-    }
+    check_hash(&archive, &asset.sha256, &asset.url)?;
     if !Command::new("tar")
         .arg("-xf")
         .arg(&archive)
@@ -489,9 +467,44 @@ pub fn install_tool(tool: &Tool, data: &Path) -> std::io::Result<()> {
         .map(|d| d.join(exe(tool)))
         .find(|p| p.is_file())
         .ok_or_else(|| io(format!("no {} in {}", exe(tool), asset.url)))?;
-    std::fs::rename(found, bin.join(exe(tool)))?;
-    std::fs::write(bin.join(format!("{}{VERSION}", tool.name)), &tool.version)?;
+    // The version goes first: a program with no version beside it would look installed with a blank one.
+    let version = bin.join(format!("{}{VERSION}", tool.name));
+    std::fs::write(&version, &tool.version)?;
+    std::fs::rename(found, bin.join(exe(tool))).inspect_err(|_| {
+        let _ = std::fs::remove_file(&version);
+    })?;
     std::fs::remove_dir_all(&unpack)
+}
+
+/// Fails unless the file at `path` hashes to `want` (sha256, lowercase hex). Hashed as it streams, never whole in
+/// memory; a file that doesn't match is deleted with its folder.
+fn check_hash(path: &Path, want: &str, url: &str) -> std::io::Result<()> {
+    use sha2::Digest;
+    use std::io::Read as _;
+    let mut hasher = sha2::Sha256::new();
+    let mut file = std::fs::File::open(path)?;
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let sum: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if sum == want {
+        return Ok(());
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::remove_dir_all(dir)?;
+    }
+    Err(io(format!(
+        "{url} is not the file we pinned (sha256 {sum})"
+    )))
 }
 
 /// Takes away a tool the kit installed; one from elsewhere stays.
@@ -637,16 +650,6 @@ fn which(name: &str) -> Option<PathBuf> {
         })
 }
 
-/// Writes `bytes` beside `path` and renames over it: a crash mid-write never leaves half a file.
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let fresh = path.with_extension("new");
-    std::fs::write(&fresh, bytes)?;
-    std::fs::rename(&fresh, path)
-}
-
 /// `settings` with our hook added to every event, leaving what is there alone; adding twice changes nothing.
 pub fn with_hooks(mut settings: Value, command: &str) -> Value {
     let ours = json!({"hooks": [{"type": "command", "command": command}]});
@@ -729,6 +732,23 @@ pub fn setup_agents(home: &Path, data: &Path) -> std::io::Result<()> {
             home.join(CLAUDE_SETTINGS).display()
         )));
     }
+    let hook = data.join(HOOK_FILE);
+    let (hook_was, settings_path) = (hook.exists(), home.join(CLAUDE_SETTINGS));
+    let settings_was = match std::fs::read(&settings_path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    // Back to how it was: only what this run made goes, and their settings come back byte for byte.
+    let undo = || {
+        if !hook_was {
+            let _ = std::fs::remove_file(&hook);
+        }
+        let _ = match &settings_was {
+            Some(bytes) => write_atomic(&settings_path, bytes),
+            None => std::fs::remove_file(&settings_path),
+        };
+    };
     if let Some(rex) = which("rex") {
         let mut cmd = Command::new(rex);
         cmd.args(["skill", "setup"]);
@@ -737,20 +757,17 @@ pub fn setup_agents(home: &Path, data: &Path) -> std::io::Result<()> {
             log::warn!("rex skill setup did not finish");
         }
     }
-    let hook = data.join(HOOK_FILE);
     write_atomic(&hook, HOOK_SCRIPT.as_bytes())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))?;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))
+            .inspect_err(|_| undo())?;
     }
     let command = hook_command(data);
-    if let Err(e) = edit_settings(home, |s| with_hooks(s, &command)) {
-        let _ = std::fs::remove_file(&hook);
-        return Err(e);
-    }
+    edit_settings(home, |s| with_hooks(s, &command)).inspect_err(|_| undo())?;
     let skill = home.join(CLAUDE_SKILL);
-    write_atomic(&skill.join("SKILL.md"), SKILL.as_bytes())
+    write_atomic(&skill.join("SKILL.md"), SKILL.as_bytes()).inspect_err(|_| undo())
 }
 
 /// Undoes `setup_agents`, Rex's part included.
@@ -780,7 +797,12 @@ pub fn remove_agents(home: &Path, data: &Path) -> std::io::Result<()> {
 /// isn't JSON is left alone.
 fn edit_settings(home: &Path, change: impl Fn(Value) -> Value) -> std::io::Result<()> {
     let path = home.join(CLAUDE_SETTINGS);
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    // Only a missing file is empty: anything else we could not read stays as it is, not overwritten with `{}`.
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(io(format!("{}: {e}", path.display()))),
+    };
     let before: Value = match text.trim().is_empty() {
         true => json!({}),
         false => serde_json::from_str(&text)
@@ -794,4 +816,37 @@ fn edit_settings(home: &Path, change: impl Fn(Value) -> Value) -> std::io::Resul
         &path,
         (serde_json::to_string_pretty(&after).map_err(io)? + "\n").as_bytes(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_download_must_hash_to_its_pin() {
+        let dir = std::env::temp_dir().join(format!("seesaw-kit-hash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let file = dir.join("a.tar");
+        std::fs::write(&file, "abc").expect("file");
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        // (name, pinned hash, kept?)
+        let rows = [
+            ("right", abc, true),
+            ("wrong", &"0".repeat(64), false),
+            (
+                "upper case is not the pin's form",
+                &abc.to_uppercase(),
+                false,
+            ),
+            ("empty", "", false),
+        ];
+        for (name, want, kept) in rows {
+            std::fs::create_dir_all(&dir).expect("dir");
+            std::fs::write(&file, "abc").expect("file");
+            assert_eq!(check_hash(&file, want, "u").is_ok(), kept, "{name}");
+            assert_eq!(file.exists(), kept, "{name}: a wrong file is deleted");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

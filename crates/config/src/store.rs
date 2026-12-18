@@ -71,10 +71,52 @@ pub struct Store {
     dir: Option<PathBuf>,
     defaults: [Value; FILES.len()],
     values: [Value; FILES.len()],
-    stamps: [Option<SystemTime>; FILES.len()],
-    /// Files changed in memory and not yet written (`flush`), so a scrub doesn't write sixty times a second.
-    dirty: [bool; FILES.len()],
+    files: [File; FILES.len()],
+    /// Sections on disk we could not take: written back as they were, so a save never drops what the person wrote,
+    /// until a change of theirs to that section replaces it.
+    held: [Map<String, Value>; FILES.len()],
     pub design: Design,
+}
+
+/// Where one file stands against the disk; the one place its mode lives. Every (state, event) is a row of
+/// `read`, `set`, `flush` and `stale`: Fine (read, set -> Dirty), Dirty (flush ok -> Fine, flush fails -> Failed),
+/// Failed (set -> Dirty, flush retries), Unread (set refused; only a new `read` of a fixed file leaves it).
+/// `stamp` is the file's modified time when we last read or wrote it.
+#[derive(Clone, Debug, PartialEq)]
+enum File {
+    Fine {
+        stamp: Option<SystemTime>,
+    },
+    /// Changed in memory and not yet written (`flush`), so a scrub doesn't write sixty times a second.
+    Dirty {
+        stamp: Option<SystemTime>,
+    },
+    /// Changed in memory; the last write failed, for this reason. The next flush tries again.
+    Failed {
+        stamp: Option<SystemTime>,
+        reason: String,
+    },
+    /// The file on disk could not be read, parsed or taken whole. It stays as it is: saving a patch made from
+    /// the defaults would drop what the person wrote there.
+    Unread {
+        stamp: Option<SystemTime>,
+        reason: String,
+    },
+}
+
+impl File {
+    fn stamp(&self) -> Option<SystemTime> {
+        match self {
+            File::Fine { stamp }
+            | File::Dirty { stamp }
+            | File::Failed { stamp, .. }
+            | File::Unread { stamp, .. } => *stamp,
+        }
+    }
+
+    fn pending(&self) -> bool {
+        matches!(self, File::Dirty { .. } | File::Failed { .. })
+    }
 }
 
 /// A variable's value as a folder; unset, empty and relative are the same (the XDG spec: a relative
@@ -268,8 +310,8 @@ impl Store {
             values: defaults.clone(),
             design: build(&defaults)?,
             defaults,
-            stamps: [None; FILES.len()],
-            dirty: [false; FILES.len()],
+            files: std::array::from_fn(|_| File::Fine { stamp: None }),
+            held: std::array::from_fn(|_| Map::new()),
         };
         let bad = store.read();
         Ok((store, bad))
@@ -279,61 +321,69 @@ impl Store {
         Some(self.dir.as_ref()?.join(format!("{}.json", FILES[i].0)))
     }
 
-    /// Reads every file again; the list names the ones left out.
+    /// Reads every file again; the list names the ones left out, and each of those becomes `Unread` until it is fixed.
     pub fn read(&mut self) -> Vec<String> {
         let mut bad = Vec::new();
         for i in 0..FILES.len() {
             let Some(path) = self.file(i) else { break };
-            self.stamps[i] = stamp(&path);
-            // Only a missing file means "no patch yet". An unreadable one is named and left
-            // unstamped, so a later save can never silently overwrite what we failed to read.
-            let text = match std::fs::read_to_string(&path) {
-                Ok(t) => t,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-                Err(e) => {
-                    bad.push(format!("{}: {e}", path.display()));
-                    self.stamps[i] = None;
-                    continue;
-                }
-            };
-            let text = text
-                .strip_prefix('\u{feff}')
-                .map(str::to_owned)
-                .unwrap_or(text);
-            let patch = if text.trim().is_empty() {
-                Ok(Value::Object(Map::new()))
-            } else {
-                serde_json::from_str::<Value>(&text)
-            };
-            let patch = match patch {
-                Ok(p) => p,
-                Err(e) => {
-                    bad.push(format!("{}: {e}", path.display()));
-                    continue;
-                }
-            };
-            let Value::Object(sections) = patch else {
-                if let Err(e) = self.take(i, patch) {
-                    bad.push(format!("{}: {e}", path.display()));
-                }
-                continue;
-            };
-            // Section by section from the defaults, so one value that can't be costs only its own section.
-            let mut value = self.defaults[i].clone();
-            let whole = merge(&value, &Value::Object(sections.clone()));
-            if sections.is_empty() || self.take(i, whole).is_err() {
-                for (name, section) in sections {
-                    let next = merge(
-                        &value,
-                        &Value::Object(Map::from_iter([(name.clone(), section)])),
-                    );
-                    match self.take(i, next.clone()) {
-                        Ok(()) => value = next,
-                        Err(e) => bad.push(format!("{} {name}: {e}", path.display())),
+            let stamp = stamp(&path);
+            self.held[i] = Map::new();
+            // Why the whole file can't be taken; a bad section is only held, not this.
+            let unread: Option<String> = 'one: {
+                // Only a missing file means "no patch yet". An unreadable one is named and held, so a later
+                // save can never silently overwrite what we failed to read.
+                let text = match std::fs::read_to_string(&path) {
+                    Ok(t) => t,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                    Err(e) => break 'one Some(format!("{}: {e}", path.display())),
+                };
+                let text = text
+                    .strip_prefix('\u{feff}')
+                    .map(str::to_owned)
+                    .unwrap_or(text);
+                let patch = if text.trim().is_empty() {
+                    Ok(Value::Object(Map::new()))
+                } else {
+                    serde_json::from_str::<Value>(&text)
+                };
+                let patch = match patch {
+                    Ok(p) => p,
+                    Err(e) => break 'one Some(format!("{}: {e}", path.display())),
+                };
+                let Value::Object(sections) = patch else {
+                    break 'one self
+                        .take(i, patch)
+                        .err()
+                        .map(|e| format!("{}: {e}", path.display()));
+                };
+                // Section by section from the defaults, so one value that can't be costs only its own section.
+                let mut value = self.defaults[i].clone();
+                let whole = merge(&value, &Value::Object(sections.clone()));
+                if sections.is_empty() || self.take(i, whole).is_err() {
+                    for (name, section) in sections {
+                        let next = merge(
+                            &value,
+                            &Value::Object(Map::from_iter([(name.clone(), section.clone())])),
+                        );
+                        match self.take(i, next.clone()) {
+                            Ok(()) => value = next,
+                            Err(e) => {
+                                bad.push(format!("{} {name}: {e}", path.display()));
+                                self.held[i].insert(name, section);
+                            }
+                        }
                     }
+                    let _ = self.take(i, value);
                 }
-                let _ = self.take(i, value);
-            }
+                None
+            };
+            self.files[i] = match unread {
+                Some(reason) => {
+                    bad.push(reason.clone());
+                    File::Unread { stamp, reason }
+                }
+                None => File::Fine { stamp },
+            };
         }
         bad
     }
@@ -341,8 +391,20 @@ impl Store {
     /// Whether a file changed on disk since we last read or wrote it (then `read` again). Never while a change of ours
     /// waits to be written.
     pub fn stale(&self) -> bool {
-        !self.dirty.contains(&true)
-            && (0..FILES.len()).any(|i| self.file(i).is_some_and(|p| stamp(&p) != self.stamps[i]))
+        !self.files.iter().any(File::pending)
+            && (0..FILES.len()).any(|i| {
+                self.file(i)
+                    .is_some_and(|p| stamp(&p) != self.files[i].stamp())
+            })
+    }
+
+    /// Why the last write of a changed file failed, `None` when nothing is waiting on a failed write. Show it in
+    /// place in settings; the next `flush` tries again.
+    pub fn save_failure(&self) -> Option<&str> {
+        self.files.iter().find_map(|f| match f {
+            File::Failed { reason, .. } => Some(reason.as_str()),
+            File::Fine { .. } | File::Dirty { .. } | File::Unread { .. } => None,
+        })
     }
 
     fn take(&mut self, i: usize, value: Value) -> Result<(), String> {
@@ -378,6 +440,9 @@ impl Store {
             return Err(format!("{path} is nested too deep"));
         }
         let (i, rest) = split(path).ok_or_else(|| format!("no setting at {path}"))?;
+        if let File::Unread { reason, .. } = &self.files[i] {
+            return Err(format!("{}.json must be fixed first: {reason}", FILES[i].0));
+        }
         let mut whole = self.values[i].clone();
         match rest.rsplit_once('/') {
             None => whole = value,
@@ -403,20 +468,42 @@ impl Store {
             }
         }
         self.take(i, whole)?;
-        self.dirty[i] = true;
+        // The person's change to a held section replaces what was held there (all of them, for the whole file).
+        match rest
+            .trim_start_matches('/')
+            .split('/')
+            .next()
+            .filter(|s| !s.is_empty())
+        {
+            Some(section) => {
+                self.held[i].remove(&section.replace("~1", "/").replace("~0", "~"));
+            }
+            None => self.held[i].clear(),
+        }
+        self.files[i] = File::Dirty {
+            stamp: self.files[i].stamp(),
+        };
         Ok(())
     }
 
-    /// Writes every file changed since the last flush. A file that fails to save stays dirty,
-    /// so the next flush (or drop) retries it instead of forgetting the change.
+    /// Writes every file changed since the last flush. A file that fails to save becomes `Failed` (see `save_failure`)
+    /// and is tried again by the next flush (or drop); the others are still written. Returns the first failure.
     pub fn flush(&mut self) -> Result<(), String> {
+        let mut first = Ok(());
         for i in 0..FILES.len() {
-            if self.dirty[i] {
-                self.save(i)?;
-                self.dirty[i] = false;
+            if !self.files[i].pending() {
+                continue;
             }
+            let stamp = self.files[i].stamp();
+            self.files[i] = match self.save(i) {
+                Ok(stamp) => File::Fine { stamp },
+                Err(reason) => {
+                    first = first.and(Err(reason.clone()));
+                    File::Failed { stamp, reason }
+                }
+            };
         }
-        Ok(())
+        first
     }
 
     /// Back to the shipped value at `path` (a file, a section or one setting).
@@ -425,24 +512,50 @@ impl Store {
         self.set(path, shipped)
     }
 
-    fn save(&mut self, i: usize) -> Result<(), String> {
+    /// Writes file `i`; the new stamp.
+    fn save(&self, i: usize) -> Result<Option<SystemTime>, String> {
         let Some(path) = self.file(i) else {
-            return Ok(());
+            return Ok(None);
         };
-        let patch = diff(&self.defaults[i], &self.values[i]).unwrap_or(Value::Object(Map::new()));
-        let write = || -> std::io::Result<()> {
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            // Written beside it and moved into place, so a crash never leaves half a file.
-            let fresh = path.with_extension("json.new");
-            std::fs::write(&fresh, format!("{patch:#}\n"))?;
-            std::fs::rename(&fresh, &path)
-        };
-        write().map_err(|e| format!("{}: {e}", path.display()))?;
-        self.stamps[i] = stamp(&path);
-        Ok(())
+        let mut patch =
+            diff(&self.defaults[i], &self.values[i]).unwrap_or(Value::Object(Map::new()));
+        if let Value::Object(sections) = &mut patch {
+            sections.extend(self.held[i].clone());
+        }
+        write_atomic(&path, format!("{patch:#}\n").as_bytes())
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(stamp(&path))
     }
+}
+
+/// Writes `bytes` to `path` so a crash never leaves half a file: beside it, then renamed over it. A symlink is
+/// followed (the link stays a link, its target changes), the old file's permissions carry over, and a failed
+/// write leaves no temp file behind.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let target = match std::fs::canonicalize(path) {
+        Ok(real) => real,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => path.to_path_buf(),
+        Err(e) => return Err(e),
+    };
+    if let Some(dir) = target.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut name = target.file_name().unwrap_or_default().to_os_string();
+    name.push(".new");
+    let fresh = target.with_file_name(name);
+    let put = || -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&fresh)?;
+        if let Ok(old) = std::fs::metadata(&target) {
+            file.set_permissions(old.permissions())?;
+        }
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&fresh, &target)
+    };
+    put().inspect_err(|_| {
+        let _ = std::fs::remove_file(&fresh);
+    })
 }
 
 impl Drop for Store {

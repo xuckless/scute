@@ -168,13 +168,24 @@ impl Settings {
         serde_json::from_str(text)
     }
 
-    /// What the patterns say about `path`.
+    /// What the patterns say about `path`. A key that does not fit `Meta` is named and left out; the rest of its
+    /// pattern, and every other pattern, still count.
     pub fn meta(&self, path: &str) -> Meta {
         let mut out = Value::Object(Map::new());
-        for (pattern, meta) in &self.paths {
-            if matches(pattern, path) {
-                out = crate::store::merge(&out, meta);
-            }
+        for (pattern, meta) in self.paths.iter().filter(|(p, _)| matches(p, path)) {
+            let Value::Object(keys) = meta else { continue };
+            let fits = keys.iter().filter(|(k, v)| {
+                let one = Value::Object(Map::from_iter([((*k).clone(), (*v).clone())]));
+                let fit = serde_json::from_value::<Meta>(one);
+                if let Err(e) = &fit {
+                    log::warn!("settings.json {pattern} {k}: {e}");
+                }
+                fit.is_ok()
+            });
+            out = crate::store::merge(
+                &out,
+                &Value::Object(fits.map(|(k, v)| (k.clone(), v.clone())).collect()),
+            );
         }
         serde_json::from_value(out).unwrap_or_default()
     }
@@ -409,6 +420,22 @@ mod tests {
         for (path, want) in table {
             assert_eq!(kind(path), Some(want), "{path}");
         }
+    }
+
+    #[test]
+    fn a_bad_meta_key_costs_only_itself() {
+        let s = Settings {
+            paths: vec![
+                ("a/*".into(), serde_json::json!({"min": "low", "help": "x"})),
+                ("a/b".into(), serde_json::json!({"name": "Bee", "max": 5})),
+            ],
+            ..Settings::default()
+        };
+        let m = s.meta("a/b");
+        assert_eq!(
+            (m.name.as_deref(), m.help.as_deref(), m.min, m.max),
+            (Some("Bee"), Some("x"), None, Some(5.))
+        );
     }
 
     #[test]
