@@ -1,8 +1,10 @@
 //! The Rex client against a fake server on a Unix socket: the control link keeps its client across a drop (the
 //! second hello carries the first welcome's token), and a pane's data stream resumes by byte count.
 
+#![cfg(unix)]
+
 use futures_util::{SinkExt, StreamExt};
-use seesaw_session::{Backend, Link, LinkState, On, Output, Tuning, open};
+use seesaw_session::{Backend, Input, Link, LinkState, On, Output, Tuning, open};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -38,15 +40,29 @@ fn welcome_bytes(token: [u8; 16], nonce: u64) -> Vec<u8> {
     .concat()
 }
 
-/// What the fake server saw: each control hello, and each data handshake.
+/// What the fake server saw: each control hello and request, and each data handshake.
 #[derive(Default)]
 struct Seen {
     hellos: Vec<Value>,
+    requests: Vec<Value>,
     data: Vec<Vec<u8>>,
 }
 
-/// A fake Rex at `socket`. With `drop_control`, the first control connection drops right after its welcome.
-fn serve(socket: PathBuf, drop_control: bool) -> Arc<Mutex<Seen>> {
+/// How the fake misbehaves; the default is a steady server.
+#[derive(Clone, Copy, Default)]
+struct Fake {
+    /// The first control connection drops right after its welcome.
+    drop_after_welcome: bool,
+    /// The first control connection drops, unanswered, at its first request of this method.
+    drop_on: Option<&'static str>,
+    /// Reconnections are welcomed as new clients (`resumed: false`).
+    fresh: bool,
+    /// How long a later connection's welcome waits.
+    slow_welcome: Duration,
+}
+
+/// A fake Rex at `socket`.
+fn serve(socket: PathBuf, fake: Fake) -> Arc<Mutex<Seen>> {
     let seen = Arc::new(Mutex::new(Seen::default()));
     let out = seen.clone();
     let _ = std::fs::remove_file(&socket);
@@ -83,8 +99,7 @@ fn serve(socket: PathBuf, drop_control: bool) -> Arc<Mutex<Seen>> {
                 let seen = seen.clone();
                 if path == "/api/control" {
                     controls += 1;
-                    let drop_now = drop_control && controls == 1;
-                    tokio::spawn(control(ws, seen, controls, drop_now));
+                    tokio::spawn(control(ws, seen, controls, fake));
                 } else {
                     tokio::spawn(data(ws, seen));
                 }
@@ -99,7 +114,7 @@ async fn control(
     mut ws: WebSocketStream<UnixStream>,
     seen: Arc<Mutex<Seen>>,
     n: usize,
-    drop_now: bool,
+    fake: Fake,
 ) {
     let Some(Ok(Message::Text(hello))) = ws.next().await else {
         return;
@@ -108,13 +123,16 @@ async fn control(
         .expect("seen")
         .hellos
         .push(serde_json::from_str(&hello).expect("hello json"));
+    if n > 1 {
+        tokio::time::sleep(fake.slow_welcome).await;
+    }
     let welcome = json!({"type": "welcome", "protocol": "rex.control.v1", "api_revision": 31,
         "limits": {"max_message_bytes": 1048576},
-        "client": {"id": "client:1", "reconnect_token": format!("t{n}"), "resumed": n > 1}});
+        "client": {"id": "client:1", "reconnect_token": format!("t{n}"), "resumed": n > 1 && !fake.fresh}});
     ws.send(Message::text(welcome.to_string()))
         .await
         .expect("welcome");
-    if drop_now {
+    if fake.drop_after_welcome && n == 1 {
         return; // dropped without a close frame, as a sleeping laptop would
     }
     // Each method's answer: the fake's whole server.
@@ -133,6 +151,10 @@ async fn control(
     ];
     while let Some(Ok(Message::Text(t))) = ws.next().await {
         let req: Value = serde_json::from_str(&t).expect("request json");
+        seen.lock().expect("seen").requests.push(req.clone());
+        if n == 1 && fake.drop_on.is_some_and(|m| req["method"] == m) {
+            return;
+        }
         let payload = answers
             .iter()
             .find(|(m, _)| req["method"] == *m)
@@ -140,6 +162,12 @@ async fn control(
         let res = json!({"type": "response", "id": req["id"], "seq": 0, "payload": payload});
         if ws.send(Message::text(res.to_string())).await.is_err() {
             return;
+        }
+        // Attached to `session:dropped`: one event too big to send, which names the session to read again.
+        if req["method"] == "session.attach" && req["payload"]["session_id"] == "session:dropped" {
+            let ev = json!({"type": "event", "seq": 1, "payload": {"type": "event_dropped",
+                "payload": {"event_type": "block_event", "session_id": "session:dropped", "size": 9}}});
+            let _ = ws.send(Message::text(ev.to_string())).await;
         }
         // Attached to `session:views`: view changes, out of revision order and repeated.
         if req["method"] == "session.attach" && req["payload"]["session_id"] == "session:views" {
@@ -202,7 +230,13 @@ fn wait_for(link: &Link, want: &LinkState) {
 #[test]
 fn control_link_comes_back_as_the_same_client() {
     let path = socket("control");
-    let seen = serve(path.clone(), true);
+    let seen = serve(
+        path.clone(),
+        Fake {
+            drop_after_welcome: true,
+            ..Fake::default()
+        },
+    );
     let link = Link::get(&path, &tuning()).expect("link");
     wait_for(&link, &LinkState::Connected);
     std::thread::sleep(Duration::from_millis(100));
@@ -224,7 +258,7 @@ fn control_link_comes_back_as_the_same_client() {
 #[test]
 fn data_stream_resumes_by_byte_count() {
     let path = socket("data");
-    let seen = serve(path.clone(), false);
+    let seen = serve(path.clone(), Fake::default());
     let backend = Backend::Rex {
         socket: path.clone(),
         label: "lane-rex-fake".into(),
@@ -262,22 +296,129 @@ fn data_stream_resumes_by_byte_count() {
 #[test]
 fn view_changes_read_once_per_newer_revision() {
     let path = socket("views");
-    serve(path.clone(), false);
+    serve(path.clone(), Fake::default());
+    let link = Link::get(&path, &tuning()).expect("link");
+    let views = views(&link, "session:views", Duration::from_millis(300));
+    assert_eq!(views, vec![("session_view".to_owned(), Some(3))]);
+    let _ = std::fs::remove_file(path);
+}
+
+/// The session's views the app was told of, until `quiet` passes without one.
+fn views(link: &Link, session: &str, quiet: Duration) -> Vec<(String, Option<u64>)> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    rt.block_on(async {
+        link.attach(session).await.expect("attach");
+        let notices = link.notices();
+        let mut got = Vec::new();
+        while let Ok(Ok(n)) = tokio::time::timeout(quiet, notices.recv()).await {
+            got.push((n.name, n.payload["revision"].as_u64()));
+        }
+        got
+    })
+}
+
+#[test]
+fn a_dropped_event_reads_its_session_again() {
+    let path = socket("dropped");
+    serve(path.clone(), Fake::default());
+    let link = Link::get(&path, &tuning()).expect("link");
+    let got = views(&link, "session:dropped", Duration::from_millis(300));
+    assert_eq!(got, vec![("session_view".to_owned(), Some(3))]);
+    let _ = std::fs::remove_file(path);
+}
+
+/// The requests of `method` the fake has seen, once there are `count` of them (or the wait runs out).
+fn requests(seen: &Arc<Mutex<Seen>>, method: &str, count: usize) -> Vec<Value> {
+    for _ in 0..300 {
+        let got: Vec<Value> = (seen.lock().expect("seen").requests.iter())
+            .filter(|r| r["method"] == method)
+            .cloned()
+            .collect();
+        if got.len() >= count {
+            return got;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("fewer than {count} {method} requests");
+}
+
+#[test]
+fn declared_actions_go_again_to_a_client_rex_started_afresh() {
+    let path = socket("declare");
+    let seen = serve(
+        path.clone(),
+        Fake {
+            drop_on: Some("client.keymap"),
+            fresh: true,
+            ..Fake::default()
+        },
+    );
     let link = Link::get(&path, &tuning()).expect("link");
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime");
-    let views: Vec<(String, Option<u64>)> = rt.block_on(async {
-        link.attach("session:views").await.expect("attach");
-        let notices = link.notices();
-        let mut got = Vec::new();
-        while let Ok(Ok(n)) = tokio::time::timeout(Duration::from_millis(300), notices.recv()).await
-        {
-            got.push((n.name, n.payload["revision"].as_u64()));
+    // The first connection drops on it: the call fails, the declaration is still kept.
+    let first = rt.block_on(link.declare(&[("split", "Split")]));
+    assert!(first.is_err());
+    let sent = requests(&seen, "client.keymap", 2);
+    assert_eq!(sent[0]["payload"], sent[1]["payload"]);
+    assert_eq!(sent[1]["payload"]["actions"][0]["name"], "split");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn typing_waits_for_rex_and_is_never_sent_twice() {
+    let path = socket("typing");
+    let seen = serve(
+        path.clone(),
+        Fake {
+            drop_on: Some("com.superlogical.terminal.write"),
+            slow_welcome: Duration::from_millis(400),
+            ..Fake::default()
+        },
+    );
+    let backend = Backend::Rex {
+        socket: path.clone(),
+        label: "lane-rex-fake".into(),
+        on: On::Focused,
+        tuning: tuning(),
+    };
+    let pane = open(&backend, 80, 24).expect("pane");
+    let send = |text: &str| {
+        pane.input
+            .send_blocking(Input::Bytes(text.into()))
+            .expect("input")
+    };
+    // "a" reaches the fake, which drops the connection without an answer: Rex may have run it, so it is lost.
+    send("a");
+    let mut lost = None;
+    for _ in 0..500 {
+        match pane.output.try_recv() {
+            Ok(Output::InputLost { bytes }) => {
+                lost = Some(bytes);
+                break;
+            }
+            Ok(_) => {}
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
         }
-        got
-    });
-    assert_eq!(views, vec![("session_view".to_owned(), Some(3))]);
+    }
+    assert_eq!(lost, Some(1));
+    // "b" is typed while Rex is away: held, and sent once it is back.
+    send("b");
+    let writes = requests(&seen, "com.superlogical.terminal.write", 2);
+    let data: Vec<&Value> = writes
+        .iter()
+        .map(|w| &w["payload"]["args"]["data"])
+        .collect();
+    assert_eq!(data, ["a", "b"]);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        requests(&seen, "com.superlogical.terminal.write", 0).len(),
+        2
+    );
     let _ = std::fs::remove_file(path);
 }

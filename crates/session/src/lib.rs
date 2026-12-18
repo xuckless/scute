@@ -1,17 +1,24 @@
 //! Where a terminal's program runs: a Rex server, or a local PTY when there is no Rex.
 //! Either way a pane is two channels: bytes and size changes in, program output and events out.
 
+mod forward;
 mod kill;
 mod local;
 mod remote;
 mod rex;
 mod wire;
 
+pub use forward::{end_forwards, reach};
 pub use local::install_zsh;
 pub use remote::{Colours, Entry, Listing, Remote, SessionRow, Status};
 pub use rex::{Block, Link, Notice, default_socket};
 use std::path::PathBuf;
 pub use wire::{Layout, Window, windows};
+
+/// Most messages a pane's output channel holds (each of at most 64 KiB) before whoever fills it waits: a flood
+/// (`cat /dev/urandom`) slows the program down instead of growing memory. And most inputs a pane's input channel holds.
+pub(crate) const OUT_CAP: usize = 64;
+pub(crate) const IN_CAP: usize = 1024;
 
 /// How the Rex client paces itself. The app fills it from `ui.json` `rex`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,6 +122,20 @@ pub enum Output {
     Exited(Option<i32>),
     /// The pane is gone; no more output follows.
     Closed(String),
+    /// Typing that never reached the program: Rex was away too long, the hold was full, or a write got no good
+    /// answer (and Rex may have run it, so it is not sent again). Tell the person in place.
+    InputLost {
+        bytes: usize,
+    },
+}
+
+/// How ending a pane's program went.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Killed {
+    Closed,
+    /// It had ended already.
+    AlreadyGone,
+    Failed(String),
 }
 
 /// Who answers the program's terminal queries: Rex answers for its own terminals, a local PTY needs us to.
@@ -138,16 +159,26 @@ pub struct Pane {
 
 impl Pane {
     /// Ends the pane's shell and every program in it. The answer comes when they are gone, for whoever waits.
-    pub fn kill(&self) -> std::sync::mpsc::Receiver<()> {
+    pub fn kill(&self) -> std::sync::mpsc::Receiver<Killed> {
         let (done, gone) = std::sync::mpsc::channel();
-        if let Some(pid) = self.pid {
-            kill::kill_tree(pid);
-        }
-        if let (Some(r), Ok(rt)) = (self.remote.clone(), rex::runtime()) {
-            rt.spawn(async move {
-                r.kill().await;
-                let _ = done.send(());
-            });
+        match (self.remote.clone(), self.pid) {
+            (Some(r), _) => match rex::runtime() {
+                Ok(rt) => {
+                    rt.spawn(async move {
+                        let _ = done.send(r.kill().await);
+                    });
+                }
+                Err(e) => {
+                    let _ = done.send(Killed::Failed(e.to_string()));
+                }
+            },
+            (None, Some(pid)) => {
+                kill::kill_tree(pid);
+                let _ = done.send(Killed::Closed);
+            }
+            (None, None) => {
+                let _ = done.send(Killed::AlreadyGone);
+            }
         }
         gone
     }
@@ -219,122 +250,6 @@ pub fn open_best(
         cols,
         rows,
     )
-}
-
-/// Whether something answers on the Unix socket at `path` (never, where there are none).
-fn listening(path: &std::path::Path) -> bool {
-    #[cfg(unix)]
-    return std::os::unix::net::UnixStream::connect(path).is_ok();
-    #[cfg(not(unix))]
-    return {
-        let _ = path;
-        false
-    };
-}
-
-/// The local socket that reaches a Rex server at `endpoint`: `unix:///path` as it is, or `ssh://[user@]host` through
-/// the system ssh, which forwards a socket of ours (under `$XDG_RUNTIME_DIR/seesaw`) to the host's own server
-/// socket for as long as the app runs. Tailscale and TCP endpoints aren't reached yet.
-pub fn reach(endpoint: &str, wait_ms: u64) -> Result<PathBuf, Error> {
-    if let Some(path) = endpoint.strip_prefix("unix://") {
-        return Ok(PathBuf::from(path));
-    }
-    let Some(host) = endpoint.strip_prefix("ssh://") else {
-        return Err(Error::Unreachable(format!("can't reach {endpoint} yet")));
-    };
-    let ssh = |args: &[&str]| {
-        let mut c = std::process::Command::new("ssh");
-        c.args(["-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes"])
-            .args(args)
-            .stdin(std::process::Stdio::null());
-        c
-    };
-    let remote = ssh(&[
-        host,
-        "printf %s \"${REX_SERVER:-$XDG_RUNTIME_DIR/rex/server.sock}\"",
-    ])
-    .output()?;
-    if !remote.status.success() {
-        // ssh's own last line says why (a refused key, an unknown host, no route).
-        let why = String::from_utf8_lossy(&remote.stderr);
-        let why = why
-            .lines()
-            .rfind(|l| !l.trim().is_empty())
-            .unwrap_or("ssh failed");
-        return Err(Error::Unreachable(why.trim().to_owned()));
-    }
-    let remote = String::from_utf8_lossy(&remote.stdout)
-        .trim_start_matches("unix://")
-        .to_owned();
-    if remote.is_empty() || !remote.starts_with('/') {
-        return Err(Error::Unreachable(format!("no Rex found on {host}")));
-    }
-    let dir = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("seesaw");
-    std::fs::create_dir_all(&dir)?;
-    // The socket is named for the endpoint, hash included: sanitised names alone collide
-    // (`me@box.example.com` vs `me-box@example.com`), which would reach the wrong host's Rex.
-    let local = {
-        use std::hash::{Hash as _, Hasher as _};
-        let mut hash = std::collections::hash_map::DefaultHasher::new();
-        (host, remote.as_str()).hash(&mut hash);
-        dir.join(format!(
-            "{}.sock",
-            host.replace(|c: char| !c.is_ascii_alphanumeric(), "-")
-        ))
-        .with_extension(format!("{:08x}.sock", hash.finish() as u32))
-    };
-    if local.exists() && listening(&local) {
-        return Ok(local);
-    }
-    let _ = std::fs::remove_file(&local);
-    let forward = format!("{}:{remote}", local.display());
-    let mut child = ssh(&[
-        "-N",
-        "-o",
-        "StreamLocalBindUnlink=yes",
-        "-L",
-        &forward,
-        host,
-    ])
-    .spawn()?;
-    // Forwards are owned: kept here (reaped when found dead, replaced when dead), never dropped
-    // mid-flight to zombify or outlive the app unnoticed.
-    static FORWARDS: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<PathBuf, std::process::Child>>,
-    > = std::sync::OnceLock::new();
-    let forwards = FORWARDS.get_or_init(std::sync::Mutex::default);
-    {
-        let mut forwards = forwards.lock().unwrap_or_else(|e| e.into_inner());
-        let mut alive_existing = false;
-        if let Some(old) = forwards.get_mut(&local) {
-            alive_existing = matches!(old.try_wait(), Ok(None));
-        }
-        if alive_existing {
-            let _ = child.kill();
-            let _ = child.wait();
-        } else {
-            forwards.insert(local.clone(), child);
-            return wait_listen(&local, wait_ms)
-                .map_err(|_| Error::Protocol(format!("ssh to {host} didn't forward Rex in time")));
-        }
-    }
-    wait_listen(&local, wait_ms)
-        .map_err(|_| Error::Protocol(format!("ssh to {host} didn't forward Rex in time")))
-}
-
-/// Waits until something answers on `path`, or `wait_ms` passes.
-fn wait_listen(local: &std::path::Path, wait_ms: u64) -> Result<PathBuf, ()> {
-    let end = std::time::Instant::now() + std::time::Duration::from_millis(wait_ms);
-    while std::time::Instant::now() < end {
-        if listening(local) {
-            return Ok(local.to_owned());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    Err(())
 }
 
 /// Whether a `rex` program is on the `PATH`.

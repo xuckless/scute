@@ -10,8 +10,8 @@
 
 //! inside one session (`session.view`) are read by `Link::view` for the app to follow.
 
-use crate::wire::{self, Next, Route};
-use crate::{Answers, Error, Input, LinkState, On, Output, Pane, Tuning};
+use crate::wire::{self, Act, Delivery, Event, Next, Route, Seq, Wire};
+use crate::{Answers, Error, IN_CAP, Input, LinkState, OUT_CAP, On, Output, Pane, Tuning};
 use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 // The one place Rex's transport is named: a Unix socket. Windows has none, so Rex is not offered there (see
 // `default_socket`) and the local backend is used.
 #[cfg(not(unix))]
@@ -81,6 +81,28 @@ pub(crate) type Ws = WebSocketStream<Stream>;
 const STABLE: Duration = Duration::from_secs(30);
 /// How long a handshake's welcome may take before the attempt counts as failed.
 const WELCOME_WAIT: Duration = Duration::from_secs(5);
+/// How long a request may wait for its answer.
+const CALL_WAIT: Duration = Duration::from_secs(30);
+/// Most events held for one pane while its stream is busy; more are dropped (and said so in the log).
+const SIDE_CAP: usize = 256;
+/// How long a silent connection waits for a sign of life when the setting is off (0), and at most.
+const SILENCE_MAX: Duration = Duration::from_secs(86_400);
+
+/// The silence after which a connection counts as dropped, from the setting: 0 is off (a day stands in for never),
+/// and never less than `STABLE`, or an idle stream would burn the retry budget by being quiet.
+pub(crate) fn silence_window(ms: u64) -> Duration {
+    match ms {
+        0 => SILENCE_MAX,
+        ms => Duration::from_millis(ms).clamp(STABLE, SILENCE_MAX),
+    }
+}
+
+/// `fut`, or an error when `limit` passes first: for reads on a stream that must show signs of life.
+pub(crate) async fn within<T>(limit: Duration, fut: impl Future<Output = T>) -> Result<T, Error> {
+    tokio::time::timeout(limit, fut)
+        .await
+        .map_err(|_| Error::Protocol("no sign of life in time".into()))
+}
 
 #[cfg(unix)]
 async fn dial(socket: &Path) -> std::io::Result<Stream> {
@@ -119,6 +141,23 @@ fn ticket(v: &Value) -> Result<[u8; 16], Error> {
         .map_err(|_| Error::Protocol("ticket is not 16 bytes".into()))
 }
 
+/// How a session's view is read: as it is now, or by attaching (which Rex also needs again for a client it started
+/// afresh).
+#[derive(Clone, Copy)]
+enum Read {
+    View,
+    Attach,
+}
+
+impl Read {
+    fn method(self) -> &'static str {
+        match self {
+            Read::View => "session.view",
+            Read::Attach => "session.attach",
+        }
+    }
+}
+
 /// A block of a session: where block methods and data connections go.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Block {
@@ -135,6 +174,13 @@ struct Conn {
     pending: HashMap<String, oneshot::Sender<Result<Value, Error>>>,
 }
 
+/// A shown block's pane: its registration, and the queue its stream forwards after its own bytes.
+/// Events and link states go through `side` (never awaited, so one busy pane can't stall the control connection).
+struct Reg {
+    id: u64,
+    side: async_channel::Sender<Output>,
+}
+
 struct Shared {
     socket: PathBuf,
     tuning: Tuning,
@@ -142,11 +188,13 @@ struct Shared {
     next: AtomicU64,
     /// Each shown block's pane, for its block events, keyed with the registration that owns it: a
     /// dying stream removes only its own entry, never a newer pane's for the same block.
-    blocks: Mutex<HashMap<String, (u64, async_channel::Sender<Output>)>>,
+    blocks: Mutex<HashMap<String, Reg>>,
     /// Sessions we attached, attached again when the server forgot our client.
     sessions: Mutex<HashSet<String>>,
     /// The newest view revision we hold of each attached session.
     revisions: Mutex<HashMap<String, u64>>,
+    /// The `client.keymap` payload we declared: Rex forgets it for a client it starts afresh, so it goes again.
+    declared: Mutex<Option<Value>>,
     notices: (
         async_channel::Sender<Notice>,
         async_channel::Receiver<Notice>,
@@ -178,10 +226,9 @@ impl Link {
         {
             return Ok(l.clone());
         }
-        // Degenerate settings (0 = off, huge = overflow) are sanitised once, here.
+        // Degenerate settings (0 = off, huge = overflow) are sanitised once, here (`silence_window` reads silence).
         let mut tuning = tuning.clone();
         tuning.ping_ms = tuning.ping_ms.min(86_400_000);
-        tuning.silence_ms = tuning.silence_ms.min(86_400_000);
         tuning.resize_batch_ms = tuning.resize_batch_ms.min(60_000);
         tuning.connect_ms = tuning.connect_ms.clamp(1, 86_400_000);
         let link = Link(Arc::new(Shared {
@@ -195,6 +242,7 @@ impl Link {
             blocks: Mutex::default(),
             sessions: Mutex::default(),
             revisions: Mutex::default(),
+            declared: Mutex::default(),
             notices: async_channel::unbounded(),
             state: watch::channel(LinkState::Reconnecting { attempt: 0 }).0,
         }));
@@ -247,16 +295,26 @@ impl Link {
 
     /// Calls `method`, waiting for its answer. Runs on our runtime, so any executor can await it.
     pub async fn call(&self, method: &str, payload: Value) -> Result<Value, Error> {
-        let answer = self.ask(method, payload)?;
-        let method = method.to_owned();
-        on_rex(async move {
-            // A silent-but-connected server must not hang the caller for ever.
-            match tokio::time::timeout(Duration::from_secs(30), answer).await {
-                Ok(r) => r.map_err(|_| Error::Protocol(format!("no answer to {method}")))?,
-                Err(_) => Err(Error::Protocol(format!("no answer to {method} in time"))),
+        let (id, answer) = self.ask(method, payload)?;
+        let link = self.clone();
+        on_rex(async move { link.answer(&id, answer).await }).await
+    }
+
+    /// The answer to request `id`. A silent-but-connected server must not hang the caller for ever, and a request
+    /// given up on leaves nothing behind in `pending`.
+    async fn answer(
+        &self,
+        id: &str,
+        answer: oneshot::Receiver<Result<Value, Error>>,
+    ) -> Result<Value, Error> {
+        match tokio::time::timeout(CALL_WAIT, answer).await {
+            Ok(Ok(r)) => r,
+            Ok(Err(_)) => Err(Error::Protocol("connection closed".into())),
+            Err(_) => {
+                lock(&self.0.conn).pending.remove(id);
+                Err(Error::Protocol("no answer in time".into()))
             }
-        })
-        .await
+        }
     }
 
     /// Sends a request now and hands back where its answer will come. Requests leave in the order they are asked,
@@ -265,7 +323,7 @@ impl Link {
         &self,
         method: &str,
         payload: Value,
-    ) -> Result<oneshot::Receiver<Result<Value, Error>>, Error> {
+    ) -> Result<(String, oneshot::Receiver<Result<Value, Error>>), Error> {
         let id = (self.0.next.fetch_add(1, Ordering::Relaxed) + 1).to_string();
         let (tx, rx) = oneshot::channel();
         let req = json!({"type": "request", "id": id, "method": method, "payload": payload});
@@ -280,7 +338,7 @@ impl Link {
             conn.pending.remove(&id);
             return Err(Error::Protocol("control connection closed".into()));
         }
-        Ok(rx)
+        Ok((id, rx))
     }
 
     /// A block method, with its own arguments under `args`.
@@ -333,9 +391,10 @@ impl Link {
         self.0.state.send_replace(s.clone());
         let panes: Vec<_> = lock(&self.0.blocks)
             .values()
-            .map(|(_, s)| s.clone())
+            .map(|r| r.side.clone())
             .collect();
         for p in panes {
+            // Each pane's stream says its own link state too, so a full queue loses nothing for good.
             let _ = p.try_send(Output::Link(s.clone()));
         }
     }
@@ -436,22 +495,11 @@ impl Link {
                 }
             }
         });
-        if !resumed {
-            let again: Vec<String> = lock(&self.0.sessions).iter().cloned().collect();
-            let link = self.clone();
-            tokio::spawn(async move {
-                for s in again {
-                    if let Err(e) = link.attach(&s).await {
-                        log::warn!("Rex: {s} not attached again: {e}");
-                    }
-                }
-            });
-        }
-        // silence_ms 0 turns the silence timeout off (a day stands in for never).
-        let silence = match self.0.tuning.silence_ms {
-            0 => Duration::from_secs(86_400),
-            ms => Duration::from_millis(ms),
-        };
+        let link = self.clone();
+        tokio::spawn(async move { link.resync(resumed).await });
+        let silence = self.silence();
+        // Events count from 1 on each connection.
+        let mut last_seq = 0;
         while let Ok(Some(Ok(msg))) = tokio::time::timeout(silence, stream.next()).await {
             let Message::Text(t) = msg else { continue };
             let Ok(v) = serde_json::from_str::<Value>(&t) else {
@@ -464,7 +512,19 @@ impl Link {
                         let _ = w.send(answer);
                     }
                 }
-                Some("event") => self.dispatch(&v["payload"]).await,
+                Some("event") => {
+                    let (place, now) = wire::seq(last_seq, v["seq"].as_u64());
+                    last_seq = now;
+                    match place {
+                        Seq::Duplicate => continue,
+                        Seq::Gap => {
+                            let link = self.clone();
+                            tokio::spawn(async move { link.refresh_all(Read::View).await });
+                        }
+                        Seq::Apply => {}
+                    }
+                    self.dispatch(&v["payload"]).await;
+                }
                 _ => {} // unknown types are skipped, as the API asks
             }
         }
@@ -475,6 +535,61 @@ impl Link {
         conn.pending.clear();
     }
 
+    /// Remembers the actions declared, to declare them again when Rex starts us afresh.
+    pub(crate) fn declared(&self, payload: Value) {
+        *lock(&self.0.declared) = Some(payload);
+    }
+
+    /// How long a connection may be silent before it counts as dropped.
+    pub(crate) fn silence(&self) -> Duration {
+        silence_window(self.0.tuning.silence_ms)
+    }
+
+    /// After a welcome: what Rex forgot about us goes again (sessions attached, actions declared) when it started us
+    /// afresh, and every session we hold is read again, as events missed while away are lost.
+    async fn resync(&self, resumed: bool) {
+        if !resumed {
+            self.refresh_all(Read::Attach).await;
+            let declared = lock(&self.0.declared).clone();
+            if let Some(payload) = declared
+                && let Err(e) = self.call("client.keymap", payload).await
+            {
+                log::warn!("Rex: actions not declared again: {e}");
+            }
+        }
+        self.refresh_all(Read::View).await;
+    }
+
+    async fn refresh_all(&self, how: Read) {
+        let held: Vec<String> = lock(&self.0.sessions).iter().cloned().collect();
+        for s in held {
+            self.refresh(&s, how).await;
+        }
+    }
+
+    /// Reads `session`'s view; when it is newer than the one held, the app is told with a `session_view` notice.
+    async fn refresh(&self, session: &str, how: Read) {
+        match self
+            .call(how.method(), json!({"session_id": session}))
+            .await
+        {
+            Ok(v) => {
+                let view = match how {
+                    Read::View => &v,
+                    Read::Attach => &v["view"],
+                };
+                if self.hold(session, view) {
+                    let _ = self.0.notices.0.try_send(Notice {
+                        name: "session_view".into(),
+                        session: Some(session.to_owned()),
+                        payload: view.clone(),
+                    });
+                }
+            }
+            Err(e) => log::warn!("Rex view of {session}: {e}"),
+        }
+    }
+
     async fn dispatch(&self, event: &Value) {
         match wire::route(event) {
             Route::Block {
@@ -482,9 +597,11 @@ impl Link {
                 name,
                 payload,
             } => {
-                let pane = lock(&self.0.blocks).get(&block).map(|(_, s)| s.clone());
-                if let Some(p) = pane {
-                    let _ = p.send(Output::Event { name, payload }).await;
+                let pane = lock(&self.0.blocks).get(&block).map(|r| r.side.clone());
+                if let Some(p) = pane
+                    && p.try_send(Output::Event { name, payload }).is_err()
+                {
+                    log::warn!("Rex: events for {block} are backed up; one dropped");
                 }
             }
             // We make no calls on other servers for Rex; say so at once rather than let the action wait.
@@ -509,22 +626,19 @@ impl Link {
                     return;
                 }
                 let link = self.clone();
-                tokio::spawn(async move {
-                    let view = link
-                        .call("session.view", json!({"session_id": session}))
-                        .await;
-                    match view {
-                        Ok(view) if link.hold(&session, &view) => {
-                            let _ = link.0.notices.0.try_send(Notice {
-                                name: "session_view".into(),
-                                session: Some(session),
-                                payload: view,
-                            });
-                        }
-                        Ok(_) => {}
-                        Err(e) => log::warn!("Rex view: {e}"),
-                    }
-                });
+                tokio::spawn(async move { link.refresh(&session, Read::View).await });
+            }
+            // An event too big to send: read again what it would have changed.
+            Route::App {
+                name,
+                session,
+                payload,
+            } if name == "event_dropped" => {
+                let named = payload["session_id"].as_str().map(str::to_owned);
+                if let Some(session) = named.or(session) {
+                    let link = self.clone();
+                    tokio::spawn(async move { link.refresh(&session, Read::View).await });
+                }
             }
             Route::App {
                 name,
@@ -582,16 +696,24 @@ impl Link {
     /// Streams `at` into `out` for as long as the pane lives, resuming by byte count across drops.
     /// `reg` is this registration's id in `blocks`; dropping the pane (`out` closed) ends the stream
     /// and its connection instead of leaking both.
-    async fn stream(self, at: Block, reg: u64, out: async_channel::Sender<Output>) {
+    async fn stream(
+        self,
+        at: Block,
+        reg: u64,
+        out: async_channel::Sender<Output>,
+        side: (
+            async_channel::Sender<Output>,
+            async_channel::Receiver<Output>,
+        ),
+    ) {
         let mut count: u64 = 0;
         let mut token: Option<[u8; 16]> = None;
         let mut attempt = 0;
         // A data connection silent this long counts as dropped (0 = off, as in `serve`); ping/pong
         // frames count as signs of life, so an idle terminal is unaffected.
-        let silence = match self.0.tuning.silence_ms {
-            0 => Duration::from_secs(86_400),
-            ms => Duration::from_millis(ms),
-        };
+        let silence = self.silence();
+        // Kept so the side queue stays open when a newer pane takes over the block's registration.
+        let (_keep, side) = side;
         let why = loop {
             if out.is_closed() {
                 let _ = out.close();
@@ -614,6 +736,14 @@ impl Link {
                     loop {
                         let msg = tokio::select! {
                             m = tokio::time::timeout(silence, ws.next()) => m.ok().flatten(),
+                            // Events and link states pass in order with the bytes, waiting as the pane does.
+                            o = side.recv() => {
+                                if let Ok(o) = o && out.send(o).await.is_ok() {
+                                    continue;
+                                }
+                                dropped = true;
+                                None
+                            }
                             _ = out.closed() => {
                                 dropped = true;
                                 None
@@ -679,7 +809,7 @@ impl Link {
         // Only our own registration goes: a newer pane for this block keeps its.
         {
             let mut blocks = lock(&self.0.blocks);
-            if blocks.get(&at.block).is_some_and(|(id, _)| *id == reg) {
+            if blocks.get(&at.block).is_some_and(|r| r.id == reg) {
                 blocks.remove(&at.block);
             }
         }
@@ -687,89 +817,139 @@ impl Link {
         let _ = out.send(Output::Closed(why)).await;
     }
 
-    /// Our keys go in as writes, sizes as resizes. Writes go chunked (no one request may pass the
-    /// server's message limit, or it drops the shared control connection) and each waits its answer
-    /// before the next: `terminal.write` carries no ordering guarantee, so concurrent writes could
-    /// land swapped. Keys arriving meanwhile queue in the channel and drain as the next write.
-    /// Sizes gather for `resize_batch_ms` so a dragged split sends one resize per beat, not per frame.
-    async fn input(self, at: Block, input: async_channel::Receiver<Input>) {
+    /// Our keys go in as writes, sizes as resizes, through `Wire`: while Rex is away typing is held (and the newest
+    /// size), and goes in order when it is back; what Rex may already have run is never sent twice, and what is lost
+    /// is told to the pane as `Output::InputLost`. Writes go chunked (no one request may pass the server's message
+    /// limit, or it drops the shared control connection) and each waits its answer before the next: `terminal.write`
+    /// carries no ordering guarantee, so concurrent writes could land swapped. Keys arriving meanwhile queue in the
+    /// channel. Sizes gather for `resize_batch_ms` so a dragged split sends one resize per beat, not per frame.
+    async fn input(
+        self,
+        at: Block,
+        input: async_channel::Receiver<Input>,
+        out: async_channel::Sender<Output>,
+    ) {
         let batch = Duration::from_millis(self.0.tuning.resize_batch_ms);
+        let mut link = self.state();
+        let mut wire = Wire::Live;
         // The size we last asked for (sent again whenever we claim the block back), and when a gathered one goes.
         let mut last: Option<Value> = None;
         let mut due: Option<tokio::time::Instant> = None;
+        // A sleep that ends at `when`, or never.
+        let until = |when: Option<tokio::time::Instant>| async move {
+            match when {
+                Some(when) => tokio::time::sleep_until(when).await,
+                None => std::future::pending().await,
+            }
+        };
         loop {
-            let next = match due {
-                Some(when) => match tokio::time::timeout_at(when, input.recv()).await {
-                    Ok(i) => i.ok(),
-                    Err(_) => {
-                        if let Some(args) = &last {
-                            self.fire(&at, "com.superlogical.terminal.resize", args.clone())
-                                .await;
-                        }
-                        due = None;
-                        continue;
-                    }
-                },
-                None => input.recv().await.ok(),
-            };
-            let Some(first) = next else { break };
+            let aged = wire.expires().map(tokio::time::Instant::from_std);
             let mut keys: Vec<u8> = Vec::new();
-            let mut next = Some(first);
-            while let Some(i) = next {
-                match i {
-                    Input::Bytes(b) => keys.extend_from_slice(&b),
-                    Input::Resize {
-                        cols,
-                        rows,
-                        cell_w,
-                        cell_h,
-                    } => {
-                        let mut args = json!({"columns": cols, "rows": rows});
-                        if cell_w > 0 && cell_h > 0 {
-                            args["cell_width_px"] = cell_w.into();
-                            args["cell_height_px"] = cell_h.into();
+            let event = tokio::select! {
+                first = input.recv() => {
+                    let Ok(first) = first else { break };
+                    let mut next = Some(first);
+                    while let Some(i) = next {
+                        match i {
+                            Input::Bytes(b) => keys.extend_from_slice(&b),
+                            Input::Resize { cols, rows, cell_w, cell_h } => {
+                                let mut args = json!({"columns": cols, "rows": rows});
+                                if cell_w > 0 && cell_h > 0 {
+                                    args["cell_width_px"] = cell_w.into();
+                                    args["cell_height_px"] = cell_h.into();
+                                }
+                                last = Some(args);
+                                due = due.or(Some(tokio::time::Instant::now() + batch));
+                            }
+                            // A Rex pane asks `process` itself (`Remote::process`).
+                            Input::Look => {}
+                            Input::Claim => {
+                                // Another client of this session may have taken the block (and its size) meanwhile.
+                                let take = json!({"session_id": at.session, "block_ids": [at.block], "mode": "take"});
+                                if let Err(e) = self.ask("session.own_block", take) {
+                                    log::warn!("Rex claim failed: {e}");
+                                }
+                                due = Some(tokio::time::Instant::now());
+                            }
                         }
-                        last = Some(args);
-                        due = due.or(Some(tokio::time::Instant::now() + batch));
+                        next = input.try_recv().ok();
                     }
-                    // A Rex pane asks `process` itself (`Remote::process`).
-                    Input::Look => {}
-                    Input::Claim => {
-                        // Another client of this session may have taken the block (and its size) meanwhile.
-                        let take = json!({"session_id": at.session, "block_ids": [at.block], "mode": "take"});
-                        if let Err(e) = self.ask("session.own_block", take) {
-                            log::warn!("Rex claim failed: {e}");
-                        }
-                        due = Some(tokio::time::Instant::now());
+                    if keys.is_empty() { continue }
+                    Event::Bytes(std::mem::take(&mut keys))
+                }
+                () = until(due) => {
+                    due = None;
+                    let Some(args) = last.clone() else { continue };
+                    Event::Resize(args)
+                }
+                () = until(aged) => Event::Tick,
+                changed = link.changed() => {
+                    if changed.is_err() { break }
+                    match link.borrow_and_update().clone() {
+                        LinkState::Connected => Event::Linked,
+                        LinkState::Gone(_) => Event::Gone,
+                        LinkState::Reconnecting { .. } => continue,
                     }
                 }
-                next = input.try_recv().ok();
-            }
-            // Rex's write takes text; our encoded keys and pastes are UTF-8 already. 8 KiB chunks:
-            // JSON escaping can grow a chunk several-fold, and the server only promises ≥64 KiB.
-            for chunk in keys.chunks(8192) {
-                self.fire(
-                    &at,
-                    "com.superlogical.terminal.write",
-                    json!({"data": String::from_utf8_lossy(chunk)}),
-                )
-                .await;
+            };
+            let gone = event == Event::Gone;
+            wire = self.pump(&at, &out, wire, event).await;
+            if gone {
+                break;
             }
         }
     }
 
-    /// Sends one block call and waits (boundedly) for its answer, logging failure. Awaiting is the
-    /// ordering guarantee: the next call is not sent until this one has been answered.
-    async fn fire(&self, at: &Block, method: &str, args: Value) {
+    /// Runs `event` through `wire` until it has nothing more to do: each write or resize it asks for is made and
+    /// its answer goes back in. Typing lost on the way is told to the pane, last.
+    async fn pump(
+        &self,
+        at: &Block,
+        out: &async_channel::Sender<Output>,
+        mut wire: Wire,
+        mut event: Event,
+    ) -> Wire {
+        let mut lost = 0;
+        loop {
+            let (next, act, gone) = wire.on(event, Instant::now());
+            wire = next;
+            lost += gone;
+            event = match act {
+                Act::Idle => break,
+                Act::Write(text) => Event::Wrote(
+                    self.fire(at, "com.superlogical.terminal.write", json!({"data": text}))
+                        .await,
+                ),
+                Act::Resize(args) => Event::Resized(
+                    self.fire(at, "com.superlogical.terminal.resize", args.clone())
+                        .await,
+                    args,
+                ),
+            };
+        }
+        if lost > 0 {
+            let _ = out.send(Output::InputLost { bytes: lost }).await;
+        }
+        wire
+    }
+
+    /// Sends one block call and waits (boundedly) for its answer. Awaiting is the ordering guarantee: the next call
+    /// is not sent until this one has been answered.
+    async fn fire(&self, at: &Block, method: &str, args: Value) -> Delivery {
         let payload = json!({"session_id": at.session, "block_id": at.block, "args": args});
-        match self.ask(method, payload) {
-            Ok(answer) => match tokio::time::timeout(Duration::from_secs(30), answer).await {
-                Ok(Ok(Ok(_))) => {}
-                Ok(Ok(Err(e))) => log::warn!("Rex input failed: {e}"),
-                Ok(Err(_)) => log::warn!("Rex input failed: connection closed"),
-                Err(_) => log::warn!("Rex input failed: no answer in time"),
-            },
-            Err(e) => log::warn!("Rex input failed: {e}"),
+        let (id, answer) = match self.ask(method, payload) {
+            Ok(asked) => asked,
+            Err(e) => {
+                log::warn!("Rex input held: {e}");
+                return Delivery::Refused;
+            }
+        };
+        match self.answer(&id, answer).await {
+            Ok(_) => Delivery::Ok,
+            Err(e) => {
+                log::warn!("Rex input failed: {e}");
+                Delivery::Lost
+            }
         }
     }
 }
@@ -889,12 +1069,22 @@ pub fn open(
 ) -> Result<Pane, Error> {
     let link = Link::get(socket, tuning)?;
     let (place, at) = runtime()?.block_on(setup(&link, name, on, cols, rows))?;
-    let (out_tx, out_rx) = async_channel::unbounded();
-    let (in_tx, in_rx) = async_channel::unbounded::<Input>();
+    let (out_tx, out_rx) = async_channel::bounded(OUT_CAP);
+    let (in_tx, in_rx) = async_channel::bounded::<Input>(IN_CAP);
+    let (side_tx, side_rx) = async_channel::bounded(SIDE_CAP);
     let reg = link.0.next.fetch_add(1, Ordering::Relaxed) + 1;
-    lock(&link.0.blocks).insert(at.block.clone(), (reg, out_tx.clone()));
-    runtime()?.spawn(link.clone().stream(at.clone(), reg, out_tx));
-    runtime()?.spawn(link.clone().input(at.clone(), in_rx));
+    lock(&link.0.blocks).insert(
+        at.block.clone(),
+        Reg {
+            id: reg,
+            side: side_tx.clone(),
+        },
+    );
+    runtime()?.spawn(
+        link.clone()
+            .stream(at.clone(), reg, out_tx.clone(), (side_tx, side_rx)),
+    );
+    runtime()?.spawn(link.clone().input(at.clone(), in_rx, out_tx));
     Ok(Pane {
         input: in_tx,
         output: out_rx,

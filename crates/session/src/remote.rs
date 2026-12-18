@@ -3,14 +3,16 @@
 //! it from its own executor.
 
 use crate::Error;
-use crate::rex::{Block, Link, on_rex, text};
-use crate::{On, Pane, Tuning};
+use crate::rex::{Block, Link, on_rex, text, within};
+use crate::{Killed, On, Pane, Tuning};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
 const SHELL: &str = "com.superlogical.terminal.shell";
+/// Rex's error codes for something that is not there any more.
+const GONE: [&str; 2] = ["not_found", "session_not_found"];
 
 /// A pane's block on a Rex server.
 #[derive(Clone)]
@@ -134,8 +136,8 @@ impl Remote {
     }
 
     /// Ends the block's shell and everything in it: killed outright on this machine, closed by Rex on another (its
-    /// process ids mean nothing here).
-    pub async fn kill(&self) {
+    /// process ids mean nothing here). Says how it went: a block already gone is not a failure.
+    pub async fn kill(&self) -> Killed {
         if crate::default_socket().is_some_and(|s| s == self.link.socket())
             && let Ok(p) = self.process().await
             && let Some(pid) = p["child"]["pid"]
@@ -146,9 +148,11 @@ impl Remote {
         }
         // A block whose program is dead may have closed by itself already.
         let at = json!({"session_id": self.at.session, "block_id": self.at.block});
-        if let Err(e) = self.link.call("block.close", at).await {
-            log::debug!("Rex: {e}");
-        }
+        let killed = match self.link.call("block.close", at).await {
+            Ok(_) => Killed::Closed,
+            Err(Error::Rex { code, .. }) if GONE.contains(&code.as_str()) => Killed::AlreadyGone,
+            Err(e) => Killed::Failed(e.to_string()),
+        };
         // Rex keeps a session whose last terminal closed: an empty one goes too.
         let of = json!({"session_id": self.at.session});
         if let Ok(view) = self.link.call("session.view", of.clone()).await
@@ -157,6 +161,7 @@ impl Remote {
         {
             log::debug!("Rex: {e}");
         }
+        killed
     }
 
     /// A file on the terminal's machine, whole, when it is no more than `most` bytes: a bigger one is refused before
@@ -176,10 +181,11 @@ impl Remote {
         }
         let link = self.link.clone();
         on_rex(async move {
+            let silence = link.silence();
             let mut ws = link.bytes(&begun).await?;
             // The claimed size is the server's word: reserve a megabyte, grow as bytes arrive.
             let mut got = Vec::with_capacity(usize::try_from(said.min(1 << 20)).unwrap_or(0));
-            while let Some(msg) = ws.next().await {
+            while let Some(msg) = within(silence, ws.next()).await? {
                 match msg? {
                     Message::Binary(b) if (got.len() + b.len()) as u64 > most => {
                         return Err(too_big());
@@ -209,12 +215,13 @@ impl Remote {
             .await?;
         let link = self.link.clone();
         on_rex(async move {
+            let silence = link.silence();
             let mut ws = link.bytes(&begun).await?;
             for chunk in bytes.chunks(64 * 1024) {
-                ws.send(Message::binary(chunk.to_vec())).await?;
+                within(silence, ws.send(Message::binary(chunk.to_vec()))).await??;
             }
-            ws.close(None).await?;
-            while let Some(Ok(_)) = ws.next().await {}
+            within(silence, ws.close(None)).await??;
+            while let Some(Ok(_)) = within(silence, ws.next()).await? {}
             Ok(())
         })
         .await
@@ -337,18 +344,23 @@ impl Link {
         let blocks = crate::rex::blocks(&view);
         let link = self.clone();
         let at = session.to_owned();
+        // Every block gets its turn; the first failure is the one told.
         on_rex(async move {
+            let mut failed = None;
             for block in blocks {
                 let session = at.clone();
                 let at = Block { session, block };
-                Remote {
+                let killed = Remote {
                     link: link.clone(),
                     at,
                 }
                 .kill()
                 .await;
+                if let Killed::Failed(why) = killed {
+                    failed = failed.or(Some(why));
+                }
             }
-            Ok(())
+            failed.map_or(Ok(()), |why| Err(Error::Protocol(why)))
         })
         .await?;
         // Its last block gone, Rex may have ended it already.
@@ -365,11 +377,9 @@ impl Link {
             .iter()
             .map(|(name, title)| json!({"name": name, "kind": "client", "title": title}))
             .collect();
-        self.call(
-            "client.keymap",
-            json!({"actions": actions, "server_actions": "none"}),
-        )
-        .await
-        .map(drop)
+        let payload = json!({"actions": actions, "server_actions": "none"});
+        // Kept before the call, so a connection that is down now declares it when it is back.
+        self.declared(payload.clone());
+        self.call("client.keymap", payload).await.map(drop)
     }
 }

@@ -3,6 +3,8 @@
 
 use crate::Error;
 use serde_json::{Value, json};
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 /// The control API revision we speak, and the oldest one we can use. An older server closes with 1008 and the app
 /// keeps a local shell.
@@ -242,6 +244,236 @@ pub fn windows(view: &Value) -> Vec<Window> {
         .collect()
 }
 
+/// Where a control event sits among those sent on its connection (they count 1, 2, 3... with no gaps).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seq {
+    Apply,
+    /// Seen already (at or below the last one): skip it.
+    Duplicate,
+    /// Some were skipped: apply it, and read what they may have changed again.
+    Gap,
+}
+
+/// What an event with `got` is, after the connection's `last`, and the new `last`. An event with no seq is applied.
+pub fn seq(last: u64, got: Option<u64>) -> (Seq, u64) {
+    match got {
+        None => (Seq::Apply, last),
+        Some(g) if g <= last => (Seq::Duplicate, last),
+        Some(g) if g == last + 1 => (Seq::Apply, g),
+        Some(g) => (Seq::Gap, g),
+    }
+}
+
+/// Most bytes of typing held while Rex is away, and how long they are held before they are given up.
+pub const HOLD_BYTES: usize = 256 * 1024;
+pub const HOLD_AGE: Duration = Duration::from_secs(90);
+/// One write's most bytes: JSON escaping can grow a chunk several-fold, and the server only promises 64 KiB.
+const WRITE_CHUNK: usize = 8192;
+
+/// `keys` as the text Rex's write takes, cut into writes of at most `WRITE_CHUNK` bytes, never inside a character.
+pub fn chunk_text(keys: &[u8]) -> VecDeque<String> {
+    let text = String::from_utf8_lossy(keys);
+    let mut rest: &str = &text;
+    let mut chunks = VecDeque::new();
+    while !rest.is_empty() {
+        let mut end = rest.len().min(WRITE_CHUNK);
+        while !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        let (now, later) = rest.split_at(end);
+        chunks.push_back(now.to_owned());
+        rest = later;
+    }
+    chunks
+}
+
+/// What became of a call that carried input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    Ok,
+    /// Never sent (Rex is away): safe to send again later.
+    Refused,
+    /// Sent, but no good answer (timeout, dropped connection, Rex's error): Rex may have run it, so never again.
+    Lost,
+}
+
+/// The way a pane's typing reaches Rex. Every transition is a row of `Wire::on`: add behaviour as a state or a row,
+/// never as a branch beside it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Wire {
+    Live,
+    /// Rex is away: typing waits here, and the newest size.
+    Down {
+        queue: Vec<u8>,
+        size: Option<Value>,
+        since: Instant,
+    },
+    /// Writes go out one at a time; the front one is in flight until it is answered.
+    Flushing {
+        chunks: VecDeque<String>,
+        size: Option<Value>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    /// Everything typed since the last event, in order.
+    Bytes(Vec<u8>),
+    Resize(Value),
+    /// The control connection is up (again).
+    Linked,
+    /// The control connection is given up.
+    Gone,
+    /// Time passed: the hold may have run out.
+    Tick,
+    /// The answer to the `Act::Write` made last.
+    Wrote(Delivery),
+    /// The answer to the `Act::Resize` made last, with the size it carried.
+    Resized(Delivery, Value),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Act {
+    Idle,
+    Write(String),
+    Resize(Value),
+}
+
+impl Wire {
+    /// When a held queue is given up, if one is held.
+    pub fn expires(&self) -> Option<Instant> {
+        match self {
+            Wire::Down { since, .. } => Some(*since + HOLD_AGE),
+            Wire::Live | Wire::Flushing { .. } => None,
+        }
+    }
+
+    /// The next state, what to do now, and how many bytes of typing were lost on the way.
+    pub fn on(self, event: Event, now: Instant) -> (Wire, Act, usize) {
+        match (self, event) {
+            (Wire::Live, Event::Bytes(b)) => Self::send(chunk_text(&b), None),
+            (Wire::Live, Event::Resize(v)) => (Wire::Live, Act::Resize(v), 0),
+            (Wire::Live, Event::Resized(Delivery::Refused, v)) => (
+                Wire::Down {
+                    queue: Vec::new(),
+                    size: Some(v),
+                    since: now,
+                },
+                Act::Idle,
+                0,
+            ),
+            (
+                Wire::Live,
+                Event::Linked
+                | Event::Gone
+                | Event::Tick
+                | Event::Wrote(_)
+                | Event::Resized(Delivery::Ok | Delivery::Lost, _),
+            ) => (Wire::Live, Act::Idle, 0),
+
+            (
+                Wire::Down {
+                    mut queue,
+                    size,
+                    since,
+                },
+                Event::Bytes(b),
+            ) => {
+                let mut take = b.len().min(HOLD_BYTES.saturating_sub(queue.len()));
+                // Never cut a character: the newest typing is what goes.
+                while take > 0 && take < b.len() && b[take] & 0xC0 == 0x80 {
+                    take -= 1;
+                }
+                queue.extend_from_slice(&b[..take]);
+                (Wire::Down { queue, size, since }, Act::Idle, b.len() - take)
+            }
+            (Wire::Down { queue, since, .. }, Event::Resize(v)) => (
+                Wire::Down {
+                    queue,
+                    size: Some(v),
+                    since,
+                },
+                Act::Idle,
+                0,
+            ),
+            (Wire::Down { queue, size, .. }, Event::Linked) => Self::send(chunk_text(&queue), size),
+            (Wire::Down { queue, size, .. }, Event::Gone) => (
+                Wire::Down {
+                    queue: Vec::new(),
+                    size,
+                    since: now,
+                },
+                Act::Idle,
+                queue.len(),
+            ),
+            (Wire::Down { queue, size, since }, Event::Tick)
+                if now.duration_since(since) >= HOLD_AGE =>
+            {
+                (
+                    Wire::Down {
+                        queue: Vec::new(),
+                        size,
+                        since: now,
+                    },
+                    Act::Idle,
+                    queue.len(),
+                )
+            }
+            (down @ Wire::Down { .. }, Event::Tick | Event::Wrote(_) | Event::Resized(..)) => {
+                (down, Act::Idle, 0)
+            }
+
+            (Wire::Flushing { mut chunks, size }, Event::Bytes(b)) => {
+                chunks.extend(chunk_text(&b));
+                (Wire::Flushing { chunks, size }, Act::Idle, 0)
+            }
+            (Wire::Flushing { chunks, .. }, Event::Resize(v)) => (
+                Wire::Flushing {
+                    chunks,
+                    size: Some(v),
+                },
+                Act::Idle,
+                0,
+            ),
+            (
+                flushing @ Wire::Flushing { .. },
+                Event::Linked | Event::Tick | Event::Resized(..),
+            ) => (flushing, Act::Idle, 0),
+            (Wire::Flushing { chunks, .. }, Event::Gone) => {
+                (Wire::Live, Act::Idle, chunks.iter().map(String::len).sum())
+            }
+            (Wire::Flushing { mut chunks, size }, Event::Wrote(Delivery::Ok)) => {
+                chunks.pop_front();
+                Self::send(chunks, size)
+            }
+            // Not sent: all that is left waits for Rex, in order.
+            (Wire::Flushing { chunks, size }, Event::Wrote(Delivery::Refused)) => (
+                Wire::Down {
+                    queue: chunks.into_iter().flat_map(String::into_bytes).collect(),
+                    size,
+                    since: now,
+                },
+                Act::Idle,
+                0,
+            ),
+            // Rex may have run it: the rest is dropped with it, so no middle is skipped.
+            (Wire::Flushing { chunks, size }, Event::Wrote(Delivery::Lost)) => {
+                let (wire, act, _) = Self::send(VecDeque::new(), size);
+                (wire, act, chunks.iter().map(String::len).sum())
+            }
+        }
+    }
+
+    /// Writes `chunks` front first; with none left, the size that waited goes out and the wire is live.
+    fn send(chunks: VecDeque<String>, size: Option<Value>) -> (Wire, Act, usize) {
+        match (chunks.front().cloned(), size) {
+            (Some(first), size) => (Wire::Flushing { chunks, size }, Act::Write(first), 0),
+            (None, Some(v)) => (Wire::Live, Act::Resize(v), 0),
+            (None, None) => (Wire::Live, Act::Idle, 0),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,6 +585,405 @@ mod tests {
             assert_eq!(w.focused.as_deref(), Some("b1"));
         }
         assert!(windows(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn typing_is_cut_into_whole_characters() {
+        let at =
+            |s: &str| -> Vec<usize> { chunk_text(s.as_bytes()).iter().map(String::len).collect() };
+        // An emoji (4 bytes) over the boundary goes whole into the next write.
+        let straddle = format!("{}{}", "a".repeat(WRITE_CHUNK - 2), "😀");
+        let cases: [(&str, String, Vec<usize>); 6] = [
+            ("empty", String::new(), vec![]),
+            ("short", "ls\r".into(), vec![3]),
+            (
+                "exactly one write",
+                "a".repeat(WRITE_CHUNK),
+                vec![WRITE_CHUNK],
+            ),
+            (
+                "one over",
+                "a".repeat(WRITE_CHUNK + 1),
+                vec![WRITE_CHUNK, 1],
+            ),
+            ("emoji straddling", straddle, vec![WRITE_CHUNK - 2, 4]),
+            (
+                "three writes of emoji",
+                "😀".repeat(WRITE_CHUNK / 2 + 1),
+                vec![WRITE_CHUNK, WRITE_CHUNK, 4],
+            ),
+        ];
+        for (name, text, want) in cases {
+            assert_eq!(at(&text), want, "{name}");
+            let joined: String = chunk_text(text.as_bytes()).into_iter().collect();
+            assert_eq!(joined, text, "{name} loses nothing");
+        }
+    }
+
+    #[test]
+    fn events_count_from_one_without_gaps() {
+        let cases = [
+            ("first", 0, Some(1), (Seq::Apply, 1)),
+            ("next", 4, Some(5), (Seq::Apply, 5)),
+            ("again", 5, Some(5), (Seq::Duplicate, 5)),
+            ("older", 5, Some(2), (Seq::Duplicate, 5)),
+            ("skipped", 5, Some(8), (Seq::Gap, 8)),
+            ("none", 5, None, (Seq::Apply, 5)),
+            ("first, but not the first sent", 0, Some(3), (Seq::Gap, 3)),
+        ];
+        for (name, last, got, want) in cases {
+            assert_eq!(seq(last, got), want, "{name}");
+        }
+    }
+
+    /// Every (state, event) pair of the typing path: what it becomes, what it asks for, how many bytes it loses.
+    #[test]
+    fn typing_path_rows() {
+        let t0 = Instant::now();
+        let aged = t0 + HOLD_AGE;
+        let size = || json!({"columns": 80, "rows": 24});
+        let newer = || json!({"columns": 90, "rows": 30});
+        let flushing = |chunks: &[&str], size: Option<Value>| Wire::Flushing {
+            chunks: chunks.iter().map(|c| (*c).to_owned()).collect(),
+            size,
+        };
+        let down = |queue: &[u8], size: Option<Value>| Wire::Down {
+            queue: queue.to_vec(),
+            size,
+            since: t0,
+        };
+        let full = vec![b'x'; HOLD_BYTES];
+        let write = |c: &str| Act::Write(c.to_owned());
+        use Delivery::{Lost, Ok as Done, Refused};
+        // (row, from, event, at, to, act, lost)
+        let rows: Vec<(&str, Wire, Event, Instant, Wire, Act, usize)> = vec![
+            (
+                "live+bytes",
+                Wire::Live,
+                Event::Bytes(b"ls".to_vec()),
+                t0,
+                flushing(&["ls"], None),
+                write("ls"),
+                0,
+            ),
+            (
+                "live+nothing typed",
+                Wire::Live,
+                Event::Bytes(vec![]),
+                t0,
+                Wire::Live,
+                Act::Idle,
+                0,
+            ),
+            (
+                "live+resize",
+                Wire::Live,
+                Event::Resize(size()),
+                t0,
+                Wire::Live,
+                Act::Resize(size()),
+                0,
+            ),
+            (
+                "live+resized ok",
+                Wire::Live,
+                Event::Resized(Done, size()),
+                t0,
+                Wire::Live,
+                Act::Idle,
+                0,
+            ),
+            (
+                "live+resized lost",
+                Wire::Live,
+                Event::Resized(Lost, size()),
+                t0,
+                Wire::Live,
+                Act::Idle,
+                0,
+            ),
+            (
+                "live+resized refused",
+                Wire::Live,
+                Event::Resized(Refused, size()),
+                t0,
+                down(b"", Some(size())),
+                Act::Idle,
+                0,
+            ),
+            (
+                "live+linked",
+                Wire::Live,
+                Event::Linked,
+                t0,
+                Wire::Live,
+                Act::Idle,
+                0,
+            ),
+            (
+                "live+gone",
+                Wire::Live,
+                Event::Gone,
+                t0,
+                Wire::Live,
+                Act::Idle,
+                0,
+            ),
+            (
+                "live+tick",
+                Wire::Live,
+                Event::Tick,
+                t0,
+                Wire::Live,
+                Act::Idle,
+                0,
+            ),
+            (
+                "live+stray wrote",
+                Wire::Live,
+                Event::Wrote(Done),
+                t0,
+                Wire::Live,
+                Act::Idle,
+                0,
+            ),
+            (
+                "down+bytes appends",
+                down(b"ab", None),
+                Event::Bytes(b"cd".to_vec()),
+                t0,
+                down(b"abcd", None),
+                Act::Idle,
+                0,
+            ),
+            (
+                "down+bytes over the hold",
+                down(&full[..HOLD_BYTES - 1], None),
+                Event::Bytes(b"abc".to_vec()),
+                t0,
+                down(&[&full[..HOLD_BYTES - 1], b"a"].concat(), None),
+                Act::Idle,
+                2,
+            ),
+            (
+                "down+bytes never cut a character",
+                down(&full[..HOLD_BYTES - 2], None),
+                Event::Bytes("é€".as_bytes().to_vec()),
+                t0,
+                down(&[&full[..HOLD_BYTES - 2], "é".as_bytes()].concat(), None),
+                Act::Idle,
+                3,
+            ),
+            (
+                "down+resize keeps the newest",
+                down(b"a", Some(size())),
+                Event::Resize(newer()),
+                t0,
+                down(b"a", Some(newer())),
+                Act::Idle,
+                0,
+            ),
+            (
+                "down+linked flushes",
+                down(b"ab", Some(size())),
+                Event::Linked,
+                t0,
+                flushing(&["ab"], Some(size())),
+                write("ab"),
+                0,
+            ),
+            (
+                "down+linked, only a size",
+                down(b"", Some(size())),
+                Event::Linked,
+                t0,
+                Wire::Live,
+                Act::Resize(size()),
+                0,
+            ),
+            (
+                "down+linked, nothing held",
+                down(b"", None),
+                Event::Linked,
+                t0,
+                Wire::Live,
+                Act::Idle,
+                0,
+            ),
+            (
+                "down+gone drops",
+                down(b"abc", Some(size())),
+                Event::Gone,
+                aged,
+                Wire::Down {
+                    queue: vec![],
+                    size: Some(size()),
+                    since: aged,
+                },
+                Act::Idle,
+                3,
+            ),
+            (
+                "down+tick, young",
+                down(b"abc", None),
+                Event::Tick,
+                t0 + HOLD_AGE / 2,
+                down(b"abc", None),
+                Act::Idle,
+                0,
+            ),
+            (
+                "down+tick, aged",
+                down(b"abc", None),
+                Event::Tick,
+                aged,
+                Wire::Down {
+                    queue: vec![],
+                    size: None,
+                    since: aged,
+                },
+                Act::Idle,
+                3,
+            ),
+            (
+                "down+stray wrote",
+                down(b"a", None),
+                Event::Wrote(Done),
+                t0,
+                down(b"a", None),
+                Act::Idle,
+                0,
+            ),
+            (
+                "down+stray resized",
+                down(b"a", None),
+                Event::Resized(Done, size()),
+                t0,
+                down(b"a", None),
+                Act::Idle,
+                0,
+            ),
+            (
+                "flushing+bytes queue behind",
+                flushing(&["a"], None),
+                Event::Bytes(b"b".to_vec()),
+                t0,
+                flushing(&["a", "b"], None),
+                Act::Idle,
+                0,
+            ),
+            (
+                "flushing+resize keeps the newest",
+                flushing(&["a"], None),
+                Event::Resize(size()),
+                t0,
+                flushing(&["a"], Some(size())),
+                Act::Idle,
+                0,
+            ),
+            (
+                "flushing+linked",
+                flushing(&["a"], None),
+                Event::Linked,
+                t0,
+                flushing(&["a"], None),
+                Act::Idle,
+                0,
+            ),
+            (
+                "flushing+tick",
+                flushing(&["a"], None),
+                Event::Tick,
+                aged,
+                flushing(&["a"], None),
+                Act::Idle,
+                0,
+            ),
+            (
+                "flushing+stray resized",
+                flushing(&["a"], None),
+                Event::Resized(Done, size()),
+                t0,
+                flushing(&["a"], None),
+                Act::Idle,
+                0,
+            ),
+            (
+                "flushing+gone loses what is left",
+                flushing(&["ab", "c"], None),
+                Event::Gone,
+                t0,
+                Wire::Live,
+                Act::Idle,
+                3,
+            ),
+            (
+                "flushing+wrote ok, more",
+                flushing(&["a", "b"], None),
+                Event::Wrote(Done),
+                t0,
+                flushing(&["b"], None),
+                write("b"),
+                0,
+            ),
+            (
+                "flushing+wrote ok, last",
+                flushing(&["a"], None),
+                Event::Wrote(Done),
+                t0,
+                Wire::Live,
+                Act::Idle,
+                0,
+            ),
+            (
+                "flushing+wrote ok, last, size waits",
+                flushing(&["a"], Some(size())),
+                Event::Wrote(Done),
+                t0,
+                Wire::Live,
+                Act::Resize(size()),
+                0,
+            ),
+            (
+                "flushing+wrote refused holds all in order",
+                flushing(&["ab", "c"], Some(size())),
+                Event::Wrote(Refused),
+                aged,
+                Wire::Down {
+                    queue: b"abc".to_vec(),
+                    size: Some(size()),
+                    since: aged,
+                },
+                Act::Idle,
+                0,
+            ),
+            (
+                "flushing+wrote lost drops the rest, never resends",
+                flushing(&["ab", "c"], None),
+                Event::Wrote(Lost),
+                t0,
+                Wire::Live,
+                Act::Idle,
+                3,
+            ),
+            (
+                "flushing+wrote lost, size still goes",
+                flushing(&["ab"], Some(size())),
+                Event::Wrote(Lost),
+                t0,
+                Wire::Live,
+                Act::Resize(size()),
+                2,
+            ),
+        ];
+        for (row, from, event, at, to, act, lost) in rows {
+            assert_eq!(from.on(event, at), (to, act, lost), "{row}");
+        }
+        assert_eq!(down(b"a", None).expires(), Some(aged));
+        assert_eq!(
+            (Wire::Live.expires(), flushing(&["a"], None).expires()),
+            (None, None)
+        );
     }
 
     #[test]

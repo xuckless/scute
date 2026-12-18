@@ -1,10 +1,16 @@
 //! A shell on this machine through a PTY. Two threads: one reads the program, one writes to it.
 
-use crate::{Answers, Error, Input, Output, Pane};
+use crate::{Answers, Error, IN_CAP, Input, OUT_CAP, Output, Pane};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use seesaw_config::store::data_dir;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::{Duration, Instant};
+
+/// How long the output the reader already holds may keep coming once the child has exited, before the exit is told
+/// (a grandchild may hold the terminal open for ever).
+const DRAIN_WAIT: Duration = Duration::from_millis(250);
 
 fn pty_err(e: impl std::fmt::Display) -> Error {
     Error::Pty(e.to_string())
@@ -239,21 +245,28 @@ pub fn open(
     let mut killer = child.clone_killer();
     drop(pair.slave);
 
-    let (out_tx, out_rx) = async_channel::unbounded();
-    let (in_tx, in_rx) = async_channel::unbounded::<Input>();
+    let (out_tx, out_rx) = async_channel::bounded(OUT_CAP);
+    let (in_tx, in_rx) = async_channel::bounded::<Input>(IN_CAP);
     let mut reader = pair.master.try_clone_reader().map_err(pty_err)?;
     let mut writer = pair.master.take_writer().map_err(pty_err)?;
     let master = pair.master;
     let looks = out_tx.clone();
 
-    // Reader, waiter and merger: exit is reported when the child dies, even if a grandchild still
-    // holds the PTY open (reader EOF alone would wait for it forever).
+    // Reader, waiter and merger: exit is told when the child is gone and the reader has said all it will (its end, or
+    // `DRAIN_WAIT` after the child, if a grandchild still holds the PTY open). The reader waits when the pane's
+    // output is full, so the kernel's buffer fills and the program waits too.
     enum FromPty {
         Bytes(Vec<u8>),
         Eof,
         Exited(Option<i32>),
     }
-    let (ptx, prx) = std::sync::mpsc::channel::<FromPty>();
+    // Where the merger is: every row of `merge` below is one of these with one message.
+    enum Phase {
+        Running,
+        ReaderDone,
+        ChildGone { code: Option<i32>, until: Instant },
+    }
+    let (ptx, prx) = std::sync::mpsc::sync_channel::<FromPty>(OUT_CAP);
     let read_tx = ptx.clone();
     std::thread::Builder::new()
         .name("seesaw-pty-read".into())
@@ -282,33 +295,36 @@ pub fn open(
     std::thread::Builder::new()
         .name("seesaw-pty-out".into())
         .spawn(move || {
-            let mut code = None;
-            'merge: loop {
-                match prx.recv() {
-                    Ok(FromPty::Bytes(b)) => {
+            let mut phase = Phase::Running;
+            let code = loop {
+                let got = match &phase {
+                    Phase::ChildGone { until, .. } => {
+                        prx.recv_timeout(until.saturating_duration_since(Instant::now()))
+                    }
+                    Phase::Running | Phase::ReaderDone => {
+                        prx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+                    }
+                };
+                phase = match (phase, got) {
+                    (phase, Ok(FromPty::Bytes(b))) => {
                         if out_tx.send_blocking(Output::Bytes(b)).is_err() {
                             return;
                         }
+                        phase
                     }
-                    Ok(FromPty::Eof) => continue,
-                    Ok(FromPty::Exited(c)) => {
-                        code = c;
-                        // Bytes the reader already queued go out before the exit does.
-                        loop {
-                            match prx.try_recv() {
-                                Ok(FromPty::Bytes(b)) => {
-                                    if out_tx.send_blocking(Output::Bytes(b)).is_err() {
-                                        return;
-                                    }
-                                }
-                                Ok(_) => continue,
-                                Err(_) => break 'merge,
-                            }
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
+                    (Phase::Running, Ok(FromPty::Eof)) => Phase::ReaderDone,
+                    (Phase::ReaderDone, Ok(FromPty::Eof)) => Phase::ReaderDone,
+                    (Phase::ChildGone { code, .. }, Ok(FromPty::Eof)) => break code,
+                    (Phase::Running, Ok(FromPty::Exited(code))) => Phase::ChildGone {
+                        code,
+                        until: Instant::now() + DRAIN_WAIT,
+                    },
+                    (Phase::ReaderDone, Ok(FromPty::Exited(code))) => break code,
+                    (phase @ Phase::ChildGone { .. }, Ok(FromPty::Exited(_))) => phase,
+                    (Phase::ChildGone { code, .. }, Err(_)) => break code,
+                    (Phase::Running | Phase::ReaderDone, Err(_)) => break None,
+                };
+            };
             let _ = out_tx.send_blocking(Output::Exited(code));
             let _ = out_tx.send_blocking(Output::Closed("the program ended".into()));
         })?;
@@ -324,8 +340,8 @@ pub fn open(
                         rows,
                         cell_w,
                         cell_h,
-                    } => master
-                        .resize(PtySize {
+                    } => {
+                        if let Err(e) = master.resize(PtySize {
                             rows,
                             cols,
                             // u32 math, saturated: u16 products overflow past 65535px panes.
@@ -335,8 +351,12 @@ pub fn open(
                             pixel_height: (u32::from(rows) * u32::from(cell_h))
                                 .min(u32::from(u16::MAX))
                                 as u16,
-                        })
-                        .is_ok(),
+                        }) {
+                            // A size the PTY won't take is no reason to end the shell.
+                            log::warn!("PTY resize failed: {e}");
+                        }
+                        true
+                    }
                     // A local shell has no other client to take it back from.
                     Input::Claim => true,
                     // The terminal's foreground process group leader and its command line, where /proc has it.

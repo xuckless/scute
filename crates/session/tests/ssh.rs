@@ -1,6 +1,8 @@
 //! `reach` against a fake `ssh` on the PATH (never a real machine): a host that answers forwards its Rex socket,
 //! one that refuses gives ssh's own reason; and typed hosts read as endpoints.
 
+#![cfg(unix)]
+
 use seesaw_session::{host_of, reach};
 use std::os::unix::fs::PermissionsExt;
 
