@@ -272,6 +272,53 @@ fn io(e: impl std::fmt::Display) -> std::io::Error {
     std::io::Error::other(e.to_string())
 }
 
+/// Runs a command to completion, killing it past `wait` (a hung helper must not wedge the card for
+/// the session). Stdout is collected (up to 16 MiB kept, the rest drained and dropped).
+fn run_timed(
+    cmd: &mut Command,
+    wait: std::time::Duration,
+) -> std::io::Result<(std::process::ExitStatus, Vec<u8>)> {
+    use std::io::Read as _;
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let mut child = cmd.spawn()?;
+    let mut stdout = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        let mut buf = [0u8; 8192];
+        if let Some(out) = stdout.as_mut() {
+            loop {
+                match out.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) if kept.len() <= (16 << 20) => kept.extend_from_slice(&buf[..n]),
+                    Ok(_) => {}
+                }
+            }
+        }
+        kept
+    });
+    let end = std::time::Instant::now() + wait;
+    let status = loop {
+        match child.try_wait()? {
+            Some(s) => break s,
+            None if std::time::Instant::now() < end => {
+                std::thread::sleep(std::time::Duration::from_millis(50))
+            }
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "took too long, gave up",
+                ));
+            }
+        }
+    };
+    Ok((status, reader.join().unwrap_or_default()))
+}
+
 /// What a click on "Switch" will do, before it does it: (what, where).
 pub fn install_plan(kit: &ShellKit, data: &Path) -> Vec<(String, PathBuf)> {
     let dir = data.join(KIT);
@@ -315,8 +362,10 @@ pub fn install(kit: &ShellKit, roles: &Roles, data: &Path) -> std::io::Result<()
     // (the kit is on nu's XDG_DATA_DIRS when it's on).
     let starship = bin.join(format!("starship{}", std::env::consts::EXE_SUFFIX));
     if starship.exists() {
-        let nu = Command::new(&starship).args(["init", "nu"]).output()?;
-        write_atomic(&dir.join(NU_AUTOLOAD).join("starship.nu"), &nu.stdout)?;
+        let mut init = Command::new(&starship);
+        init.args(["init", "nu"]);
+        let (_, script) = run_timed(&mut init, std::time::Duration::from_secs(30))?;
+        write_atomic(&dir.join(NU_AUTOLOAD).join("starship.nu"), &script)?;
     }
     repaint(kit, roles, data)?;
     write_atomic(
@@ -675,7 +724,9 @@ pub fn setup_agents(home: &Path, data: &Path) -> std::io::Result<()> {
         )));
     }
     if let Some(rex) = which("rex") {
-        let done = Command::new(rex).args(["skill", "setup"]).status()?;
+        let mut cmd = Command::new(rex);
+        cmd.args(["skill", "setup"]);
+        let (done, _) = run_timed(&mut cmd, std::time::Duration::from_secs(120))?;
         if !done.success() {
             log::warn!("rex skill setup did not finish");
         }
@@ -699,7 +750,9 @@ pub fn setup_agents(home: &Path, data: &Path) -> std::io::Result<()> {
 /// Undoes `setup_agents`, Rex's part included.
 pub fn remove_agents(home: &Path, data: &Path) -> std::io::Result<()> {
     if let Some(rex) = which("rex") {
-        let done = Command::new(rex).args(["skill", "remove"]).status()?;
+        let mut cmd = Command::new(rex);
+        cmd.args(["skill", "remove"]);
+        let (done, _) = run_timed(&mut cmd, std::time::Duration::from_secs(120))?;
         if !done.success() {
             log::warn!("rex skill remove did not finish");
         }

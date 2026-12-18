@@ -37,7 +37,7 @@ use seesaw_session::{
 };
 use seesaw_vt::Scroll;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -316,8 +316,8 @@ pub struct Seesaw {
     _design: Subscription,
     /// The settings pane, shown in place of the sheets while open.
     settings: Option<(Entity<crate::settings::Settings>, Subscription)>,
-    /// Whether Rex serving (`serve_rex`) is already running for a pane's link in this window.
-    rex_served: bool,
+    /// The Rex servers this window already serves (`serve_rex`): one serving loop per socket.
+    served_rex: HashSet<PathBuf>,
     /// The short word in the corner (`toast.rs`).
     toast: crate::toast::Toast<Task<()>>,
 }
@@ -1029,7 +1029,7 @@ impl Seesaw {
             _bounds: None,
             _design: cx.observe_global_in::<Live>(window, Self::wear),
             settings: None,
-            rex_served: false,
+            served_rex: HashSet::new(),
             toast: crate::toast::Toast::Quiet,
         };
         // A word said anywhere in the app shows in the window in front, and goes by itself.
@@ -2293,19 +2293,29 @@ impl Seesaw {
     /// rest get `not_supported`, so other apps keep showing them.
     fn serve_rex(&mut self, window: &mut Window, cx: &mut Context<Self>, extra: Option<&Entity<TermPane>>) {
         const OPEN: &str = "client.url.open";
-        if self.rex_served {
-            return;
+        // Every server this window shows a pane from, once each by socket: the pane being wired
+        // counts too (it is not in a tab yet when `wire` calls this).
+        let mut links: Vec<seesaw_session::Link> = Vec::new();
+        let mut add = |link: &seesaw_session::Link| {
+            if !links.iter().any(|l| l.socket() == link.socket()) {
+                links.push(link.clone());
+            }
+        };
+        if let Some(p) = extra
+            && let Some(r) = p.read(cx).remote()
+        {
+            add(&r.link);
         }
-        // The pane being wired counts too: it is not in a tab yet when `wire` calls this.
-        let link = extra
-            .and_then(|p| p.read(cx).remote().map(|r| r.link.clone()))
-            .or_else(|| {
-                (self.tabs.iter().flat_map(|t| t.root.panes()))
-                    .find_map(|p| p.read(cx).remote().map(|r| r.link.clone()))
-            });
-        let Some(link) = link else { return };
-        self.rex_served = true;
-        cx.spawn_in(window, async move |this, cx| {
+        for pane in self.tabs.iter().flat_map(|t| t.root.panes()) {
+            if let Some(r) = pane.read(cx).remote() {
+                add(&r.link);
+            }
+        }
+        for link in links
+            .into_iter()
+            .filter(|l| self.served_rex.insert(l.socket().to_owned()))
+        {
+            cx.spawn_in(window, async move |this, cx| {
             let names: Vec<(String, &str)> = (ACTIONS.iter())
                 .map(|(n, l, ..)| (format!("seesaw.{n}"), *l))
                 .chain([(OPEN.to_owned(), "Open")])
@@ -2436,6 +2446,7 @@ impl Seesaw {
             }
         })
         .detach();
+        }
     }
 
     /// A Rex session made elsewhere, whole: a tab for each of its windows, with its splits and blocks.
