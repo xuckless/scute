@@ -177,7 +177,8 @@ impl Remote {
         let link = self.link.clone();
         on_rex(async move {
             let mut ws = link.bytes(&begun).await?;
-            let mut got = Vec::with_capacity(usize::try_from(said).unwrap_or(0));
+            // The claimed size is the server's word: reserve a megabyte, grow as bytes arrive.
+            let mut got = Vec::with_capacity(usize::try_from(said.min(1 << 20)).unwrap_or(0));
             while let Some(msg) = ws.next().await {
                 match msg? {
                     Message::Binary(b) if (got.len() + b.len()) as u64 > most => {
@@ -272,6 +273,7 @@ impl Remote {
         let mut out = String::new();
         let mut id = id;
         loop {
+            let was = (id, out.len());
             let v = self
                 .term(
                     "clipboard_read",
@@ -282,6 +284,10 @@ impl Remote {
             id = v["id"].as_u64().unwrap_or(id);
             if v["eof"].as_bool().unwrap_or(true) {
                 return Ok(out);
+            }
+            // A reply that advanced neither the copy id nor the offset would loop for ever.
+            if (id, out.len()) == was || out.len() > 16 << 20 {
+                return Err(Error::Protocol("clipboard_read made no progress".into()));
             }
         }
     }

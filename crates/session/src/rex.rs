@@ -77,6 +77,11 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 pub(crate) type Ws = WebSocketStream<Stream>;
 
+/// How long a connection must live for its drop not to count against the retry budget.
+const STABLE: Duration = Duration::from_secs(30);
+/// How long a handshake's welcome may take before the attempt counts as failed.
+const WELCOME_WAIT: Duration = Duration::from_secs(5);
+
 #[cfg(unix)]
 async fn dial(socket: &Path) -> std::io::Result<Stream> {
     Stream::connect(socket).await
@@ -121,15 +126,23 @@ pub struct Block {
     pub block: String,
 }
 
+/// The live control connection under one lock: its outbox and the answers owed on it. Inserting a
+/// pending request and sending it are atomic against teardown clearing both, so no caller can be
+/// stranded waiting on a dead connection's channel.
+struct Conn {
+    /// `None` while reconnecting.
+    outbox: Option<mpsc::UnboundedSender<Message>>,
+    pending: HashMap<String, oneshot::Sender<Result<Value, Error>>>,
+}
+
 struct Shared {
     socket: PathBuf,
     tuning: Tuning,
-    /// The live connection's outbox; `None` while reconnecting.
-    outbox: Mutex<Option<mpsc::UnboundedSender<Message>>>,
-    pending: Mutex<HashMap<String, oneshot::Sender<Result<Value, Error>>>>,
+    conn: Mutex<Conn>,
     next: AtomicU64,
-    /// Each shown block's pane, for its block events.
-    blocks: Mutex<HashMap<String, async_channel::Sender<Output>>>,
+    /// Each shown block's pane, for its block events, keyed with the registration that owns it: a
+    /// dying stream removes only its own entry, never a newer pane's for the same block.
+    blocks: Mutex<HashMap<String, (u64, async_channel::Sender<Output>)>>,
     /// Sessions we attached, attached again when the server forgot our client.
     sessions: Mutex<HashSet<String>>,
     /// The newest view revision we hold of each attached session.
@@ -165,11 +178,19 @@ impl Link {
         {
             return Ok(l.clone());
         }
+        // Degenerate settings (0 = off, huge = overflow) are sanitised once, here.
+        let mut tuning = tuning.clone();
+        tuning.ping_ms = tuning.ping_ms.min(86_400_000);
+        tuning.silence_ms = tuning.silence_ms.min(86_400_000);
+        tuning.resize_batch_ms = tuning.resize_batch_ms.min(60_000);
+        tuning.connect_ms = tuning.connect_ms.clamp(1, 86_400_000);
         let link = Link(Arc::new(Shared {
             socket: socket.to_owned(),
-            tuning: tuning.clone(),
-            outbox: Mutex::default(),
-            pending: Mutex::default(),
+            tuning,
+            conn: Mutex::new(Conn {
+                outbox: None,
+                pending: HashMap::new(),
+            }),
             next: AtomicU64::new(0),
             blocks: Mutex::default(),
             sessions: Mutex::default(),
@@ -179,14 +200,31 @@ impl Link {
         }));
         let (ready_tx, ready_rx) = oneshot::channel();
         runtime()?.spawn(link.clone().keep(ready_tx));
-        runtime()?.block_on(async {
-            tokio::time::timeout(Duration::from_millis(tuning.connect_ms), ready_rx)
-                .await
-                .map_err(|_| Error::Protocol("Rex didn't answer in time".into()))?
-                .map_err(|_| Error::Protocol("Rex link ended".into()))?
-        })?;
+        // In the map before the wait: concurrent callers join this attempt instead of connecting twice.
         lock(links).insert(socket.to_owned(), link.clone());
-        Ok(link)
+        let connect_ms = link.0.tuning.connect_ms;
+        let waited = runtime()?.block_on(async {
+            tokio::time::timeout(Duration::from_millis(connect_ms), ready_rx).await
+        });
+        let drop_mine = |link: &Link| {
+            let mut links = lock(links);
+            if links.get(socket).is_some_and(|l| Arc::ptr_eq(&l.0, &link.0)) {
+                links.remove(socket);
+            }
+        };
+        match waited {
+            Ok(Ok(Ok(()))) => Ok(link),
+            Ok(Ok(Err(e))) => {
+                drop_mine(&link);
+                Err(e)
+            }
+            Ok(Err(_)) => {
+                drop_mine(&link);
+                Err(Error::Protocol("Rex link ended".into()))
+            }
+            // Timed out, but the attempt lives on: the next caller joins it rather than duplicating it.
+            Err(_) => Err(Error::Protocol("Rex didn't answer in time".into())),
+        }
     }
 
     /// The server's socket.
@@ -209,9 +247,11 @@ impl Link {
         let answer = self.ask(method, payload)?;
         let method = method.to_owned();
         on_rex(async move {
-            answer
-                .await
-                .map_err(|_| Error::Protocol(format!("no answer to {method}")))?
+            // A silent-but-connected server must not hang the caller for ever.
+            match tokio::time::timeout(Duration::from_secs(30), answer).await {
+                Ok(r) => r.map_err(|_| Error::Protocol(format!("no answer to {method}")))?,
+                Err(_) => Err(Error::Protocol(format!("no answer to {method} in time"))),
+            }
         })
         .await
     }
@@ -226,12 +266,17 @@ impl Link {
         let id = (self.0.next.fetch_add(1, Ordering::Relaxed) + 1).to_string();
         let (tx, rx) = oneshot::channel();
         let req = json!({"type": "request", "id": id, "method": method, "payload": payload});
-        let outbox = lock(&self.0.outbox).clone();
-        let outbox = outbox.ok_or_else(|| Error::Protocol("Rex is reconnecting".into()))?;
-        lock(&self.0.pending).insert(id, tx);
-        outbox
-            .send(Message::text(req.to_string()))
-            .map_err(|_| Error::Protocol("control connection closed".into()))?;
+        // Insert and send under the one lock teardown takes: either the request is on the live
+        // connection (and will be answered or cleared with it), or it is refused now.
+        let mut conn = lock(&self.0.conn);
+        let Some(outbox) = conn.outbox.clone() else {
+            return Err(Error::Protocol("Rex is reconnecting".into()));
+        };
+        conn.pending.insert(id.clone(), tx);
+        if outbox.send(Message::text(req.to_string())).is_err() {
+            conn.pending.remove(&id);
+            return Err(Error::Protocol("control connection closed".into()));
+        }
         Ok(rx)
     }
 
@@ -283,7 +328,10 @@ impl Link {
 
     fn set(&self, s: LinkState) {
         self.0.state.send_replace(s.clone());
-        let panes: Vec<_> = lock(&self.0.blocks).values().cloned().collect();
+        let panes: Vec<_> = lock(&self.0.blocks)
+            .values()
+            .map(|(_, s)| s.clone())
+            .collect();
         for p in panes {
             let _ = p.try_send(Output::Link(s.clone()));
         }
@@ -298,11 +346,16 @@ impl Link {
             match self.connect(token.as_deref()).await {
                 Ok((ws, w)) => {
                     token = w.token.or(token);
-                    attempt = 0;
                     if let Some(r) = ready.take() {
                         let _ = r.send(Ok(()));
                     }
+                    let up = std::time::Instant::now();
                     self.serve(ws, w.resumed).await;
+                    // Only a connection that lived counts as success toward the attempt budget:
+                    // a server that welcomes then drops must still exhaust it and give up.
+                    if up.elapsed() >= STABLE {
+                        attempt = 0;
+                    }
                 }
                 Err(e) => {
                     if let Some(r) = ready.take() {
@@ -327,19 +380,20 @@ impl Link {
         let mut ws = websocket(&self.0.socket, "/api/control", wire::CONTROL).await?;
         ws.send(Message::text(wire::hello(token).to_string()))
             .await?;
-        let w = match ws.next().await {
-            Some(Ok(Message::Text(t))) => {
+        let w = match tokio::time::timeout(WELCOME_WAIT, ws.next()).await {
+            Ok(Some(Ok(Message::Text(t)))) => {
                 let v: Value =
                     serde_json::from_str(&t).map_err(|e| Error::Protocol(e.to_string()))?;
                 wire::welcome(&v)?
             }
-            Some(Ok(Message::Close(f))) => {
+            Ok(Some(Ok(Message::Close(f)))) => {
                 return Err(Error::Protocol(format!(
                     "Rex closed: {}",
                     f.map(|f| f.reason.to_string()).unwrap_or_default()
                 )));
             }
-            other => return Err(Error::Protocol(format!("no welcome: {other:?}"))),
+            Ok(other) => return Err(Error::Protocol(format!("no welcome: {other:?}"))),
+            Err(_) => return Err(Error::Protocol("no welcome in time".into())),
         };
         Ok((ws, w))
     }
@@ -349,18 +403,32 @@ impl Link {
     async fn serve(&self, ws: Ws, resumed: bool) {
         let (mut sink, mut stream) = ws.split();
         let (send, mut outbox) = mpsc::unbounded_channel::<Message>();
-        *lock(&self.0.outbox) = Some(send);
+        lock(&self.0.conn).outbox = Some(send);
         self.set(LinkState::Connected);
-        let ping = Duration::from_millis(self.0.tuning.ping_ms);
+        // ping_ms 0 turns pings off (an interval of 0 would panic the writer task).
+        let ping_ms = self.0.tuning.ping_ms;
         let writer = tokio::spawn(async move {
-            let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + ping, ping);
-            loop {
-                let m = tokio::select! {
-                    m = outbox.recv() => match m { Some(m) => m, None => break },
-                    _ = tick.tick() => Message::Ping(Default::default()),
-                };
-                if sink.send(m).await.is_err() {
-                    break;
+            match ping_ms {
+                0 => {
+                    while let Some(m) = outbox.recv().await {
+                        if sink.send(m).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                _ => {
+                    let ping = Duration::from_millis(ping_ms);
+                    let mut tick =
+                        tokio::time::interval_at(tokio::time::Instant::now() + ping, ping);
+                    loop {
+                        let m = tokio::select! {
+                            m = outbox.recv() => match m { Some(m) => m, None => break },
+                            _ = tick.tick() => Message::Ping(Default::default()),
+                        };
+                        if sink.send(m).await.is_err() {
+                            break;
+                        }
+                    }
                 }
             }
         });
@@ -375,7 +443,11 @@ impl Link {
                 }
             });
         }
-        let silence = Duration::from_millis(self.0.tuning.silence_ms);
+        // silence_ms 0 turns the silence timeout off (a day stands in for never).
+        let silence = match self.0.tuning.silence_ms {
+            0 => Duration::from_secs(86_400),
+            ms => Duration::from_millis(ms),
+        };
         while let Ok(Some(Ok(msg))) = tokio::time::timeout(silence, stream.next()).await {
             let Message::Text(t) = msg else { continue };
             let Ok(v) = serde_json::from_str::<Value>(&t) else {
@@ -384,7 +456,7 @@ impl Link {
             match v["type"].as_str() {
                 Some("response") => {
                     let (id, answer) = wire::response(&v);
-                    if let Some(w) = lock(&self.0.pending).remove(&id) {
+                    if let Some(w) = lock(&self.0.conn).pending.remove(&id) {
                         let _ = w.send(answer);
                     }
                 }
@@ -392,10 +464,11 @@ impl Link {
                 _ => {} // unknown types are skipped, as the API asks
             }
         }
-        *lock(&self.0.outbox) = None;
         writer.abort();
         // Answers to what was in flight are lost with the connection.
-        lock(&self.0.pending).clear();
+        let mut conn = lock(&self.0.conn);
+        conn.outbox = None;
+        conn.pending.clear();
     }
 
     async fn dispatch(&self, event: &Value) {
@@ -405,7 +478,7 @@ impl Link {
                 name,
                 payload,
             } => {
-                let pane = lock(&self.0.blocks).get(&block).cloned();
+                let pane = lock(&self.0.blocks).get(&block).map(|(_, s)| s.clone());
                 if let Some(p) = pane {
                     let _ = p.send(Output::Event { name, payload }).await;
                 }
@@ -483,9 +556,10 @@ impl Link {
         };
         let mut ws = websocket(&self.0.socket, "/api/data", wire::TERMINAL).await?;
         ws.send(Message::binary(hello)).await?;
-        match ws.next().await {
-            Some(Ok(Message::Binary(b))) => Ok((ws, wire::data_welcome(&b)?)),
-            other => Err(Error::Protocol(format!("no data welcome: {other:?}"))),
+        match tokio::time::timeout(WELCOME_WAIT, ws.next()).await {
+            Ok(Some(Ok(Message::Binary(b)))) => Ok((ws, wire::data_welcome(&b)?)),
+            Ok(other) => Err(Error::Protocol(format!("no data welcome: {other:?}"))),
+            Err(_) => Err(Error::Protocol("no data welcome in time".into())),
         }
     }
 
@@ -494,38 +568,54 @@ impl Link {
         let mut ws = websocket(&self.0.socket, "/api/data", wire::BYTES).await?;
         ws.send(Message::binary(wire::data_hello(&ticket(begun)?)))
             .await?;
-        match ws.next().await {
-            Some(Ok(Message::Binary(b))) => wire::data_welcome(&b).map(|_| ws),
-            other => Err(Error::Protocol(format!("no data welcome: {other:?}"))),
+        match tokio::time::timeout(WELCOME_WAIT, ws.next()).await {
+            Ok(Some(Ok(Message::Binary(b)))) => wire::data_welcome(&b).map(|_| ws),
+            Ok(other) => Err(Error::Protocol(format!("no data welcome: {other:?}"))),
+            Err(_) => Err(Error::Protocol("no data welcome in time".into())),
         }
     }
 
     /// Streams `at` into `out` for as long as the pane lives, resuming by byte count across drops.
-    async fn stream(self, at: Block, out: async_channel::Sender<Output>) {
+    /// `reg` is this registration's id in `blocks`; dropping the pane (`out` closed) ends the stream
+    /// and its connection instead of leaking both.
+    async fn stream(self, at: Block, reg: u64, out: async_channel::Sender<Output>) {
         let mut count: u64 = 0;
         let mut token: Option<[u8; 16]> = None;
         let mut attempt = 0;
         let why = loop {
+            if out.is_closed() {
+                let _ = out.close();
+                break "the pane went away".to_owned();
+            }
             match self.data(&at, token.map(|t| (t, count))).await {
                 Ok((mut ws, w)) => {
+                    let mut dropped = false;
                     if token.is_none() {
                         // A new stream: it starts with a snapshot, under a new nonce.
                         count = 0;
                         if out.send(Output::Nonce(w.nonce)).await.is_err() {
-                            return;
+                            dropped = true;
                         }
                     }
                     token = Some(w.token);
-                    attempt = 0;
+                    let up = std::time::Instant::now();
                     let _ = out.send(Output::Link(LinkState::Connected)).await;
                     let mut status = None;
-                    while let Some(msg) = ws.next().await {
+                    loop {
+                        let msg = tokio::select! {
+                            m = ws.next() => m,
+                            _ = out.closed() => {
+                                dropped = true;
+                                None
+                            }
+                        };
+                        let Some(msg) = msg else { break };
                         match msg {
                             Ok(Message::Binary(b)) => {
                                 count += b.len() as u64;
                                 if out.send(Output::Bytes(b.to_vec())).await.is_err() {
-                                    let _ = ws.close(None).await;
-                                    return;
+                                    dropped = true;
+                                    break;
                                 }
                             }
                             Ok(Message::Close(f)) => {
@@ -535,6 +625,14 @@ impl Link {
                             Ok(_) => {}
                             Err(_) => break,
                         }
+                    }
+                    if dropped {
+                        let _ = ws.close(None).await;
+                        break "the pane went away".to_owned();
+                    }
+                    // As in `keep`: only a stream that lived resets the retry budget.
+                    if up.elapsed() >= STABLE {
+                        attempt = 0;
                     }
                     match wire::after_close(status) {
                         Next::End => {
@@ -568,28 +666,23 @@ impl Link {
             let wait = wire::backoff(&self.0.tuning.backoff_ms, attempt);
             tokio::time::sleep(Duration::from_millis(wait)).await;
         };
-        lock(&self.0.blocks).remove(&at.block);
+        // Only our own registration goes: a newer pane for this block keeps its.
+        {
+            let mut blocks = lock(&self.0.blocks);
+            if blocks.get(&at.block).is_some_and(|(id, _)| *id == reg) {
+                blocks.remove(&at.block);
+            }
+        }
         let _ = out.send(Output::Link(LinkState::Gone(why.clone()))).await;
         let _ = out.send(Output::Closed(why)).await;
     }
 
-    /// Our keys go in as writes, sizes as resizes. Nothing waits for Rex's answer before the next key: a held key
-    /// repeats faster than a round trip. What piled up meanwhile goes as one write. Sizes gather for
-    /// `resize_batch_ms` so a dragged split sends one resize per beat, not one per frame.
+    /// Our keys go in as writes, sizes as resizes. Writes go chunked (no one request may pass the
+    /// server's message limit, or it drops the shared control connection) and each waits its answer
+    /// before the next: `terminal.write` carries no ordering guarantee, so concurrent writes could
+    /// land swapped. Keys arriving meanwhile queue in the channel and drain as the next write.
+    /// Sizes gather for `resize_batch_ms` so a dragged split sends one resize per beat, not per frame.
     async fn input(self, at: Block, input: async_channel::Receiver<Input>) {
-        let fire = |method: &str, args: Value| {
-            let payload = json!({"session_id": at.session, "block_id": at.block, "args": args});
-            match self.ask(method, payload) {
-                Ok(answer) => {
-                    tokio::spawn(async move {
-                        if let Ok(Err(e)) = answer.await {
-                            log::warn!("Rex input failed: {e}");
-                        }
-                    });
-                }
-                Err(e) => log::warn!("Rex input failed: {e}"),
-            }
-        };
         let batch = Duration::from_millis(self.0.tuning.resize_batch_ms);
         // The size we last asked for (sent again whenever we claim the block back), and when a gathered one goes.
         let mut last: Option<Value> = None;
@@ -600,7 +693,8 @@ impl Link {
                     Ok(i) => i.ok(),
                     Err(_) => {
                         if let Some(args) = &last {
-                            fire("com.superlogical.terminal.resize", args.clone());
+                            self.fire(&at, "com.superlogical.terminal.resize", args.clone())
+                                .await;
                         }
                         due = None;
                         continue;
@@ -641,13 +735,33 @@ impl Link {
                 }
                 next = input.try_recv().ok();
             }
-            if !keys.is_empty() {
-                // Rex's write takes text; our encoded keys and pastes are UTF-8 already.
-                fire(
+            // Rex's write takes text; our encoded keys and pastes are UTF-8 already. 8 KiB chunks:
+            // JSON escaping can grow a chunk several-fold, and the server only promises ≥64 KiB.
+            for chunk in keys.chunks(8192) {
+                self.fire(
+                    &at,
                     "com.superlogical.terminal.write",
-                    json!({"data": String::from_utf8_lossy(&keys)}),
-                );
+                    json!({"data": String::from_utf8_lossy(chunk)}),
+                )
+                .await;
             }
+        }
+    }
+
+    /// Sends one block call and waits (boundedly) for its answer, logging failure. Awaiting is the
+    /// ordering guarantee: the next call is not sent until this one has been answered.
+    async fn fire(&self, at: &Block, method: &str, args: Value) {
+        let payload = json!({"session_id": at.session, "block_id": at.block, "args": args});
+        match self.ask(method, payload) {
+            Ok(answer) => {
+                match tokio::time::timeout(Duration::from_secs(30), answer).await {
+                    Ok(Ok(Ok(_))) => {}
+                    Ok(Ok(Err(e))) => log::warn!("Rex input failed: {e}"),
+                    Ok(Err(_)) => log::warn!("Rex input failed: connection closed"),
+                    Err(_) => log::warn!("Rex input failed: no answer in time"),
+                }
+            }
+            Err(e) => log::warn!("Rex input failed: {e}"),
         }
     }
 }
@@ -750,8 +864,9 @@ pub fn open(
     let (place, at) = runtime()?.block_on(setup(&link, name, on, cols, rows))?;
     let (out_tx, out_rx) = async_channel::unbounded();
     let (in_tx, in_rx) = async_channel::unbounded::<Input>();
-    lock(&link.0.blocks).insert(at.block.clone(), out_tx.clone());
-    runtime()?.spawn(link.clone().stream(at.clone(), out_tx));
+    let reg = link.0.next.fetch_add(1, Ordering::Relaxed) + 1;
+    lock(&link.0.blocks).insert(at.block.clone(), (reg, out_tx.clone()));
+    runtime()?.spawn(link.clone().stream(at.clone(), reg, out_tx));
     runtime()?.spawn(link.clone().input(at.clone(), in_rx));
     Ok(Pane {
         input: in_tx,

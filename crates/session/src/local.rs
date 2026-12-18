@@ -246,24 +246,69 @@ pub fn open(
     let master = pair.master;
     let looks = out_tx.clone();
 
+    // Reader, waiter and merger: exit is reported when the child dies, even if a grandchild still
+    // holds the PTY open (reader EOF alone would wait for it forever).
+    enum FromPty {
+        Bytes(Vec<u8>),
+        Eof,
+        Exited(Option<i32>),
+    }
+    let (ptx, prx) = std::sync::mpsc::channel::<FromPty>();
+    let read_tx = ptx.clone();
     std::thread::Builder::new()
         .name("seesaw-pty-read".into())
         .spawn(move || {
             let mut buf = vec![0u8; 64 * 1024];
             loop {
                 match reader.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
+                    Ok(0) | Err(_) => {
+                        let _ = read_tx.send(FromPty::Eof);
+                        return;
+                    }
                     Ok(n) => {
-                        if out_tx
-                            .send_blocking(Output::Bytes(buf[..n].to_vec()))
-                            .is_err()
-                        {
+                        if read_tx.send(FromPty::Bytes(buf[..n].to_vec())).is_err() {
                             return;
                         }
                     }
                 }
             }
+        })?;
+    std::thread::Builder::new()
+        .name("seesaw-pty-wait".into())
+        .spawn(move || {
             let code = child.wait().ok().map(|s| s.exit_code() as i32);
+            let _ = ptx.send(FromPty::Exited(code));
+        })?;
+    std::thread::Builder::new()
+        .name("seesaw-pty-out".into())
+        .spawn(move || {
+            let mut code = None;
+            'merge: loop {
+                match prx.recv() {
+                    Ok(FromPty::Bytes(b)) => {
+                        if out_tx.send_blocking(Output::Bytes(b)).is_err() {
+                            return;
+                        }
+                    }
+                    Ok(FromPty::Eof) => continue,
+                    Ok(FromPty::Exited(c)) => {
+                        code = c;
+                        // Bytes the reader already queued go out before the exit does.
+                        loop {
+                            match prx.try_recv() {
+                                Ok(FromPty::Bytes(b)) => {
+                                    if out_tx.send_blocking(Output::Bytes(b)).is_err() {
+                                        return;
+                                    }
+                                }
+                                Ok(_) => continue,
+                                Err(_) => break 'merge,
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
             let _ = out_tx.send_blocking(Output::Exited(code));
             let _ = out_tx.send_blocking(Output::Closed("the program ended".into()));
         })?;
@@ -283,8 +328,11 @@ pub fn open(
                         .resize(PtySize {
                             rows,
                             cols,
-                            pixel_width: cols * cell_w,
-                            pixel_height: rows * cell_h,
+                            // u32 math, saturated: u16 products overflow past 65535px panes.
+                            pixel_width: (u32::from(cols) * u32::from(cell_w))
+                                .min(u32::from(u16::MAX)) as u16,
+                            pixel_height: (u32::from(rows) * u32::from(cell_h))
+                                .min(u32::from(u16::MAX)) as u16,
                         })
                         .is_ok(),
                     // A local shell has no other client to take it back from.
