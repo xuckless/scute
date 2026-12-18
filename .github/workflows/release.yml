@@ -51,20 +51,6 @@ jobs:
             libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev libxcb1-dev libvulkan-dev mesa-vulkan-drivers \
             libfuse2t64 file
 
-      # The universal app is two release builds; the image's other Xcodes and simulators leave too little room for
-      # the dmg. Keep the selected Xcode, drop the rest.
-      - name: Free disk space
-        if: matrix.name == 'macos'
-        run: |
-          df -h /
-          keep=$(cd "$(xcode-select -p)/../.." && pwd -P)
-          for x in /Applications/Xcode*.app; do
-            [ "$(cd "$x" && pwd -P)" = "$keep" ] || sudo rm -rf "$x"
-          done
-          xcrun simctl runtime delete all || true
-          sudo rm -rf "$HOME/Library/Android" /usr/local/share/dotnet "$HOME/.dotnet" || true
-          df -h /
-
       - name: Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 

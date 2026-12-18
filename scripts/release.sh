@@ -24,6 +24,15 @@ universal_scee() {
     target/aarch64-apple-darwin/release/scee target/x86_64-apple-darwin/release/scee
 }
 
+# The Mac's dmg, made here: cargo parallax's leaves hdiutil to guess the image's size, and the guess is too small
+# for a universal app ("No space left on device"). Twice the app's size is room enough before compression.
+mac_dmg() {
+  (cd crates/app && cargo parallax build macos --release)
+  app=target/parallax/macos/scute/Scute.app
+  hdiutil create -volname Scute -srcfolder "$app" -size "$(( $(du -sm "$app" | cut -f1) * 2 + 20 ))m" -ov \
+    -format UDZO target/parallax/macos/scute/Scute.dmg
+}
+
 # What each OS makes: the build of the archive's binaries and where they land (`bins`: scute, then scee), its
 # installers, run from `dir` (cargo parallax packs one binary, so `scee` rides in the archive), the kinds of file
 # they leave under target/, what else the archive carries (Linux: what scripts/install.sh needs to put the launcher
@@ -36,7 +45,7 @@ case "$(uname -s)" in
           archive=tar.gz ;;
   Darwin) build=universal_scee; triple=universal-apple-darwin
           bins="target/parallax/macos/scute/Scute.app/Contents/MacOS/scute target/universal-apple-darwin/release/scee"
-          dir=crates/app; installers="cargo parallax package macos"; kinds="dmg"
+          dir=.; installers=mac_dmg; kinds="dmg"
           extra=""; archive=tar.gz ;;
   MINGW*|MSYS*|CYGWIN*)
           build="cargo build --release --locked -p scute -p scee"; bins="target/release/scute.exe target/release/scee.exe"
