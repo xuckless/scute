@@ -213,6 +213,11 @@ pub fn clock(s: f64) -> String {
     }
 }
 
+/// Parse bounds: a ≤2 MB file can still name 50k columns × 20k rows, which resizing every row to the
+/// header width turns into gigabytes. Tables are truncated to these caps at parse.
+const MAX_COLS: usize = 128;
+const MAX_ROWS: usize = 4096;
+
 /// A table: a header row and the rows under it, every row as wide as the header.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Table {
@@ -254,9 +259,12 @@ impl Table {
             }
             out
         });
-        let head = lines.next().unwrap_or_default();
+        let mut head = lines.next().unwrap_or_default();
+        head.truncate(MAX_COLS);
         let rows = lines
+            .take(MAX_ROWS)
             .map(|mut r| {
+                r.truncate(head.len());
                 r.resize(head.len(), String::new());
                 r
             })
@@ -274,13 +282,13 @@ impl Table {
             match item {
                 serde_json::Value::Object(o) => {
                     for k in o.keys() {
-                        if !head.contains(k) {
+                        if head.len() < MAX_COLS && !head.contains(k) {
                             head.push(k.clone());
                         }
                     }
                 }
                 serde_json::Value::Array(a) => {
-                    for i in head.len()..a.len() {
+                    for i in head.len()..a.len().min(MAX_COLS) {
                         head.push((i + 1).to_string());
                     }
                 }
@@ -290,6 +298,7 @@ impl Table {
         let width = head.len().max(1);
         let rows = items
             .iter()
+            .take(MAX_ROWS)
             .map(|item| {
                 let mut r: Vec<String> = match item {
                     serde_json::Value::Object(o) => head
@@ -299,6 +308,7 @@ impl Table {
                     serde_json::Value::Array(a) => a.iter().map(cell).collect(),
                     v => vec![cell(v)],
                 };
+                r.truncate(width);
                 r.resize(width, String::new());
                 r
             })
@@ -313,11 +323,18 @@ impl Table {
         let Some(i) = self.head.iter().position(|h| h.eq_ignore_ascii_case(name)) else {
             return;
         };
-        let num = |s: &str| s.trim().parse::<f64>().ok();
+        // One rule for the whole column, decided once: per-pair numeric/text mixing is intransitive
+        // ("2" < "10" numerically, "10" < "1a" < "2" as text) and std sort may panic on it.
+        let numeric_col = self.rows.iter().all(|r| {
+            r.get(i)
+                .is_some_and(|c| c.trim().parse::<f64>().is_ok_and(f64::is_finite))
+        });
         self.rows.sort_by(|a, b| {
-            let order = match (num(&a[i]), num(&b[i])) {
-                (Some(x), Some(y)) => x.total_cmp(&y),
-                _ => a[i].to_lowercase().cmp(&b[i].to_lowercase()),
+            let sa = a.get(i).map_or("", String::as_str);
+            let sb = b.get(i).map_or("", String::as_str);
+            let order = match numeric_col {
+                true => sa.trim().parse::<f64>().unwrap_or(0.0).total_cmp(&sb.trim().parse().unwrap_or(0.0)),
+                false => sa.to_lowercase().cmp(&sb.to_lowercase()),
             };
             match down {
                 true => order.reverse(),
@@ -331,7 +348,10 @@ impl Table {
         (0..self.head.len())
             .filter(|&i| {
                 !self.rows.is_empty()
-                    && self.rows.iter().all(|r| r[i].trim().parse::<f64>().is_ok())
+                    && self.rows.iter().all(|r| {
+                        r.get(i)
+                            .is_some_and(|c| c.trim().parse::<f64>().is_ok_and(f64::is_finite))
+                    })
             })
             .collect()
     }
@@ -608,5 +628,35 @@ mod tests {
             assert_eq!(got, *order, "{by}");
         }
         assert_eq!(Table::parse(text).numeric(), vec![1]);
+    }
+
+    #[test]
+    fn tables_are_capped_and_ragged_rows_are_safe() {
+        // A header wider than the cap truncates, and every row matches it.
+        let wide = format!("{}\n1,2\n", (0..1000).map(|i| i.to_string()).collect::<Vec<_>>().join(","));
+        let t = Table::parse(&wide);
+        assert_eq!(t.head.len(), MAX_COLS);
+        assert!(t.rows.iter().all(|r| r.len() == MAX_COLS));
+        // More rows than the cap keeps the first MAX_ROWS.
+        let tall = format!("a\n{}", "1\n".repeat(MAX_ROWS + 5));
+        assert_eq!(Table::parse(&tall).rows.len(), MAX_ROWS);
+        // Hand-built ragged rows: sort/numeric read missing cells as absent, never panic.
+        let mut ragged = Table {
+            head: words("a b c"),
+            rows: vec![words("2"), words("10 5"), vec![]],
+        };
+        ragged.sort("c");
+        ragged.sort("-a");
+        assert_eq!(ragged.numeric(), Vec::<usize>::new());
+        // Mixed numeric/text column sorts as one text column (no intransitive comparator).
+        let mut mixed = Table::parse("v\n2\n10\n1a\n");
+        mixed.sort("v");
+        let got: Vec<&str> = mixed.rows.iter().map(|r| r[0].as_str()).collect();
+        assert_eq!(got, vec!["10", "1a", "2"]);
+        // inf/NaN parse as f64 but are not drawable numbers.
+        let t = Table::parse("v\ninf\n1\n");
+        assert_eq!(t.numeric(), Vec::<usize>::new());
+        let t = Table::parse("v\nNaN\n1\n");
+        assert_eq!(t.numeric(), Vec::<usize>::new());
     }
 }
