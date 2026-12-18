@@ -8,9 +8,9 @@ use crate::live::{self, Live};
 use crate::look::{Look, Screen, hsla};
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
-    AnyElement, AnyView, App, BorrowAppContext as _, CornerShape, Global, InteractiveElement,
-    IntoElement, ObjectFit, ParentElement, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage as _, div, img,
+    AnyElement, AnyView, App, BorrowAppContext as _, CornerShape, Div, Global, InteractiveElement,
+    IntoElement, ObjectFit, ParentElement, SharedString, Stateful, StatefulInteractiveElement,
+    Styled, StyledImage as _, div, img,
 };
 use parallax::icons::icon;
 use scute_kit::{self as kit, Answer};
@@ -334,6 +334,46 @@ pub enum Cards<'a> {
     Agents,
 }
 
+/// One row among the settings pane's own (`Settings::row`): its icon, its name in the names column (`label`, grid),
+/// then what the caller adds (state, a button). Recommendations and Updates draw theirs with it.
+pub fn line(
+    look: &Look,
+    label: f32,
+    id: SharedString,
+    glyph: AnyElement,
+    text: SharedString,
+) -> Stateful<Div> {
+    let (g, r) = (|n: f32| look.g(n), &look.roles);
+    div()
+        .id(id)
+        .min_h(g(9.))
+        .pl(g(3.))
+        .pr(g(2.))
+        .flex()
+        .items_center()
+        .gap(g(2.))
+        .rounded(g(2.))
+        .corner_shape(CornerShape::Continuous)
+        .hover(|d| d.bg(look.wash(0.04)))
+        .child(
+            div()
+                .flex_none()
+                .size(g(4.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(glyph),
+        )
+        .child(
+            div()
+                .w(g(label))
+                .flex_none()
+                .truncate()
+                .text_color(hsla(r.ink))
+                .child(text),
+        )
+}
+
 /// Recommendations' rows: each tool (or agents) with its icon, name, state and its one button; then "Set up all"
 /// under the tools, or how the job under way is going. Help shows on hover. `label` is the settings' names column
 /// for the window's room (`Settings::label`, grid).
@@ -350,8 +390,6 @@ pub fn recommendations(
     let shell = live::design(cx).shell.clone();
     let words = &shell.card;
     let r = &look.roles;
-    // The settings pane's own row (`Settings::row`) and value ground (`controls::well`): these sit among its rows.
-    let g = |n: f32| look.g(n);
     let card = cx
         .try_global::<Offers>()
         .map_or(Card::Quiet, |o| o.card.clone());
@@ -373,34 +411,7 @@ pub fn recommendations(
         })
     };
     let line = |id: SharedString, glyph: AnyElement, text: SharedString| {
-        div()
-            .id(id)
-            .min_h(g(9.))
-            .pl(g(3.))
-            .pr(g(2.))
-            .flex()
-            .items_center()
-            .gap(g(2.))
-            .rounded(g(2.))
-            .corner_shape(CornerShape::Continuous)
-            .hover(|d| d.bg(look.wash(0.04)))
-            .child(
-                div()
-                    .flex_none()
-                    .size(g(4.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(glyph),
-            )
-            .child(
-                div()
-                    .w(g(label))
-                    .flex_none()
-                    .truncate()
-                    .text_color(hsla(r.ink))
-                    .child(text),
-            )
+        line(look, label, id, glyph, text)
     };
     // Each row as (id, icon, name, help, state, its button: words, whether it is the main one, the job it runs).
     type Facts = (

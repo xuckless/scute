@@ -349,6 +349,7 @@ pub struct Ui {
     pub splits: Splits,
     pub notify: Notify,
     pub toast: ToastUi,
+    pub update: UpdateUi,
     pub restore: Restore,
     pub settings: SettingsUi,
     pub scroll: Scroll,
@@ -933,6 +934,41 @@ pub struct Restore {
     pub tabs: bool,
     /// The window, its tabs and folders are looked at this often, and saved if they changed, while it is in front (ms), besides on every change.
     pub every: u64,
+}
+
+/// Scute's own updates: a quiet check at start, and the Updates section in Settings. Nothing updates without a click.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateUi {
+    /// Whether each start asks GitHub for a newer release.
+    pub check: bool,
+    /// The GitHub repository releases come from (`owner/name`).
+    pub repo: String,
+    pub words: UpdateWords,
+}
+
+/// What the Updates section says; `{version}` is a release's version, `{why}` a failure in words.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateWords {
+    /// The row's name: the version running.
+    pub have: String,
+    /// Not asked yet this run.
+    pub unchecked: String,
+    pub checking: String,
+    pub current: String,
+    /// A newer release is out.
+    pub out: String,
+    pub updating: String,
+    /// Installed; the new one runs from the next start.
+    pub updated: String,
+    pub failed: String,
+    /// The buttons.
+    pub check_now: String,
+    pub update: String,
+    /// The button for a copy the system's packages own: the release page.
+    pub page: String,
+    pub restart: String,
 }
 
 /// How Scute talks to Rex (`crates/session`).

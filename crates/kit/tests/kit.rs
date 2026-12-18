@@ -363,3 +363,44 @@ fn which_in(path: &Option<std::ffi::OsString>, name: &str) -> bool {
     path.as_ref()
         .is_some_and(|p| std::env::split_paths(p).any(|d| d.join(name).is_file()))
 }
+
+#[test]
+fn updates_compare_versions_and_know_how_a_copy_came() {
+    use scute_kit::update::{How, how, newer};
+    // (running, out, out is newer).
+    for (have, out, want) in [
+        ("1.0.0", "1.0.1", true),
+        ("1.0.1", "1.0.1", false),
+        ("1.9.2", "1.10.0", true),
+        ("2.0.0", "1.99.99", false),
+        ("1.0", "1.0.1", true),
+    ] {
+        assert_eq!(newer(have, out), want, "{have} -> {out}");
+    }
+    let home = Path::new("/home/me");
+    let scripted = match std::env::consts::OS {
+        "macos" => "/home/me/Applications/Scute.app/Contents/MacOS/scute",
+        _ => "/home/me/.local/bin/scute",
+    };
+    let page = match std::env::consts::OS {
+        "linux" | "macos" => How::Script,
+        _ => How::Page,
+    };
+    // (where it runs from, $APPIMAGE, how it updates).
+    let rows: [(&str, Option<&str>, How); 3] = [
+        (scripted, None, page),
+        ("/usr/bin/scute", None, How::Page),
+        (
+            "/tmp/.mount_x/usr/bin/scute",
+            Some("/home/me/Apps/Scute.AppImage"),
+            How::AppImage("/home/me/Apps/Scute.AppImage".into()),
+        ),
+    ];
+    for (exe, appimage, want) in rows {
+        assert_eq!(
+            how(Path::new(exe), Some(home), appimage.map(Into::into)),
+            want,
+            "{exe}"
+        );
+    }
+}

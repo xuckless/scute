@@ -3,6 +3,15 @@
 All notable changes are here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Updates: each start asks GitHub, quietly, whether a newer Scute is out, and says so in a short note. Settings,
+  Updates shows the version you have and what is out, with one button: Update (where the install script or an
+  AppImage put Scute), or the release page (packages the system owns), then Restart. Nothing updates by itself; "Check
+  at start" turns the check off.
+
 ## [1.0.1] - 2026-12-18
 
 ### Added

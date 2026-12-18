@@ -1,6 +1,6 @@
 [package]
 name = "scute-kit"
-description = "Scute's shell kit: what a host has, installing Starship and Sheldon, and one-click agent setup"
+description = "Scute's shell kit (what a host has, installing Starship and Sheldon, one-click agent setup) and its own updates"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

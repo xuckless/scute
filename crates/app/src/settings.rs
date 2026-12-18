@@ -2279,6 +2279,9 @@ impl Render for Settings {
                         cx,
                     ));
                 }
+                if shown == Some(crate::update::UPDATES) {
+                    body.extend(crate::update::rows(&look, self.label(), cx));
+                }
                 if shown == Some(crate::card::RECOMMEND) {
                     let every: Vec<String> = (live::design(cx).shell.recommend.iter())
                         .map(|r| r.tool.clone())

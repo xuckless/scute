@@ -10,12 +10,16 @@
     {"path": "terminal", "name": "Terminal", "icon": "terminal", "also": ["ui/prompt", "ui/cursor", "ui/scroll", "ui/mouse", "ui/links", "ui/find", "ui/paste", "ui/keyboard", "ui/pictures", "ui/inlay", "ui/restore"]},
     {"path": "recommend", "name": "Recommendations", "icon": "package"},
     {"path": "shell", "name": "Shell and sessions", "icon": "sessions", "also": ["ui/rex", "ui/notify", "ui/toast"]},
+    {"path": "ui/update", "name": "Updates", "icon": "again"},
     {"path": "ui/motion", "name": "Motion", "icon": "pulse"},
     {"path": "commands", "name": "Commands", "icon": "code"},
     {"path": "trust", "name": "Trust", "icon": "globe"},
     {"path": "ui", "name": "Interface", "icon": "sliders", "also": ["ui/window", "ui/bar", "ui/menu", "ui/palette", "ui/frost", "ui/wash", "ui/controls", "ui/programs", "ui/derive", "ui/actions", "icons"]}
   ],
   "paths": [
+    ["ui/update/check", {"name": "Check at start", "help": "Asks GitHub for a newer release each time Scute starts; nothing installs without your click"}],
+    ["ui/update/repo", {"name": "Releases from", "help": "The GitHub repository, as owner/name"}],
+    ["ui/update/words", {"map": true, "name": "Words"}],
     ["ui/toast", {"name": "Short notes", "help": "The small note that shows for a moment, such as Copied"}],
     ["ui/toast/ms", {"name": "Shows for", "unit": "ms", "min": 500, "max": 10000, "step": 100}],
     ["ui/toast/corner", {"name": "Corner", "choices": ["topLeft", "topRight", "bottomLeft", "bottomRight"], "labels": {"topLeft": "Top left", "topRight": "Top right", "bottomLeft": "Bottom left", "bottomRight": "Bottom right"}}],

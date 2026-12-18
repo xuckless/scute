@@ -24,4 +24,5 @@ pub mod settings;
 pub mod shell;
 pub mod sprites;
 pub mod toast;
+pub mod update;
 pub mod wallpaper;

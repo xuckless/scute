@@ -200,6 +200,7 @@ const STARSHIP: &str = "starship";
 /// How long the first fetch of the plugins may take (a slow link, a stalled one); then it is told as failed.
 const FETCH_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 pub use scute_config::store::{data_dir, state_dir};
+pub mod update;
 const DOWNLOADS: &str = "downloads";
 const VERSION: &str = ".version";
 const NU_AUTOLOAD: &str = "nushell/vendor/autoload";
@@ -531,16 +532,7 @@ pub fn install_tool(tool: &Tool, data: &Path) -> std::io::Result<()> {
         return Err(io(format!("{} ends in no file name", asset.url)));
     }
     let archive = unpack.join(base);
-    let fetched = Command::new("curl")
-        .args(["-fsSL", "--proto", "=https", "--proto-redir", "=https"])
-        .args(["--max-time", "600", "--max-filesize", "536870912"])
-        .arg("-o")
-        .arg(&archive)
-        .arg(&asset.url)
-        .status()?;
-    if !fetched.success() {
-        return Err(io(format!("could not download {}", asset.url)));
-    }
+    download(&asset.url, &archive)?;
     check_hash(&archive, &asset.sha256, &asset.url)?;
     if !Command::new("tar")
         .arg("-xf")
@@ -574,6 +566,21 @@ pub fn install_tool(tool: &Tool, data: &Path) -> std::io::Result<()> {
 
 /// Fails unless the file at `path` hashes to `want` (sha256, lowercase hex). Hashed as it streams, never whole in
 /// memory; a file that doesn't match is deleted with its folder.
+/// Downloads `url` to `to` over HTTPS only (redirects too), giving up past ten minutes or 512 MiB.
+fn download(url: &str, to: &Path) -> std::io::Result<()> {
+    let fetched = Command::new("curl")
+        .args(["-fsSL", "--proto", "=https", "--proto-redir", "=https"])
+        .args(["--max-time", "600", "--max-filesize", "536870912"])
+        .arg("-o")
+        .arg(to)
+        .arg(url)
+        .status()?;
+    match fetched.success() {
+        true => Ok(()),
+        false => Err(io(format!("could not download {url}"))),
+    }
+}
+
 fn check_hash(path: &Path, want: &str, url: &str) -> std::io::Result<()> {
     use sha2::Digest;
     use std::io::Read as _;
