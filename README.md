@@ -9,20 +9,37 @@ command that made it, so the command line stays the record of what happened.
 
 The whole interface is data (JSON), and you can edit it while the app runs.
 
-Linux and macOS are the targets from the start. Windows builds in CI, but nobody has run it on real hardware yet.
+Linux is where it is made and used every day. The macOS and Windows builds come from the same release, but nobody has
+run them on real hardware yet.
 
 ## Install
 
-On Linux (x86-64) and macOS, for you alone, no sudo; every file is checked against the release's `SHA256SUMS` first:
+For you alone, no sudo or admin; every file is checked against the release's `SHA256SUMS` before anything is installed.
+
+Linux (x86-64) and macOS (Apple silicon and Intel):
 
 ```sh
 curl -fsSL https://github.com/xuckless/scute/releases/latest/download/install.sh | sh
 curl -fsSL https://github.com/xuckless/scute/releases/latest/download/install.sh | sh -s -- --uninstall
 ```
 
-Packages for each release are on the releases page: a `.deb`, an AppImage and a portable archive on Linux, a `.dmg` and an archive on
-macOS, an installer on Windows. The archives (and so the install script) carry `scee` next to `scute`; the `.dmg`
-and the Windows installer hold the app alone for now.
+Linux gets `scute` and `scee` in `~/.local/bin` with the launcher entry and icons; macOS gets `Scute.app` in
+`~/Applications` and both commands in `~/.local/bin`.
+
+Windows (x86-64), in PowerShell:
+
+```powershell
+irm https://github.com/xuckless/scute/releases/latest/download/install.ps1 | iex
+& ([scriptblock]::Create((irm https://github.com/xuckless/scute/releases/latest/download/install.ps1))) -Uninstall
+```
+
+That puts `scute` and `scee` in `%LOCALAPPDATA%\Programs\scute`, on your PATH, with a Start menu entry.
+`SCUTE_VERSION=1.0.0` (on Windows `$env:SCUTE_VERSION`) picks a release instead of the newest. Your settings are left
+alone on uninstall.
+
+The [releases page](https://github.com/xuckless/scute/releases) also has packages: a `.deb`, an AppImage and an archive
+on Linux, a universal `.dmg` and an archive on macOS, a setup `.exe`, an `.msi` and a zip on Windows. The archives (and
+so the install scripts) carry `scee` next to `scute`; the `.dmg` and the Windows installers hold the app alone for now.
 
 From a build you made yourself, on Linux:
 
@@ -74,6 +91,10 @@ icons and licences (it needs `cargo install cargo-packager --locked`; the AppIma
 The files go to `target/release`. `cargo parallax package windows|macos`, run in `crates/app`, makes the others; it
 reads `crates/app/parallax.toml`.
 
+`scripts/release.sh` makes this machine's packages and archive in `target/dist` with a `SHA256SUMS`;
+`scripts/release.sh all` takes the other platforms' files from the release workflow's last run. Pushing a `v*` tag runs
+that workflow on Linux, macOS (one universal build) and Windows, and it leaves a draft release to check and publish.
+
 ## scee
 
 `scee` asks Scute to show something right here, in the scrollback:
@@ -88,6 +109,14 @@ scee photo.jpg --cols 80
 A picture or film is shown by its extension; any other web address is a page. `scee` only prints a short escape
 sequence and leaves blank rows, so it is safe to run anywhere: in a terminal that doesn't understand it you get
 the blank rows. It is small and has no window code, so it also runs on the hosts you log in to.
+
+## Your shell
+
+Scute marks prompts (OSC 133) for zsh, bash, fish and nushell through its own startup files, and never edits your
+dotfiles. "Recommendations" in the settings sets up [Starship](https://starship.rs) and
+[Sheldon](https://sheldon.cli.rs) in one click, each download pinned and checked: a faster stand-in for Oh My Zsh, with
+a prompt that can look like its agnoster theme. Fish and nushell get the prompt but no plugins yet; Windows has no
+shell integration yet.
 
 ## Settings
 

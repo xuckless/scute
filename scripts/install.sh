@@ -3,7 +3,7 @@
 #   curl -fsSL https://github.com/xuckless/scute/releases/latest/download/install.sh | sh
 #   ... | sh -s -- --uninstall        takes it away again (your config folder is left alone)
 # SCUTE_VERSION=1.2.3 picks a release (default: the newest). Every file is checked against the release's SHA256SUMS
-# before anything is installed. Windows: run the .exe installer from the release page instead.
+# before anything is installed. Windows: scripts/install.ps1.
 set -eu
 repo=${SCUTE_REPO:-xuckless/scute}
 version=${SCUTE_VERSION:-}

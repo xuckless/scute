@@ -3,6 +3,13 @@
 All notable changes are here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `install.ps1` installs Scute on Windows for one person (no admin), checked against `SHA256SUMS`:
+  `irm https://github.com/xuckless/scute/releases/latest/download/install.ps1 | iex`.
+
 ## [1.0.0] - 2026-12-18
 
 The first release. Scute was called Seesaw while it was made: its config, data, state and cache folders move to their

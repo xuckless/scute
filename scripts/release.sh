@@ -72,8 +72,8 @@ here() {
   cp -R licenses "$stage/licenses"
   # shellcheck disable=SC2086
   for f in $extra; do mkdir -p "$stage/$(dirname "$f")" && cp -R "$f" "$stage/$f"; done
-  # The installer rides along, so the newest release also serves `.../releases/latest/download/install.sh`.
-  cp scripts/install.sh "$dist/"
+  # The installers ride along, so the newest release also serves `.../releases/latest/download/install.sh` (and .ps1).
+  cp scripts/install.sh scripts/install.ps1 "$dist/"
   case $archive in
     tar.gz) tar -C target/release -czf "$dist/$name.tar.gz" "$name" ;;
     zip)    (cd target/release && 7z a -tzip -bso0 "../../$dist/$name.zip" "$name") ;;
