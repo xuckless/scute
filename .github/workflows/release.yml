@@ -26,8 +26,8 @@ jobs:
       matrix:
         include:
           - { name: linux, os: ubuntu-24.04 }
-          - { name: macos-arm64, os: macos-15 }
-          - { name: macos-x86_64, os: macos-15-intel }
+          # One Mac builds the universal app (arm64 and x86_64).
+          - { name: macos, os: macos-15 }
           - { name: windows, os: windows-2025 }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

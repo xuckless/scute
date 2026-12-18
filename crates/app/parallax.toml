@@ -5,6 +5,10 @@ id = "cc.skink.Scute"
 # Drawn by scripts/brand.py.
 icon = "../../packaging/linux/icons/cc.skink.Scute.svg"
 
+# One universal app for every Mac (Parallax builds arm64 alone unless told).
+[macos]
+archs = ["arm64", "x86_64"]
+
 [shot]
 size = [1180, 760]
 scale = 2

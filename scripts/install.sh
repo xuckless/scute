@@ -27,8 +27,7 @@ fi
 # Which build fits this computer: one row per system and machine we release for.
 case "$(uname -s) $(uname -m)" in
   "Linux x86_64")              triple=x86_64-unknown-linux-gnu ;;
-  "Darwin arm64")              triple=aarch64-apple-darwin ;;
-  "Darwin x86_64")             triple=x86_64-apple-darwin ;;
+  "Darwin arm64"|"Darwin x86_64") triple=universal-apple-darwin ;;
   *) die "no build for $(uname -s) $(uname -m) yet: https://github.com/$repo/releases" ;;
 esac
 
