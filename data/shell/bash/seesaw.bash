@@ -13,8 +13,22 @@ fi
 _seesaw_marks=1
 _seesaw_ran=
 
-# Seesaw's own setup (Starship from Seesaw's data folder; Sheldon's plugins are zsh only): after the person's files so it wins.
-if [[ $SEESAW_KIT == 1 ]]; then
+# Seesaw's folder: this file sits in <root>/shell/bash, `see` in <root>/bin and the shell setup (Starship, switched on in
+# the app while kit/on exists; Sheldon's plugins are zsh only) in <root>/kit. Found from here, so a shell Seesaw didn't
+# start (Rex's, or `see --init bash` in an rc file) gets the same. Loaded after the person's files so it wins; our
+# folders go first in PATH again because a .bashrc that builds PATH from scratch (or macOS's path_helper) drops them.
+_seesaw_root=${BASH_SOURCE[0]%/*/*/*}
+_seesaw_kit=$_seesaw_root/kit
+for _seesaw_d in "$_seesaw_kit/bin" "$_seesaw_root/bin"; do
+  [[ -d $_seesaw_d ]] || continue
+  [[ $_seesaw_d == "$_seesaw_kit/bin" && ! -e $_seesaw_kit/on ]] && continue
+  _seesaw_p=":$PATH:"
+  _seesaw_p=${_seesaw_p//":$_seesaw_d:"/:}
+  PATH=$_seesaw_d${_seesaw_p%:}
+done
+unset _seesaw_d _seesaw_p
+if [[ -e $_seesaw_kit/on ]]; then
+  export STARSHIP_CONFIG=$_seesaw_kit/starship.toml SHELDON_CONFIG_DIR=$_seesaw_kit/sheldon SHELDON_DATA_DIR=$_seesaw_kit/sheldon-data
   command -v starship >/dev/null && eval "$(starship init bash)"
 fi
 

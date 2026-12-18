@@ -13,6 +13,7 @@ sha2 = "0.10"
 
 [dev-dependencies]
 portable-pty = "0.9.0"
+seesaw-session = { path = "../session" }
 seesaw-vt = { path = "../vt" }
 
 [lints]

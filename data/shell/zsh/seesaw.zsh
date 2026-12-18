@@ -32,6 +32,7 @@ _seesaw_precmd() {
   _seesaw_url $PWD
   builtin print -n -- $'\e]7;file://'"${HOST}${REPLY}"$'\a'
   builtin print -Pn -- $'\e]2;%~\a'
+  [[ -n $_seesaw_ps1 ]] && PS1=$_seesaw_ps1 RPS1=$_seesaw_rps1
   # Themes may rewrite the prompt before each one: mark it again whenever the marks are gone.
   [[ $PS1 == *$'\e]133;A'* ]] || PS1=$'%{\e]133;A;redraw=1\a%}'"$PS1"$'%{\e]133;B\a%}'
 }
@@ -43,19 +44,36 @@ _seesaw_preexec() {
   builtin print -rn -- $'\e]2;'"${1//[[:cntrl:]]/ }"$'\a'
 }
 
-# Seesaw's own shell setup (Starship and Sheldon in Seesaw's data folder, switched on in the app): loaded after the
-# person's own files so it wins, before our marks so they wrap its prompt.
+# Seesaw's folder (named without resolving links, as Seesaw puts it in PATH): this file sits in <root>/shell/zsh, `see` in <root>/bin and the shell setup (Starship and Sheldon's
+# plugins, switched on in the app while kit/on exists) in <root>/kit. Found from here, so a shell Seesaw didn't start
+# (Rex's, or `see --init zsh` in an rc file) gets the same.
+typeset -g _seesaw_root=${${(%):-%x}:a:h:h:h}
+
+# Loaded after the person's own files so it wins, before our marks so they wrap its prompt. Our folders go first in PATH
+# again here: /etc/zprofile's path_helper (macOS) and a .zshrc that builds PATH from scratch move or drop them. The
+# plugins come from the file `sheldon source` wrote when they were installed: nothing is fetched or run per shell.
 _seesaw_kit() {
-  [[ $SEESAW_KIT == 1 ]] || return 0
-  (( $+commands[sheldon] )) && eval "$(sheldon --quiet source)"
-  (( $+commands[starship] )) && eval "$(starship init zsh)"
+  local kit=$_seesaw_root/kit
+  local -a ours=($_seesaw_root/bin(N/))
+  [[ -e $kit/on ]] && ours+=($kit/bin(N/))
+  path=($ours ${path:|ours})
+  [[ -e $kit/on ]] || return 0
+  export STARSHIP_CONFIG=$kit/starship.toml SHELDON_CONFIG_DIR=$kit/sheldon SHELDON_DATA_DIR=$kit/sheldon-data
+  [[ -r $kit/sheldon/plugins.zsh ]] && source $kit/sheldon/plugins.zsh
+  # Starship sets the prompt once; a theme that rebuilds it before every prompt (Powerlevel10k, pure) would win from the
+  # second prompt on, so what Starship set is put back each time, last (`_seesaw_precmd`).
+  (( $+commands[starship] )) && eval "$(starship init zsh)" && typeset -g _seesaw_ps1=$PS1 _seesaw_rps1=$RPS1
 }
 
 # Our prompt hook runs after every other one, so it marks the prompt the theme has just built. Prompt hooks are
-# often added by .zshrc after this file runs, so the first prompt loads the kit, moves ours to the end and runs it.
+# often added by .zshrc after this file runs, so the first prompt loads the kit, runs the hooks it added (they would
+# wait for the second prompt otherwise: suggestions would not work in the first), moves ours to the end and runs it.
 _seesaw_first() {
   precmd_functions=(${precmd_functions:#_seesaw_first})
+  local -a before=($precmd_functions)
+  local hook
   _seesaw_kit
+  for hook in ${precmd_functions:|before}; do $hook; done
   precmd_functions=(${precmd_functions:#_seesaw_precmd} _seesaw_precmd)
   _seesaw_precmd
 }

@@ -3,7 +3,7 @@
 //! the shells Seesaw starts find the kit through `STARSHIP_CONFIG` and `SHELDON_CONFIG_DIR` (see `seesaw-session`
 //! `local`), and every change is undone by removing what was added.
 
-use seesaw_config::store::write_atomic;
+use seesaw_config::store::{KIT_BIN as BIN, KIT_DIR as KIT, KIT_ENV, KIT_ON as ON, write_atomic};
 use seesaw_config::{Roles, ShellKit, Tool, tool_name_ok};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -160,12 +160,14 @@ pub fn found_line(kit: &ShellKit, found: &[Kit]) -> String {
 }
 
 // Where things go, all under Seesaw's own data folder (`$XDG_DATA_HOME/seesaw`).
-const KIT: &str = "kit";
-const BIN: &str = "bin";
-const ON: &str = "on";
 const STARSHIP_TOML: &str = "starship.toml";
 const SHELDON_DIR: &str = "sheldon";
 const PLUGINS_TOML: &str = "plugins.toml";
+/// What `sheldon source` printed once the plugins were fetched: the zsh a shell loads them with, no Sheldon at its start.
+const PLUGINS_ZSH: &str = "plugins.zsh";
+const SHELDON: &str = "sheldon";
+/// How long the first fetch of the plugins may take (a slow link, a stalled one); then it is told as failed.
+const FETCH_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 pub use seesaw_config::store::{data_dir, state_dir};
 const DOWNLOADS: &str = "downloads";
 const VERSION: &str = ".version";
@@ -273,32 +275,32 @@ fn io(e: impl std::fmt::Display) -> std::io::Error {
     std::io::Error::other(e.to_string())
 }
 
-/// Runs a command to completion, killing it past `wait` (a hung helper must not wedge the card for
-/// the session). Stdout is collected (up to 16 MiB kept, the rest drained and dropped).
+/// Runs a command to completion, killing it past `wait` (a hung helper must not wedge the card for the session).
+/// What it printed on stdout and on stderr is collected (up to 16 MiB each kept, the rest drained and dropped).
 fn run_timed(
     cmd: &mut Command,
     wait: std::time::Duration,
-) -> std::io::Result<(std::process::ExitStatus, Vec<u8>)> {
-    use std::io::Read as _;
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null());
-    let mut child = cmd.spawn()?;
-    let mut stdout = child.stdout.take();
-    let reader = std::thread::spawn(move || {
-        let mut kept = Vec::new();
-        let mut buf = [0u8; 8192];
-        if let Some(out) = stdout.as_mut() {
+) -> std::io::Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {
+    fn drain(mut from: impl std::io::Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut kept = Vec::new();
+            let mut buf = [0u8; 8192];
             loop {
-                match out.read(&mut buf) {
+                match from.read(&mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(n) if kept.len() <= (16 << 20) => kept.extend_from_slice(&buf[..n]),
                     Ok(_) => {}
                 }
             }
-        }
-        kept
-    });
+            kept
+        })
+    }
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn()?;
+    let out = child.stdout.take().map(drain);
+    let err = child.stderr.take().map(drain);
     let end = std::time::Instant::now() + wait;
     let status = loop {
         match child.try_wait()? {
@@ -309,7 +311,6 @@ fn run_timed(
             None => {
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = reader.join();
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
                     "took too long, gave up",
@@ -317,7 +318,10 @@ fn run_timed(
             }
         }
     };
-    Ok((status, reader.join().unwrap_or_default()))
+    let got = |h: Option<std::thread::JoinHandle<Vec<u8>>>| {
+        h.map(|h| h.join().unwrap_or_default()).unwrap_or_default()
+    };
+    Ok((status, got(out), got(err)))
 }
 
 /// What a click on "Switch" will do, before it does it: (what, where).
@@ -352,10 +356,14 @@ pub fn install(kit: &ShellKit, roles: &Roles, data: &Path) -> std::io::Result<()
     // The kit folder exists from the first step, or an all-theirs install writes configs nowhere.
     std::fs::create_dir_all(&dir)?;
     for tool in &kit.tools {
-        // Bulk install skips a tool with no build here (a direct install still says so).
-        if matches!(have(tool, data), Have::Missing | Have::Ours { .. })
-            && tool.assets.contains_key(&platform())
-        {
+        // Bulk install skips a tool with no build here (a direct install still says so), one already at the pinned
+        // version (clicking again after a failed plugin fetch must not download the programs again) and one of theirs.
+        let wanted = match have(tool, data) {
+            Have::Missing => true,
+            Have::Ours { version } => version != tool.version,
+            Have::Theirs { .. } => false,
+        };
+        if wanted && tool.assets.contains_key(&platform()) {
             install_tool(tool, data)?;
         }
     }
@@ -365,7 +373,7 @@ pub fn install(kit: &ShellKit, roles: &Roles, data: &Path) -> std::io::Result<()
     if starship.exists() {
         let mut init = Command::new(&starship);
         init.args(["init", "nu"]);
-        let (_, script) = run_timed(&mut init, std::time::Duration::from_secs(30))?;
+        let (_, script, _) = run_timed(&mut init, std::time::Duration::from_secs(30))?;
         write_atomic(&dir.join(NU_AUTOLOAD).join("starship.nu"), &script)?;
     }
     repaint(kit, roles, data)?;
@@ -373,7 +381,53 @@ pub fn install(kit: &ShellKit, roles: &Roles, data: &Path) -> std::io::Result<()
         &dir.join(SHELDON_DIR).join(PLUGINS_TOML),
         sheldon_toml(kit).as_bytes(),
     )?;
-    switch(data, true)
+    switch(data, true)?;
+    fetch_plugins(kit, data)
+}
+
+/// Fetches the plugins and writes the zsh that loads them. Sheldon clones them at their pinned tags into its own data
+/// folder (`lock`) and prints what a shell sources (`source`), once, here, on the person's click. A shell never runs
+/// Sheldon: starting offline, without git or in a hurry costs nothing and prints nothing. Fails with Sheldon's own
+/// last line (offline, a tag gone); Starship is on by then, and clicking again tries again. The old file stays.
+fn fetch_plugins(kit: &ShellKit, data: &Path) -> std::io::Result<()> {
+    let dir = data.join(KIT);
+    let out = dir.join(SHELDON_DIR).join(PLUGINS_ZSH);
+    let Some(tool) = kit.tools.iter().find(|t| t.name == SHELDON) else {
+        return Ok(());
+    };
+    let program = match have(tool, data) {
+        Have::Ours { .. } => dir.join(BIN).join(exe(tool)),
+        Have::Theirs { path } => path,
+        Have::Missing => return Ok(()),
+    };
+    if !kit.plugins.iter().any(|p| p.on) {
+        return std::fs::remove_file(&out).or_else(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => Ok(()),
+            _ => Err(e),
+        });
+    }
+    let mut script = Vec::new();
+    for step in ["lock", "source"] {
+        let mut cmd = Command::new(&program);
+        cmd.args(["--quiet", step]);
+        for (k, v) in KIT_ENV {
+            cmd.env(k, dir.join(v));
+        }
+        let (done, printed, said) = run_timed(&mut cmd, FETCH_WAIT)?;
+        if !done.success() {
+            let said = String::from_utf8_lossy(&said);
+            let why = said.lines().rev().map(str::trim).find(|l| !l.is_empty());
+            return Err(io(format!(
+                "the plugins could not be fetched: {}",
+                why.unwrap_or("sheldon failed")
+                    .chars()
+                    .take(300)
+                    .collect::<String>()
+            )));
+        }
+        script = printed;
+    }
+    write_atomic(&out, &script)
 }
 
 /// Where a tool stands on this machine.
@@ -752,7 +806,7 @@ pub fn setup_agents(home: &Path, data: &Path) -> std::io::Result<()> {
     if let Some(rex) = which("rex") {
         let mut cmd = Command::new(rex);
         cmd.args(["skill", "setup"]);
-        let (done, _) = run_timed(&mut cmd, std::time::Duration::from_secs(120))?;
+        let (done, _, _) = run_timed(&mut cmd, std::time::Duration::from_secs(120))?;
         if !done.success() {
             log::warn!("rex skill setup did not finish");
         }
@@ -775,7 +829,7 @@ pub fn remove_agents(home: &Path, data: &Path) -> std::io::Result<()> {
     if let Some(rex) = which("rex") {
         let mut cmd = Command::new(rex);
         cmd.args(["skill", "remove"]);
-        let (done, _) = run_timed(&mut cmd, std::time::Duration::from_secs(120))?;
+        let (done, _, _) = run_timed(&mut cmd, std::time::Duration::from_secs(120))?;
         if !done.success() {
             log::warn!("rex skill remove did not finish");
         }

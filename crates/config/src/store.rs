@@ -162,6 +162,17 @@ pub fn data_dir() -> Option<PathBuf> {
     folder(1)
 }
 
+/// The shell kit's folder under `data_dir()`, the file whose presence turns it on, its programs, and the environment
+/// it gives a shell (each a path inside the kit folder). One table for the app, the sessions and the plugin install.
+pub const KIT_DIR: &str = "kit";
+pub const KIT_ON: &str = "on";
+pub const KIT_BIN: &str = "bin";
+pub const KIT_ENV: [(&str, &str); 3] = [
+    ("STARSHIP_CONFIG", "starship.toml"),
+    ("SHELDON_CONFIG_DIR", "sheldon"),
+    ("SHELDON_DATA_DIR", "sheldon-data"),
+];
+
 /// `$XDG_STATE_HOME/seesaw`, `~/.local/state/seesaw`, or `%LOCALAPPDATA%\seesaw`.
 pub fn state_dir() -> Option<PathBuf> {
     folder(2)

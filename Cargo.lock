@@ -5848,6 +5848,7 @@ dependencies = [
  "log",
  "portable-pty",
  "seesaw-config",
+ "seesaw-session",
  "seesaw-vt",
  "serde_json",
  "sha2 0.10.9",

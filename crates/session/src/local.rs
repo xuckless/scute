@@ -2,7 +2,7 @@
 
 use crate::{Answers, Error, IN_CAP, Input, OUT_CAP, Output, Pane};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
-use seesaw_config::store::data_dir;
+use seesaw_config::store::{KIT_BIN, KIT_DIR, KIT_ENV, KIT_ON, data_dir};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::RecvTimeoutError;
@@ -88,15 +88,6 @@ const ENV: [(&str, &str); 7] = [
 /// written by the app; on while `kit/on` exists) and its binaries.
 const SHELL_DIR: &str = "shell";
 const BIN_DIR: &str = "bin";
-const KIT_DIR: &str = "kit";
-const KIT_ON: &str = "on";
-const KIT_BIN: &str = "bin";
-/// The shell setup's environment, each a path inside the kit folder.
-const KIT_ENV: [(&str, &str); 3] = [
-    ("STARSHIP_CONFIG", "starship.toml"),
-    ("SHELDON_CONFIG_DIR", "sheldon"),
-    ("SHELDON_DATA_DIR", "sheldon-data"),
-];
 const SEE: &str = if cfg!(windows) { "see.exe" } else { "see" };
 /// XDG_DATA_DIRS when unset, per the XDG base directory spec.
 const XDG_DEFAULT: &str = "/usr/local/share:/usr/share";
