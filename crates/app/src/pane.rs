@@ -1,5 +1,5 @@
 //! One terminal pane: a session's bytes in, the grid out. libghostty parses; we draw each row's runs at their
-//! columns with GPUI's text system, and put shown things (pictures) over the rows `see` reserved for them.
+//! columns with GPUI's text system, and put shown things (pictures) over the rows `scee` reserved for them.
 
 use crate::field::{Field, FieldEvent};
 use crate::find::Find;
@@ -18,7 +18,7 @@ use parallax::gpui::{
 };
 use parallax::motion::{Curves, Timing};
 use parallax::prelude::*;
-use scute_config::see::Show;
+use scute_config::scee::Show;
 use scute_config::{Allow, Chord, Platform};
 use scute_session::{Answers, Colours, Input, Killed, LinkState, Output, Pane, Remote};
 use scute_vt::keys::Stroke;
@@ -613,7 +613,7 @@ impl TermPane {
                 }
                 for s in signals {
                     match s.kind {
-                        Kind::See => {
+                        Kind::Scee => {
                             if let Some(mut show) = Show::decode(&fields(&s.body)) {
                                 // A command that leaves its width out gets ours (`ui.json` `inlay.cols`).
                                 if show.flag("cols").is_none() {
@@ -1442,7 +1442,7 @@ impl Render for TermPane {
                     )
             });
 
-        // What `see` showed, wherever its rows are on screen now; none over a full-screen program. A playing film
+        // What `scee` showed, wherever its rows are on screen now; none over a full-screen program. A playing film
         // scrolled off follows in the corner (the latest one); the rest off screen stop.
         let me = cx.entity().downgrade();
         let alt = self.term.alternate_screen();
@@ -1723,16 +1723,16 @@ impl Render for TermPane {
                     cx.stop_propagation();
                 }
             }))
-            // Files dropped on the grid: their paths, quoted, at the prompt; with Alt, shown with `see`.
+            // Files dropped on the grid: their paths, quoted, at the prompt; with Alt, shown with `scee`.
             .on_drop(cx.listener(|p, paths: &ExternalPaths, window, cx| {
                 let words: Vec<String> = paths
                     .paths()
                     .iter()
                     .map(|p| p.display().to_string())
                     .collect();
-                let line = scute_config::see::quote(&words);
+                let line = scute_config::scee::quote(&words);
                 match window.modifiers().alt {
-                    true => p.type_line(format!("see {line}"), true, cx),
+                    true => p.type_line(format!("scee {line}"), true, cx),
                     false => p.type_line(format!("{line} "), false, cx),
                 }
             }))
@@ -2019,7 +2019,7 @@ fn to_primary(cx: &mut parallax::gpui::App, text: String) {
 fn to_primary(_: &mut parallax::gpui::App, _: String) {}
 
 /// What each link action does with its link. Open: as trust's `follow_links` allows. Copy: whole, or the path without
-/// its `:line:col`. Show here: types `see <path>` at the prompt, for the person to run.
+/// its `:line:col`. Show here: types `scee <path>` at the prompt, for the person to run.
 type LinkAct = fn(&mut TermPane, String, &mut Context<TermPane>);
 const LINK_ACTIONS: &[(&str, LinkAct)] = &[
     ("openLink", |p, to, cx| p.go(&to, cx)),
@@ -2033,7 +2033,7 @@ const LINK_ACTIONS: &[(&str, LinkAct)] = &[
         )
     }),
     ("showHere", |p, to, cx| {
-        let line = format!("see {}", path_and_place(&to).0);
+        let line = format!("scee {}", path_and_place(&to).0);
         p.paste_text(Some(line), false, true, cx)
     }),
 ];

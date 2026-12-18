@@ -2,7 +2,7 @@
 //! `Theme::roles` turns nine colours into every colour the interface uses; it is a port of scute's
 //! `derive.ts` (the-wallpaper-project, src/seesaw) and must give the same answers (tests/roles.golden.json).
 
-pub mod see;
+pub mod scee;
 pub mod store;
 pub mod walk;
 
@@ -1586,10 +1586,10 @@ pub struct Command {
     /// Width over height of what it shows before the thing says its own (a film, a page): 0 for a list of rows.
     #[serde(default)]
     pub aspect: f32,
-    /// File endings this command shows; `see` picks the command whose list holds the file's.
+    /// File endings this command shows; `scee` picks the command whose list holds the file's.
     #[serde(default)]
     pub ends: Vec<String>,
-    /// Rows `see` adds under what it shows, for its controls (a film's bar).
+    /// Rows `scee` adds under what it shows, for its controls (a film's bar).
     #[serde(default)]
     pub bar: u16,
 }

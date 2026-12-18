@@ -1,5 +1,5 @@
 [package]
-name = "see"
+name = "scee"
 description = "Show a picture, film or page in a Scute terminal"
 version.workspace = true
 edition.workspace = true

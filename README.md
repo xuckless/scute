@@ -21,14 +21,14 @@ curl -fsSL https://github.com/xuckless/scute/releases/latest/download/install.sh
 ```
 
 Packages for each release are on the releases page: a `.deb`, an AppImage and a portable archive on Linux, a `.dmg` and an archive on
-macOS, an installer on Windows. The archives (and so the install script) carry `see` next to `scute`; the `.dmg`
+macOS, an installer on Windows. The archives (and so the install script) carry `scee` next to `scute`; the `.dmg`
 and the Windows installer hold the app alone for now.
 
 From a build you made yourself, on Linux:
 
 ```sh
-cargo build --release -p scute -p see
-scripts/install-local.sh              # scute and see in ~/.local/bin, with the launcher entry and icons
+cargo build --release -p scute -p scee
+scripts/install-local.sh              # scute and scee in ~/.local/bin, with the launcher entry and icons
 scripts/install-local.sh --uninstall
 ```
 
@@ -69,23 +69,23 @@ need a Wayland session; on X11 they stay placeholders. Fedora leaves H.264 to th
 
 ## Packages
 
-`scripts/package.sh [deb] [appimage] [pacman]` makes the Linux packages with `see` next to `scute`, the launcher entry,
+`scripts/package.sh [deb] [appimage] [pacman]` makes the Linux packages with `scee` next to `scute`, the launcher entry,
 icons and licences (it needs `cargo install cargo-packager --locked`; the AppImage also needs libfuse2 and `file`).
 The files go to `target/release`. `cargo parallax package windows|macos`, run in `crates/app`, makes the others; it
 reads `crates/app/parallax.toml`.
 
-## see
+## scee
 
-`see` asks Scute to show something right here, in the scrollback:
+`scee` asks Scute to show something right here, in the scrollback:
 
 ```sh
-see photo.jpg
-see film.mp4
-see https://example.com
-see photo.jpg --cols 80
+scee photo.jpg
+scee film.mp4
+scee https://example.com
+scee photo.jpg --cols 80
 ```
 
-A picture or film is shown by its extension; any other web address is a page. `see` only prints a short escape
+A picture or film is shown by its extension; any other web address is a page. `scee` only prints a short escape
 sequence and leaves blank rows, so it is safe to run anywhere: in a terminal that doesn't understand it you get
 the blank rows. It is small and has no window code, so it also runs on the hosts you log in to.
 

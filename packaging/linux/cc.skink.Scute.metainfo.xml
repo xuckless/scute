@@ -16,7 +16,7 @@
   <launchable type="desktop-id">cc.skink.Scute.desktop</launchable>
   <provides>
     <binary>scute</binary>
-    <binary>see</binary>
+    <binary>scee</binary>
   </provides>
   <categories>
     <category>System</category>

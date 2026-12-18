@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
 # Release binaries for every platform, in target/dist with a SHA256SUMS.
-#   scripts/release.sh          this machine: its installers and a portable archive (scute + see + licences)
+#   scripts/release.sh          this machine: its installers and a portable archive (scute + scee + licences)
 #   scripts/release.sh all      this machine, then macOS and Windows built by the release workflow on GitHub for the
 #                               pushed HEAD, downloaded next to it. Nothing is published: a tag makes a draft release.
 # The release workflow runs the first form on each runner, so one script makes every platform's files.
 # Needs cargo-parallax 0.10.1 and cargo-packager 0.11.8 (see .github/workflows/release.yml); `all` needs gh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Ghostty's build asks git for tags where it builds (under target/), finds ours, takes them for its own release tags
+# and stops. Git must not look above target/; outside a repository Ghostty builds as it does from crates.io.
+export GIT_CEILING_DIRECTORIES="$(pwd -W 2>/dev/null || pwd)/target"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 triple=$(rustc -vV | sed -n 's/^host: //p')
 dist=target/dist
 
-# What each OS makes: its installers, run from `dir` (cargo parallax packs one binary, so `see` rides in the
+# What each OS makes: its installers, run from `dir` (cargo parallax packs one binary, so `scee` rides in the
 # archive), the kinds of file they leave under target/, what else the archive carries (Linux: what
 # scripts/install.sh needs to put the launcher entry and icons in place), and the archive format. Add a platform as
 # a row here. Every file is named scute-<version>-<triple>.<kind>, which is how scripts/install.sh finds its own.
@@ -29,7 +32,7 @@ esac
 
 here() {
   rm -rf "$dist" && mkdir -p "$dist"
-  cargo build --release --locked -p scute -p see
+  cargo build --release --locked -p scute -p scee
   stamp=target/release/.release-stamp
   touch "$stamp"
   (cd "$dir" && $installers)
@@ -40,7 +43,7 @@ here() {
   done
   stage=target/release/$name
   rm -rf "$stage" && mkdir -p "$stage"
-  cp "target/release/scute$exe" "target/release/see$exe" LICENSE NOTICE "$stage/"
+  cp "target/release/scute$exe" "target/release/scee$exe" LICENSE NOTICE "$stage/"
   cp -R licenses "$stage/licenses"
   # shellcheck disable=SC2086
   for f in $extra; do mkdir -p "$stage/$(dirname "$f")" && cp -R "$f" "$stage/$f"; done

@@ -190,7 +190,7 @@ def two_way():
     """The product in one picture: the film's playhead moves and the command that made it is rewritten."""
     steps, hold = [8, 24, 40, 16], 25
     x0, size = 48, 26
-    line, x = words(MONO, "see film.mp4 --at 0:", x0 + 32, 78, size)
+    line, x = words(MONO, "scee film.mp4 --at 0:", x0 + 32, 78, size)
     prompt, _ = words(MONO, ">", x0, 78, size)
     style, body = "", ""
     for i, s in enumerate(steps):

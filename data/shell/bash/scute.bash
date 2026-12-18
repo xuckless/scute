@@ -13,9 +13,9 @@ fi
 _scute_marks=1
 _scute_ran=
 
-# Scute's folder: this file sits in <root>/shell/bash, `see` in <root>/bin and the shell setup (Starship, switched on in
+# Scute's folder: this file sits in <root>/shell/bash, `scee` in <root>/bin and the shell setup (Starship, switched on in
 # the app while kit/on exists; Sheldon's plugins are zsh only) in <root>/kit. Found from here, so a shell Scute didn't
-# start (Rex's, or `see --init bash` in an rc file) gets the same. Loaded after the person's files so it wins; our
+# start (Rex's, or `scee --init bash` in an rc file) gets the same. Loaded after the person's files so it wins; our
 # folders go first in PATH again because a .bashrc that builds PATH from scratch (or macOS's path_helper) drops them.
 _scute_root=${BASH_SOURCE[0]%/*/*/*}
 _scute_kit=$_scute_root/kit

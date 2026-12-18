@@ -1,4 +1,4 @@
-//! What `see` shows in the scrollback: each thing over the rows it reserved, scrolling with the text. One file per
+//! What `scee` shows in the scrollback: each thing over the rows it reserved, scrolling with the text. One file per
 //! kind; this one keeps what they share: arrival, the trust gate, the frame, the right-click menu, the edge that
 //! resizes, and what a change does to the command that made it (`Show::rewrite`).
 
@@ -20,7 +20,7 @@ use parallax::gpui::{
     WeakEntity, Window, anchored, deferred, div, point, px,
 };
 use parallax::icons::icon;
-use scute_config::see::{CELLS, Kind, Show, Table, quote};
+use scute_config::scee::{CELLS, Kind, Show, Table, quote};
 use scute_config::{Allow, InlayUi, TrustRules};
 use scute_session::Remote;
 use std::collections::BTreeMap;
@@ -671,7 +671,7 @@ impl Shown {
                         // Where its first load ends is the page's doing (a redirect, a slash), not the person's.
                         web::Web::Opening(s) => *page = web::Web::Open(s.clone()),
                         web::Web::Open(_) if followed(&self.show.src, &url) => {
-                            self.show.argv = scute_config::see::with_source(&self.show.argv, &url);
+                            self.show.argv = scute_config::scee::with_source(&self.show.argv, &url);
                             self.show.src = url;
                         }
                         web::Web::Open(_) | web::Web::Unmade | web::Web::Failed(_) => {}
@@ -821,7 +821,7 @@ pub struct Job {
 }
 
 impl Job {
-    /// A path must be a plain file (a folder for `see .`): a FIFO or a device would block for ever.
+    /// A path must be a plain file (a folder for `scee .`): a FIFO or a device would block for ever.
     fn run(self) -> Result<Read, String> {
         use std::io::Read as _;
         let folder = self.kind == Kind::Files;

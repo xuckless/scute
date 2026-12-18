@@ -1,4 +1,4 @@
-//! OSC 7337, Scute's own sequence: "show this here". `see` (the host helper) writes it; the app reads it.
+//! OSC 7337, Scute's own sequence: "show this here". `scee` (the host helper) writes it; the app reads it.
 //! `ESC ] 7337 ; key=value:key=value ST`, the field list OSC 7501 uses; text values are base64, so they never
 //! hold `:`. Unknown keys are ignored, so later versions can add them. Also the pure half of the inlays: tables
 //! (csv, tsv, json) parsed and sorted, a command's flags read and rewritten.
@@ -77,7 +77,7 @@ pub struct Show {
     pub kind: Kind,
     /// A path on the host the program ran on, or a URL.
     pub src: String,
-    /// Size in cells; `see` already printed `rows` blank lines for it to sit in.
+    /// Size in cells; `scee` already printed `rows` blank lines for it to sit in.
     pub cols: u16,
     pub rows: u16,
     /// The command line, word by word.
@@ -507,7 +507,7 @@ mod tests {
                 src: "/tmp/a b:c.png".into(),
                 cols: 40,
                 rows: 12,
-                argv: words("see a.png --cols 40"),
+                argv: words("scee a.png --cols 40"),
             };
             let body = show.encode();
             assert!(body.starts_with(&format!("kind={name}:")));
@@ -524,76 +524,82 @@ mod tests {
     fn flags_read_and_rewrite() {
         let cases: &[(&str, &str, Option<&str>, Option<&str>, &str)] = &[
             // argv, flag, read, set to, gives
-            ("see a.png", "cols", None, Some("40"), "see a.png --cols 40"),
             (
-                "see a.png --cols 30",
+                "scee a.png",
+                "cols",
+                None,
+                Some("40"),
+                "scee a.png --cols 40",
+            ),
+            (
+                "scee a.png --cols 30",
                 "cols",
                 Some("30"),
                 Some("40"),
-                "see a.png --cols 40",
+                "scee a.png --cols 40",
             ),
             (
-                "see a.png --cols=30",
+                "scee a.png --cols=30",
                 "cols",
                 Some("30"),
                 Some("40"),
-                "see a.png --cols 40",
+                "scee a.png --cols 40",
             ),
             (
-                "see f.mp4 --at 10 --cols 50",
+                "scee f.mp4 --at 10 --cols 50",
                 "at",
                 Some("10"),
                 Some("1:20"),
-                "see f.mp4 --cols 50 --at 1:20",
+                "scee f.mp4 --cols 50 --at 1:20",
             ),
             (
-                "see d.csv --sort size",
+                "scee d.csv --sort size",
                 "sort",
                 Some("size"),
                 Some("-size"),
-                "see d.csv --sort -size",
+                "scee d.csv --sort -size",
             ),
             (
-                "see d.csv --sort size",
+                "scee d.csv --sort size",
                 "sort",
                 Some("size"),
                 None,
-                "see d.csv",
+                "scee d.csv",
             ),
             (
-                "see d.csv --as plot --from 2",
+                "scee d.csv --as plot --from 2",
                 "to",
                 None,
                 Some("9"),
-                "see d.csv --as plot --from 2 --to 9",
+                "scee d.csv --as plot --from 2 --to 9",
             ),
             (
-                "see p.pdf --page 2 --page 3",
+                "scee p.pdf --page 2 --page 3",
                 "page",
                 Some("3"),
                 Some("4"),
-                "see p.pdf --page 4",
+                "scee p.pdf --page 4",
             ),
             (
-                "see p.jpg --light 10",
+                "scee p.jpg --light 10",
                 "warmth",
                 None,
                 Some("-5"),
-                "see p.jpg --light 10 --warmth -5",
+                "scee p.jpg --light 10 --warmth -5",
             ),
             (
-                "see p.jpg --colour 5",
+                "scee p.jpg --colour 5",
                 "colour",
                 Some("5"),
                 Some("0"),
-                "see p.jpg --colour 0",
+                "scee p.jpg --colour 0",
             ),
             (
-                "see s.mp3 --cols",
+                "scee s.mp3 --cols",
                 "cols",
                 None,
                 Some("20"),
-                "see s.mp3 --cols 20",
+                "scee s.mp3 --cols 20",
             ),
         ];
         for (argv, flag, read, set, gives) in cases {
@@ -612,13 +618,13 @@ mod tests {
     #[test]
     fn sources_replaced() {
         let cases: &[(&str, &str)] = &[
-            ("see page.html", "see https://x.io/"),
+            ("scee page.html", "scee https://x.io/"),
             (
-                "see --rows 12 page.html --cols 70",
-                "see --rows 12 https://x.io/ --cols 70",
+                "scee --rows 12 page.html --cols 70",
+                "scee --rows 12 https://x.io/ --cols 70",
             ),
-            ("see --rows=12 page.html", "see --rows=12 https://x.io/"),
-            ("see", "see https://x.io/"),
+            ("scee --rows=12 page.html", "scee --rows=12 https://x.io/"),
+            ("scee", "scee https://x.io/"),
         ];
         for (argv, want) in cases {
             assert_eq!(
@@ -632,11 +638,11 @@ mod tests {
     #[test]
     fn quoting_and_times() {
         let cases: &[(&[&str], &str)] = &[
-            (&["see", "a.png"], "see a.png"),
-            (&["see", "my photo.png"], "see 'my photo.png'"),
-            (&["see", "it's.png"], r"see 'it'\''s.png'"),
-            (&["see", ""], "see ''"),
-            (&["see", "https://x.io/a?b=1"], "see 'https://x.io/a?b=1'"),
+            (&["scee", "a.png"], "scee a.png"),
+            (&["scee", "my photo.png"], "scee 'my photo.png'"),
+            (&["scee", "it's.png"], r"scee 'it'\''s.png'"),
+            (&["scee", ""], "scee ''"),
+            (&["scee", "https://x.io/a?b=1"], "scee 'https://x.io/a?b=1'"),
         ];
         for (argv, line) in cases {
             let argv: Vec<String> = argv.iter().map(|w| (*w).to_owned()).collect();
@@ -692,14 +698,14 @@ mod tests {
             assert_eq!(got, *want, "{name}");
         }
         let pages: &[(&str, u32)] = &[
-            ("see p.pdf", 1),
-            ("see p.pdf --page 7", 7),
-            ("see p.pdf --page 0", 1),
-            ("see p.pdf --page -3", 1),
-            ("see p.pdf --page 4294967295", u32::MAX),
-            ("see p.pdf --page 4294967296", 1),
-            ("see p.pdf --page x", 1),
-            ("see p.pdf --page=2 --page 5", 5),
+            ("scee p.pdf", 1),
+            ("scee p.pdf --page 7", 7),
+            ("scee p.pdf --page 0", 1),
+            ("scee p.pdf --page -3", 1),
+            ("scee p.pdf --page 4294967295", u32::MAX),
+            ("scee p.pdf --page 4294967296", 1),
+            ("scee p.pdf --page x", 1),
+            ("scee p.pdf --page=2 --page 5", 5),
         ];
         for (argv, want) in pages {
             let show = Show {

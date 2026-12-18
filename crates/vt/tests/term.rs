@@ -37,13 +37,13 @@ fn scanner_splits_streams() {
             "our osc, ST",
             b"a\x1b]7337;kind=image:cols=40\x1b\\b",
             b"ab",
-            &[(Kind::See, b"kind=image:cols=40")],
+            &[(Kind::Scee, b"kind=image:cols=40")],
         ),
         (
             "our osc, BEL",
             b"\x1b]7337;kind=web\x07",
             b"",
-            &[(Kind::See, b"kind=web")],
+            &[(Kind::Scee, b"kind=web")],
         ),
         (
             "133 is teed",
@@ -124,7 +124,7 @@ fn scanner_splits_streams() {
             "esc [ after a cancelled string opens a CSI",
             b"\x1bPq#0~\x1b[31mX\x1b]7337;k=1\x07",
             b"\x1bPq#0~\x1b[31mX",
-            &[(Kind::See, b"k=1")],
+            &[(Kind::Scee, b"k=1")],
         ),
         (
             "BEL inside a DCS body is body",
@@ -218,7 +218,7 @@ fn term_prints_and_places_signals() {
     assert_eq!(sig.len(), 1);
     assert_eq!(
         (sig[0].kind, sig[0].row, sig[0].col),
-        (Kind::See, 2, 0),
+        (Kind::Scee, 2, 0),
         "signal sits where the cursor was"
     );
     // Rows counted from the top of the scrollback, so they stay put as the screen scrolls.
@@ -841,7 +841,7 @@ fn links_in_text() {
     ];
     let rows: &[(&str, u16, Option<&str>)] = &[
         (
-            "see https://ghostty.org/docs. now",
+            "scee https://ghostty.org/docs. now",
             8,
             Some("https://ghostty.org/docs"),
         ),
@@ -1115,7 +1115,7 @@ fn scanner_gives_up_on_a_long_head_and_resets_clean() {
     assert_eq!(
         pieces,
         vec![Piece::Signal {
-            kind: Kind::See,
+            kind: Kind::Scee,
             body: b"kind=web".to_vec()
         }]
     );

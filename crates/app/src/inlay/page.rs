@@ -6,7 +6,7 @@ use parallax::gpui::{
     StatefulInteractiveElement, Styled, div, px,
 };
 use scute_config::Roles;
-use scute_config::see::Kind;
+use scute_config::scee::Kind;
 
 /// A diff line's first characters and the colour it wears. The first that matches wins; plain lines are `ink`.
 const MARKS: &[(&str, fn(&Roles) -> scute_config::Rgb)] = &[

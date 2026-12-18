@@ -14,7 +14,7 @@ use parallax_inlay_video::{
     PlaybackStatus, VideoFit, VideoPlayer, VideoPlayerCommand, VideoPlayerEvent, VideoView,
 };
 use scute_config::InlayUi;
-use scute_config::see::{Kind, Show, clock, seconds};
+use scute_config::scee::{Kind, Show, clock, seconds};
 use std::cell::Cell;
 use std::rc::Rc;
 

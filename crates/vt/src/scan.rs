@@ -6,8 +6,8 @@
 pub enum Kind {
     /// Rex's own message (`ESC _ rex1;<nonce>;<json> ESC \`), JSON body. Only with the stream's nonce.
     Rex,
-    /// Ours: `OSC 7337 ; key=value:… ST`, from `see` and adapters.
-    See,
+    /// Ours: `OSC 7337 ; key=value:… ST`, from `scee` and adapters.
+    Scee,
     /// Shell integration, `OSC 133 ; A|B|C|D… ST`.
     Prompt,
     /// Program status, `OSC 7501 ; key=value:… ST` (Rex reports it too; the local backend reads it here).
@@ -39,7 +39,7 @@ enum Intro {
 /// Add a row, not a branch.
 const ROUTES: &[(Intro, &[u8], Kind, Route, usize)] = &[
     (Intro::Apc, b"rex1;", Kind::Rex, Route::Own, 1 << 20),
-    (Intro::Osc, b"7337;", Kind::See, Route::Own, 1 << 20),
+    (Intro::Osc, b"7337;", Kind::Scee, Route::Own, 1 << 20),
     (Intro::Osc, b"133;", Kind::Prompt, Route::Tee, 1 << 20),
     (Intro::Osc, b"7501;", Kind::Status, Route::Tee, 1 << 20),
     (Intro::Osc, b"1337;File=", Kind::Iterm, Route::Own, 64 << 20),

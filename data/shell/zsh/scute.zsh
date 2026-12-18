@@ -44,9 +44,9 @@ _scute_preexec() {
   builtin print -rn -- $'\e]2;'"${1//[[:cntrl:]]/ }"$'\a'
 }
 
-# Scute's folder (named without resolving links, as Scute puts it in PATH): this file sits in <root>/shell/zsh, `see` in <root>/bin and the shell setup (Starship and Sheldon's
+# Scute's folder (named without resolving links, as Scute puts it in PATH): this file sits in <root>/shell/zsh, `scee` in <root>/bin and the shell setup (Starship and Sheldon's
 # plugins, switched on in the app while kit/on exists) in <root>/kit. Found from here, so a shell Scute didn't start
-# (Rex's, or `see --init zsh` in an rc file) gets the same.
+# (Rex's, or `scee --init zsh` in an rc file) gets the same.
 typeset -g _scute_root=${${(%):-%x}:a:h:h:h}
 
 # Loaded after the person's own files so it wins, before our marks so they wrap its prompt. Our folders go first in PATH

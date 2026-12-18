@@ -1,10 +1,10 @@
-//! `see <file, folder or url> [--as kind] [--flag value ...]`: ask Scute to show it here. Prints OSC 7337 and
+//! `scee <file, folder or url> [--as kind] [--flag value ...]`: ask Scute to show it here. Prints OSC 7337 and
 //! leaves blank rows for it to sit in, so the text after it never runs underneath. What each kind takes, its
 //! defaults and ranges are `commands.json` (bundled), the one table the app reads too. Tiny on purpose: it runs on
 //! every host, GUI or not. Outside Scute (or in tmux, which keeps the sequence out) it prints the thing plainly.
 
 use scute_config::Command;
-use scute_config::see::{Kind, Show, flag_in};
+use scute_config::scee::{Kind, Show, flag_in};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
@@ -13,9 +13,9 @@ use std::path::Path;
 const FALLBACK_COLS: u16 = 56;
 /// Width over height of a film or page whose command names no `aspect`.
 const FALLBACK_ASPECT: f32 = 16.0 / 9.0;
-/// The most bytes read from a file to list or print: a huge file, or one long line, never swells `see`.
+/// The most bytes read from a file to list or print: a huge file, or one long line, never swells `scee`.
 const READ_LIMIT: u64 = 8 << 20;
-/// What each kind is called when `see` can't show it.
+/// What each kind is called when `scee` can't show it.
 const WORDS: &[(Kind, &str)] = &[
     (Kind::Image, "a picture"),
     (Kind::Film, "a film"),
@@ -114,7 +114,7 @@ fn cell_aspect() -> f32 {
     0.5
 }
 
-/// `see --init <shell>`: the one line to add to a shell's own startup file on a host where Scute doesn't start the
+/// `scee --init <shell>`: the one line to add to a shell's own startup file on a host where Scute doesn't start the
 /// shell (ssh, Rex). It reads Scute's integration from where the app writes it, and only inside Scute (SCUTE, or
 /// LC_TERMINAL, which ssh passes on by default) or Rex (REX_SERVER). Nushell's `source` needs the file at parse time,
 /// so its line is unguarded: the file only switches on nushell's own marks.
@@ -138,7 +138,7 @@ const INIT: &[(&str, &str)] = &[
 ];
 
 fn fail(code: i32, why: &str) -> ! {
-    eprintln!("see: {why}");
+    eprintln!("scee: {why}");
     std::process::exit(code)
 }
 
@@ -168,7 +168,7 @@ fn main() {
     }
     if argv.get(1).is_some_and(|w| w == "-h" || w == "--help") {
         let mut text = String::from(
-            "see <file, folder or url> [--as kind] [--flag value]\nShows it in a Scute terminal.\nsee --init <zsh|bash|fish|nu> prints the line that sets up a shell Scute did not start.\n",
+            "scee <file, folder or url> [--as kind] [--flag value]\nShows it in a Scute terminal.\nsee --init <zsh|bash|fish|nu> prints the line that sets up a shell Scute did not start.\n",
         );
         for c in commands
             .values()
@@ -204,7 +204,7 @@ fn main() {
             }
         }
     }
-    let src = src.unwrap_or_else(|| fail(2, "what should I show? (see --help)"));
+    let src = src.unwrap_or_else(|| fail(2, "what should I show? (scee --help)"));
     let local = !src.contains("://");
     let path = match local {
         true => std::fs::canonicalize(&src)
@@ -275,7 +275,7 @@ fn main() {
     };
     if !in_scute || in_tmux {
         if in_tmux {
-            eprintln!("see: tmux keeps pictures out; run see outside tmux");
+            eprintln!("scee: tmux keeps pictures out; run scee outside tmux");
         }
         let limit = rows_given.map_or(usize::MAX, |r| r as usize);
         let words = WORDS

@@ -25,9 +25,9 @@ new names once, on the first start (Sheldon's paths follow).
 - Seven themes built from nine colours each, with every interface colour derived from them.
 - Our own icons, menus, bar buttons and tabs; a Parallax look with continuous corners and flat milky frost.
 - A dithered, ASCII cloud field behind the window.
-- Pictures, video and web pages in the scrollback, shown by `see` and by the programs that know our escape sequence;
+- Pictures, video and web pages in the scrollback, shown by `scee` and by the programs that know our escape sequence;
   trust rules decide what loads without a click.
-- `see`, a small host helper that shows a file or address in the terminal.
+- `scee`, a small host helper that shows a file or address in the terminal.
 - zsh prompt marks (OSC 133) added through our own `ZDOTDIR`, with your dotfiles left alone.
 - Packages: a deb, an AppImage and a portable archive on Linux, with a launcher entry, icons and AppStream metadata; a
   dmg and an archive on macOS; an installer and an MSI on Windows. `install.sh` installs the archive for one person,
@@ -43,7 +43,7 @@ new names once, on the first start (Sheldon's paths follow).
   real bold and italic faces, every underline style, blink, minimum contrast.
 - Scrolling by pixels with a scrollbar to hold, find, jumps between prompts, links and paths, word and block selection.
 - Kitty, iTerm2 and Sixel pictures from any program.
-- Inline tables, charts, songs, films, documents and web pages with `see`; local files show at once, the rest wait for
+- Inline tables, charts, songs, films, documents and web pages with `scee`; local files show at once, the rest wait for
   a click.
 - A command palette, tabs that can be named, moved, muted and restored, panes resized by hand or by key,
   notifications, and answers to agents in place.
@@ -74,4 +74,4 @@ new names once, on the first start (Sheldon's paths follow).
 - Windows and macOS: the shared crates are checked, the app itself has not been run there.
 - The shell kit (Starship, Sheldon) is set up on this machine only, not on remote hosts; fish and Nushell get the
   prompt but no plugins; Sheldon has no build for Intel Macs; Windows has no shell integration yet.
-- The macOS and Windows installers hold Scute alone; `see` comes with the archives and the install script.
+- The macOS and Windows installers hold Scute alone; `scee` comes with the archives and the install script.

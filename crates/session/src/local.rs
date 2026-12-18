@@ -73,7 +73,7 @@ enum Inject {
 }
 
 /// Every local shell's environment. TERM stays what libghostty answers to.
-/// LC_TERMINAL rides over ssh (servers accept LC_* by default), so `see --init`'s line knows Scute there too.
+/// LC_TERMINAL rides over ssh (servers accept LC_* by default), so `scee --init`'s line knows Scute there too.
 const ENV: [(&str, &str); 7] = [
     ("TERM", "xterm-256color"),
     ("COLORTERM", "truecolor"),
@@ -84,16 +84,16 @@ const ENV: [(&str, &str); 7] = [
     ("LC_TERMINAL_VERSION", env!("CARGO_PKG_VERSION")),
 ];
 
-/// Folders under `<data>/scute`: the integrations, the `see` helper, Scute's shell setup (Starship and Sheldon,
+/// Folders under `<data>/scute`: the integrations, the `scee` helper, Scute's shell setup (Starship and Sheldon,
 /// written by the app; on while `kit/on` exists) and its binaries.
 const SHELL_DIR: &str = "shell";
 const BIN_DIR: &str = "bin";
-const SEE: &str = if cfg!(windows) { "see.exe" } else { "see" };
+const SCEE: &str = if cfg!(windows) { "scee.exe" } else { "scee" };
 /// XDG_DATA_DIRS when unset, per the XDG base directory spec.
 const XDG_DEFAULT: &str = "/usr/local/share:/usr/share";
 
 /// Writes every shell integration under `<data>/scute/shell` (where a shell Scute doesn't start, such as Rex's or
-/// one over ssh, sources it from: `see --init <shell>`) and gives that folder; `None` when it can't be written.
+/// one over ssh, sources it from: `scee --init <shell>`) and gives that folder; `None` when it can't be written.
 pub fn install() -> Option<PathBuf> {
     let root = data_dir()?.join(SHELL_DIR);
     let written = SHELLS
@@ -121,31 +121,31 @@ pub fn install_zsh() -> Option<PathBuf> {
     install().map(|root| root.join("zsh"))
 }
 
-/// Copies the `see` built beside this program (the app's folder, or cargo's target folder in development) into
-/// `<data>/scute/bin` when it is missing or older, and gives that folder; `None` when there is no `see` to copy.
+/// Copies the `scee` built beside this program (the app's folder, or cargo's target folder in development) into
+/// `<data>/scute/bin` when it is missing or older, and gives that folder; `None` when there is no `scee` to copy.
 fn install_see(data: &Path) -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let here = exe.parent()?;
-    let src = [here.join(SEE), here.parent()?.join(SEE)]
+    let src = [here.join(SCEE), here.parent()?.join(SCEE)]
         .into_iter()
         .find(|p| p.is_file())?;
     let bin = data.join(BIN_DIR);
-    let dst = bin.join(SEE);
+    let dst = bin.join(SCEE);
     let stamp = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
     if stamp(&dst) < stamp(&src) {
-        // Through a new name, so a `see` running from the old copy keeps its file.
-        let fresh = bin.join(format!("{SEE}.new"));
+        // Through a new name, so a `scee` running from the old copy keeps its file.
+        let fresh = bin.join(format!("{SCEE}.new"));
         let copied = std::fs::create_dir_all(&bin)
             .and_then(|_| std::fs::copy(&src, &fresh))
             .and_then(|_| std::fs::rename(&fresh, &dst));
         if let Err(e) = copied {
-            log::warn!("see not copied to {}: {e}", dst.display());
+            log::warn!("scee not copied to {}: {e}", dst.display());
         }
     }
     dst.is_file().then_some(bin)
 }
 
-/// Sets up `cmd` for its shell: our environment, `see` and the shell setup on PATH, and the shell's integration.
+/// Sets up `cmd` for its shell: our environment, `scee` and the shell setup on PATH, and the shell's integration.
 fn integrate(cmd: &mut CommandBuilder) {
     for (k, v) in ENV {
         cmd.env(k, v);

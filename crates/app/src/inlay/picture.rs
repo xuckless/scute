@@ -6,7 +6,7 @@ use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
     AnyElement, IntoElement, ObjectFit, ParentElement, Styled, StyledImage, div, img,
 };
-use scute_config::see::Show;
+use scute_config::scee::Show;
 use std::path::PathBuf;
 
 /// (flag, its range's end, the wash it adds towards that end, the wash towards the other end): a grade as data.

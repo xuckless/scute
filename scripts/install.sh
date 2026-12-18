@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs Scute for you (no sudo): the app, its `see` helper, and on Linux the launcher entry and icons.
+# Installs Scute for you (no sudo): the app, its `scee` helper, and on Linux the launcher entry and icons.
 #   curl -fsSL https://github.com/xuckless/scute/releases/latest/download/install.sh | sh
 #   ... | sh -s -- --uninstall        takes it away again (your config folder is left alone)
 # SCUTE_VERSION=1.2.3 picks a release (default: the newest). Every file is checked against the release's SHA256SUMS
@@ -17,7 +17,7 @@ if [ "${1:-}" = "--uninstall" ]; then
   case "$(uname -s)" in
     Linux)  [ -f "$keep/install-local.sh" ] || die "nothing to take away: no $keep/install-local.sh"
             sh "$keep/install-local.sh" --uninstall ;;
-    Darwin) rm -rf "$HOME/Applications/Scute.app" "$prefix/bin/scute" "$prefix/bin/see" ;;
+    Darwin) rm -rf "$HOME/Applications/Scute.app" "$prefix/bin/scute" "$prefix/bin/scee" ;;
   esac
   rm -rf "$keep"
   say "removed"
@@ -78,7 +78,7 @@ case "$(uname -s)" in
     rm -rf "$HOME/Applications/Scute.app"
     cp -R "$app" "$HOME/Applications/Scute.app"
     hdiutil detach -quiet "$mnt"
-    install -m 755 "$dir/see" "$prefix/bin/see"
+    install -m 755 "$dir/scee" "$prefix/bin/scee"
     ln -sf "$HOME/Applications/Scute.app/Contents/MacOS/scute" "$prefix/bin/scute"
     mkdir -p "$keep"
     ;;
@@ -86,6 +86,6 @@ esac
 
 case ":$PATH:" in
   *":$prefix/bin:"*) ;;
-  *) say "add $prefix/bin to your PATH to run scute and see from a shell" ;;
+  *) say "add $prefix/bin to your PATH to run scute and scee from a shell" ;;
 esac
 say "installed $(basename "$dir")"

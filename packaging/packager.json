@@ -8,7 +8,7 @@
   "outDir": "target/release",
   "binaries": [
     { "path": "scute", "main": true },
-    { "path": "see" }
+    { "path": "scee" }
   ],
   "icons": [
     "packaging/linux/icons/48x48/cc.skink.Scute.png",

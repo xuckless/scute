@@ -185,13 +185,13 @@ fn bundled_keys_are_distinct() {
 
 #[test]
 fn see_round_trips() {
-    use scute_config::see::{Kind, Show};
+    use scute_config::scee::{Kind, Show};
     let show = Show {
         kind: Kind::Image,
         src: "/tmp/a:b é.png".into(),
         cols: 48,
         rows: 16,
-        argv: vec!["see".into(), "a b.png".into()],
+        argv: vec!["scee".into(), "a b.png".into()],
     };
     let fields: Vec<(String, String)> = show
         .encode()
@@ -238,7 +238,7 @@ fn see_round_trips() {
 
 #[test]
 fn see_rewrites_flags() {
-    use scute_config::see::{Kind, Show};
+    use scute_config::scee::{Kind, Show};
     let at = |argv: &[&str]| Show {
         kind: Kind::Image,
         src: String::new(),
@@ -249,38 +249,38 @@ fn see_rewrites_flags() {
     let rows: &[(&str, &[&str], &str, Option<&str>, &[&str])] = &[
         (
             "adds",
-            &["see", "a.png"],
+            &["scee", "a.png"],
             "cols",
             Some("40"),
-            &["see", "a.png", "--cols", "40"],
+            &["scee", "a.png", "--cols", "40"],
         ),
         (
             "replaces",
-            &["see", "--cols", "20", "a.png"],
+            &["scee", "--cols", "20", "a.png"],
             "cols",
             Some("40"),
-            &["see", "a.png", "--cols", "40"],
+            &["scee", "a.png", "--cols", "40"],
         ),
         (
             "replaces = form",
-            &["see", "--cols=20", "a.png"],
+            &["scee", "--cols=20", "a.png"],
             "cols",
             Some("40"),
-            &["see", "a.png", "--cols", "40"],
+            &["scee", "a.png", "--cols", "40"],
         ),
         (
             "removes",
-            &["see", "a.png", "--cols", "20"],
+            &["scee", "a.png", "--cols", "20"],
             "cols",
             None,
-            &["see", "a.png"],
+            &["scee", "a.png"],
         ),
         (
             "leaves others",
-            &["see", "--at", "1:00", "f.mp4"],
+            &["scee", "--at", "1:00", "f.mp4"],
             "cols",
             Some("9"),
-            &["see", "--at", "1:00", "f.mp4", "--cols", "9"],
+            &["scee", "--at", "1:00", "f.mp4", "--cols", "9"],
         ),
     ];
     for (name, argv, flag, value, want) in rows {

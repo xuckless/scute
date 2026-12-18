@@ -11,7 +11,7 @@ use parallax::gpui::{
 use parallax_inlay::{Inlay, NativeObject};
 use parallax_inlay_pdf::{PdfView, PdfViewEvent};
 use parallax_inlay_web_view::{WebSession, WebSessionEvent, WebView};
-use scute_config::see::Show;
+use scute_config::scee::Show;
 
 /// A page: one value for where it is in its life, with what each state holds.
 pub enum Web {

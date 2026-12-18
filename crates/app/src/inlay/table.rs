@@ -1,4 +1,4 @@
-//! Tables (csv, tsv, json), folders (`see .`) and plots (`--as plot`). A click on a column's name sorts by it,
+//! Tables (csv, tsv, json), folders (`scee .`) and plots (`--as plot`). A click on a column's name sorts by it,
 //! again the other way, and the command gets `--sort`. A plot draws each number column as a line over the rows
 //! `--from` to `--to`.
 
@@ -12,7 +12,7 @@ use parallax::gpui::{
 };
 use parallax::icons::icon;
 use parallax_charts::LineChart;
-use scute_config::see::{Kind, Show, Table};
+use scute_config::scee::{Kind, Show, Table};
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 

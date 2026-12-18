@@ -675,7 +675,7 @@ pub fn agents_plan(home: &Path, data: &Path) -> Vec<(String, PathBuf)> {
             home.join(CLAUDE_SETTINGS),
         ),
         (
-            "Skill that teaches agents to show things with see".to_string(),
+            "Skill that teaches agents to show things with scee".to_string(),
             home.join(CLAUDE_SKILL).join("SKILL.md"),
         ),
     ]
@@ -774,10 +774,10 @@ fn hooks_alien(home: &Path) -> bool {
 
 /// The hook's command as Claude Code will run it: the path shell-quoted, spaces and all.
 fn hook_command(data: &Path) -> String {
-    scute_config::see::quote(&[data.join(HOOK_FILE).display().to_string()])
+    scute_config::scee::quote(&[data.join(HOOK_FILE).display().to_string()])
 }
 
-/// Sets agents up: Rex's skill (if Rex is here), our status hook and our `see` skill. Run only on the person's
+/// Sets agents up: Rex's skill (if Rex is here), our status hook and our `scee` skill. Run only on the person's
 /// click, after `agents_plan` was shown. Safe to run again.
 pub fn setup_agents(home: &Path, data: &Path) -> std::io::Result<()> {
     if hooks_alien(home) {
