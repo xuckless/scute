@@ -481,7 +481,8 @@ pub fn remember(state: &Path, host: &str, answer: Answer) -> std::io::Result<()>
 // Agents. Claude Code reads hooks from `~/.claude/settings.json` and skills from `~/.claude/skills/<name>/SKILL.md`.
 const HOOK_SCRIPT: &str = include_str!("../../../data/agents/claude-status.sh");
 const SKILL: &str = include_str!("../../../data/agents/SKILL.md");
-const HOOK_FILE: &str = "agents/claude-status.sh";
+/// The status hook, in the data folder: there while agents are set up.
+pub const HOOK_FILE: &str = "agents/claude-status.sh";
 const CLAUDE_SETTINGS: &str = ".claude/settings.json";
 const CLAUDE_SKILL: &str = ".claude/skills/seesaw";
 /// Claude Code's hook events we report, each with the state the script turns it into (the script holds the map).

@@ -156,6 +156,26 @@ pub enum Pointer {
     Move,
 }
 
+/// A cell's side in the space libghostty is given the pointer in.
+const CELL: f32 = 64.;
+
+/// The point and the grid scaled so a cell is exactly `CELL` units. libghostty counts cells in whole pixels, and ours
+/// are fractions of one at any scale but 1 (9.6 px wide at 1.25x): cut down to 9, a click a hundred columns along
+/// was told to the program six columns off, and a button took several tries to hit.
+fn whole(at: (f32, f32), s: Surface) -> ((f32, f32), Surface) {
+    let (kx, ky) = (
+        CELL / s.cell_w.max(f32::MIN_POSITIVE),
+        CELL / s.cell_h.max(f32::MIN_POSITIVE),
+    );
+    let surface = Surface {
+        cell_w: CELL,
+        cell_h: CELL,
+        width: s.width * kx,
+        height: s.height * ky,
+    };
+    ((at.0 * kx, at.1 * ky), surface)
+}
+
 /// The grid's size in surface pixels: a cell, and the whole grid.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Surface {
@@ -799,6 +819,7 @@ impl Term {
         mods: keys::Mods,
         surface: Surface,
     ) -> Result<Vec<u8>> {
+        let (at, surface) = whole(at, surface);
         self.sync_mouse(at, mods, surface)?;
         let selecting = !self.mouse_tracking() || mods.shift;
         let cell = Point::Viewport(self.cell_at(at, surface));
@@ -836,7 +857,10 @@ impl Term {
                 self.release.apply(&mut self.gesture, &self.term, r)?;
             }
             (Pointer::Up(p), _) => {
-                self.held = None;
+                // Only the held button's own release lets go.
+                if self.held.is_some_and(|(q, _)| q == p) {
+                    self.held = None;
+                }
                 self.pointer
                     .set_action(MouseAction::Release)
                     .set_button(Some(button(p)));
@@ -895,6 +919,8 @@ impl Term {
         if !self.wants_autoscroll() {
             return Ok(false);
         }
+        // Where the pointer last was is kept in whole cells' space, as `pointer` left it.
+        let (_, surface) = whole((0., 0.), surface);
         let ((x, y), mods) = self.last;
         let cell = self.cell_at((x, y), surface);
         let geometry = self.geometry(surface);

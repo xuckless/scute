@@ -4,13 +4,13 @@
 
 use parallax::gpui::{
     App, BackdropMaterial, Font, FontFallbacks, FontFeatureTag, FontFeatures, FontStyle,
-    FontWeight, Hsla, LineCap, LineJoin, Pixels, font, px, rgb,
+    FontWeight, Hsla, LineCap, LineJoin, Pixels, Size, Window, font, px, rgb,
 };
 use parallax::motion::curves::Cubic;
 use parallax::motion::{Timing, Transition};
 use parallax::platform::behaviour::current_behaviour;
 use parallax::widgets::theme::{Appearance, Theme};
-use seesaw_config::{Chord, Design, Field, Icons, RAMPS, Rgb, Roles, Ui, mix};
+use seesaw_config::{Chord, Design, Field, FitUi, Icons, RAMPS, Rgb, Roles, Ui, mix};
 use std::time::Duration;
 
 /// The bundled mono face first, then the usual fallbacks (Parallax's `mono_families` is a static list).
@@ -26,29 +26,176 @@ pub fn to_vt(c: Rgb) -> seesaw_vt::Rgb {
     seesaw_vt::Rgb(c.0[0], c.0[1], c.0[2])
 }
 
-/// What one theme looks like, ready to paint.
+/// The screen a window is on, as far as the chrome's size goes: its density and its width. One value, so a move to
+/// another monitor or an OS zoom is one comparison (`Seesaw::render`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Screen {
+    /// Device pixels per logical pixel.
+    pub scale: f32,
+    /// The display's width, logical px; `None` while no display is known.
+    pub width: Option<f32>,
+}
+
+impl Screen {
+    /// No display known: the chrome as designed, one device pixel per px (the colours alone, a window not yet open).
+    pub const PLAIN: Screen = Screen {
+        scale: 1.,
+        width: None,
+    };
+
+    /// The screen `window` is on now.
+    pub fn of(window: &Window, cx: &App) -> Screen {
+        Screen {
+            scale: window.scale_factor(),
+            width: window.display(cx).map(|d| f32::from(d.bounds().size.width)),
+        }
+    }
+}
+
+/// How much bigger or smaller the chrome is drawn on a screen `screen_width` logical px wide (`ui.json` `fit`): the
+/// widest step the width reaches, held between `least` and `most`. A width no step reaches (none known, below every
+/// step) is drawn as designed; whatever the data, the answer is a finite number above 0.
+pub fn fit(screen_width: f32, ui: &FitUi) -> f32 {
+    let step = ui
+        .steps
+        .iter()
+        .filter(|[at, _]| screen_width >= *at)
+        .max_by(|a, b| a[0].total_cmp(&b[0]))
+        .map_or(1., |[_, k]| *k);
+    Some(step.max(ui.least).min(ui.most))
+        .filter(|k| k.is_finite() && *k > 0.)
+        .unwrap_or(1.)
+}
+
+/// `v` logical px drawn `k` times bigger, on whole device pixels at `scale`, and never under one device pixel, so no
+/// size the design gives vanishes. A density that is no number, or not above 0, counts as 1.
+pub fn snap(v: f32, k: f32, scale: f32) -> f32 {
+    let s = Some(scale)
+        .filter(|s| s.is_finite() && *s > 0.)
+        .unwrap_or(1.);
+    (v * k * s).round().max(1.) / s
+}
+
+/// Every size of the chrome `ui.json` gives in logical px: each grows with the grid (`sized`). Sizes in grid units grow
+/// with the grid itself and are not rows. Left out on purpose: the terminal's own sizes (type, cursor, inlays), which
+/// follow the person's text and its zoom; the window's size, which is a size on the screen; macOS's traffic lights,
+/// which the system draws; the background's field and the wallpaper. A new px size of the chrome is a row here: the
+/// test `every_number_is_sized_or_kept` names one that is neither.
+const SIZES: &[fn(&mut Ui) -> &mut f32] = &[
+    |u| &mut u.pane.gap,
+    |u| &mut u.pane.radius,
+    |u| &mut u.pane.button_gap,
+    |u| &mut u.tabs.dot,
+    |u| &mut u.bar.height,
+    |u| &mut u.bar.inset,
+    |u| &mut u.menu.line_width,
+    |u| &mut u.menu.smaller,
+    |u| &mut u.frost.blur,
+    |u| &mut u.find.width,
+    |u| &mut u.palette.caret,
+    |u| &mut u.scroll.grab,
+    |u| &mut u.backdrop.shader.sheet_height,
+    |u| &mut u.backdrop.shader.pill_height,
+    |u| &mut u.backdrop.shader.pill_radius,
+];
+
+/// The design's chrome for one screen.
+pub struct Sizing {
+    /// The design with the grid on whole device pixels and every px size (`SIZES`) grown with it.
+    pub ui: Ui,
+    /// How much the grid grew: the fit, after the grid's snap to device pixels.
+    pub grow: f32,
+    /// The chrome's text size, logical px, on whole device pixels.
+    pub text: f32,
+}
+
+/// The chrome of `ui` sized for `screen`: the screen's fit, the grid one whole number of device pixels (so every edge
+/// on it lands on a pixel edge at any density), the px sizes grown as the grid did, the text snapped on its own.
+pub fn sized(ui: &Ui, screen: Screen) -> Sizing {
+    let k = fit(screen.width.unwrap_or(f32::NAN), &ui.fit);
+    let mut out = ui.clone();
+    out.grid = snap(ui.grid, k, screen.scale);
+    // A grid the store would refuse (0, no number) can't say how it grew: the fit stands in.
+    let grow = Some(out.grid / ui.grid)
+        .filter(|g| g.is_finite() && *g > 0.)
+        .unwrap_or(k);
+    for size in SIZES {
+        *size(&mut out) *= grow;
+    }
+    Sizing {
+        ui: out,
+        grow,
+        text: snap(ui.kind.size, k, screen.scale),
+    }
+}
+
+/// How much room a window gives the chrome across: below `fit.tight` grid units tight, above `fit.wide` wide.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Room {
+    Tight,
+    Regular,
+    Wide,
+}
+
+/// Which way a window lies: a square one lies as landscape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lie {
+    Landscape,
+    Portrait,
+}
+
+/// The room and the lie of a window `window` logical px big on a grid `grid` px. A size that is no number is regular
+/// and landscape.
+pub fn room(window: Size<f32>, grid: f32, ui: &FitUi) -> (Room, Lie) {
+    let across = window.width / grid;
+    let room = match (across < ui.tight, across > ui.wide) {
+        (true, _) => Room::Tight,
+        (false, true) => Room::Wide,
+        (false, false) => Room::Regular,
+    };
+    let lie = match window.height > window.width {
+        true => Lie::Portrait,
+        false => Lie::Landscape,
+    };
+    (room, lie)
+}
+
+/// What one theme looks like, ready to paint, sized for the screen it is on.
 #[derive(Clone)]
 pub struct Look {
     pub roles: Roles,
     pub light: bool,
     pub ansi: [Rgb; 16],
+    /// The design with the chrome's sizes for `screen` (`sized`); the terminal's own sizes as the person set them.
     pub ui: Ui,
     pub icons: Icons,
-    /// The window's device pixels per logical pixel: the icons are sized for it.
-    pub scale: f32,
+    /// The screen it is sized for: the icons and every size are drawn for its density and width.
+    pub screen: Screen,
+    /// How much the chrome grew for the screen (`Sizing::grow`).
+    pub grow: f32,
+    /// The chrome's text size, logical px (`Sizing::text`); the terminal's is `ui.kind.size`.
+    pub text: f32,
 }
 
 impl Look {
-    /// The design in the theme it names; the first theme when there is none by that name.
-    pub fn new(design: &Design, scale: f32) -> Look {
-        let t = design.theme(&design.ui.theme).unwrap_or(&design.themes[0]);
+    /// The design in the theme it names; the first theme when there is none by that name, and a black one when there
+    /// are none at all (the store refuses that, so it is never seen).
+    pub fn new(design: &Design, screen: Screen) -> Look {
+        let floor = seesaw_config::Theme::default();
+        let t = design
+            .theme(&design.ui.theme)
+            .or(design.themes.first())
+            .unwrap_or(&floor);
+        let Sizing { ui, grow, text } = sized(&design.ui, screen);
         Look {
             roles: t.roles(&design.ui.derive),
             light: t.is_light(&design.ui.derive),
             ansi: t.ansi(&design.ui.derive),
-            ui: design.ui.clone(),
+            ui,
             icons: design.icons.clone(),
-            scale,
+            screen,
+            grow,
+            text,
         }
     }
 
@@ -81,6 +228,24 @@ impl Look {
     /// `n` steps of the grid every size of the chrome sits on (`ui.json` `grid`).
     pub fn g(&self, n: f32) -> Pixels {
         px(n * self.ui.grid)
+    }
+
+    /// `n` logical px of the chrome, grown with the grid and on whole device pixels.
+    pub fn px(&self, n: f32) -> Pixels {
+        px(snap(n, self.grow, self.screen.scale))
+    }
+
+    /// One icon unit: a whole number of device pixels, about a px of the chrome (icons.json's rule).
+    pub fn unit(&self) -> Pixels {
+        px(snap(1., self.grow, self.screen.scale))
+    }
+
+    /// The chrome's text, and the smaller text of headings and keys (`menu.smaller` under it).
+    pub fn text(&self) -> Pixels {
+        px(self.text)
+    }
+    pub fn small(&self) -> Pixels {
+        px(self.text - self.ui.menu.smaller)
     }
 
     /// A wash of ink `a` strong (a highlight on frost or the field); stronger on a light theme (`wash.light`).
@@ -118,53 +283,62 @@ impl Look {
     pub fn frame_shader(&self, picture: bool) -> String {
         let (b, w) = (&self.ui.backdrop, &self.ui.wallpaper);
         let (s, f) = (&b.shader, Field::new(b.seed, &b.field));
-        let v2 = |[x, y]: [f32; 2]| format!("vec2<f32>({x:?}, {y:?})");
-        let glyphs = RAMPS[f.ramp].map(|g| format!("{g}u")).join(", ");
+        // WGSL has no word for infinity or NaN: a number that isn't finite is written as 0 so the shader still builds.
+        let num = |x: f32| format!("{:?}", if x.is_finite() { x } else { 0. });
+        let v2 = |[x, y]: [f32; 2]| format!("vec2<f32>({}, {})", num(x), num(y));
+        let glyphs = RAMPS
+            .get(f.ramp)
+            .or(RAMPS.first())
+            .map(|ramp| ramp.map(|g| format!("{g}u")).join(", "))
+            .unwrap_or_default();
         let [lx, ly, lz] = s.light;
         let [ax, ay, az] = f.lattice;
         let consts = [
             ("GLYPHS", format!("array<u32, 10>({glyphs})")),
             ("CELL", v2(s.cell)),
-            ("GLYPH_PIXEL", format!("{:?}", s.glyph_pixel)),
-            ("SHEET_HEIGHT", format!("{:?}", s.sheet_height)),
-            ("PILL_HEIGHT", format!("{:?}", s.pill_height)),
-            ("PILL_RADIUS", format!("{:?}", s.pill_radius)),
-            ("PILL_STOPS", format!("{:?}", s.pill_stops)),
-            ("LIGHT", format!("vec3<f32>({lx:?}, {ly:?}, {lz:?})")),
-            ("LIGHT_SPREAD", format!("{:?}", s.spread)),
+            ("GLYPH_PIXEL", num(s.glyph_pixel)),
+            ("SHEET_HEIGHT", num(s.sheet_height)),
+            ("PILL_HEIGHT", num(s.pill_height)),
+            ("PILL_RADIUS", num(s.pill_radius)),
+            ("PILL_STOPS", num(s.pill_stops)),
+            (
+                "LIGHT",
+                format!("vec3<f32>({}, {}, {})", num(lx), num(ly), num(lz)),
+            ),
+            ("LIGHT_SPREAD", num(s.spread)),
             ("KEY_RAYS", s.key_rays.max(1).to_string()),
             ("SKY_RAYS", s.sky_rays.max(1).to_string()),
             ("SHARES", v2(s.shares)),
-            ("GLYPH_GAIN", format!("{:?}", s.glyph_gain)),
+            ("GLYPH_GAIN", num(s.glyph_gain)),
             ("GLYPH_TONE", v2(s.glyph_tone)),
-            ("COVERAGE", format!("{:?}", s.coverage)),
-            ("LATTICE", format!("vec3<f32>({ax:?}, {ay:?}, {az:?})")),
+            ("COVERAGE", num(s.coverage)),
+            (
+                "LATTICE",
+                format!("vec3<f32>({}, {}, {})", num(ax), num(ay), num(az)),
+            ),
             ("TURN", v2(f.turn)),
-            ("LACUNARITY", format!("{:?}", f.lacunarity)),
+            ("LACUNARITY", num(f.lacunarity)),
             ("SHIFT", v2(f.shift)),
             ("WARP", v2(f.warp)),
             ("DRIFT", v2(f.drift)),
             (
                 "SHEET_CLEAR",
-                format!("{:?}", f32::from(u8::from(self.ui.pane.opacity < 1.))),
+                num(f32::from(u8::from(self.ui.pane.opacity < 1.))),
             ),
-            (
-                "OPACITY",
-                format!("{:?}", self.ui.window.opacity.clamp(0., 1.)),
-            ),
+            ("OPACITY", num(self.ui.window.opacity.clamp(0., 1.))),
         ];
         // The frame's ground: its own colours, or the picture under it. Only a shader that calls `backdrop` makes the
         // renderer capture what is behind, so the plain one doesn't name it.
         let ground = match picture {
             false => "fn ground(at: vec2<f32>, plain: vec3<f32>) -> vec3<f32> { return plain; }\nconst FIELD = 1.0;\n".into(),
             true => format!(
-                "fn ground(at: vec2<f32>, plain: vec3<f32>) -> vec3<f32> {{\n    let c = backdrop(at, {:?});\n    \
+                "fn ground(at: vec2<f32>, plain: vec3<f32>) -> vec3<f32> {{\n    let c = backdrop(at, {});\n    \
                  let grey = vec3<f32>(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)));\n    \
-                 return mix(mix(grey, c, {:?}), plain, {:?});\n}}\nconst FIELD = {:?};\n",
-                w.blur.max(0.),
-                w.saturation.max(0.),
-                w.dim.clamp(0., 1.),
-                w.field.clamp(0., 1.),
+                 return mix(mix(grey, c, {}), plain, {});\n}}\nconst FIELD = {};\n",
+                num(w.blur.max(0.)),
+                num(w.saturation.max(0.)),
+                num(w.dim.clamp(0., 1.)),
+                num(w.field.clamp(0., 1.)),
             ),
         };
         let source = include_str!("shaders/frame.wgsl");
@@ -256,12 +430,14 @@ impl Look {
         // The bar's inset is the body's (shell.rs, `window.inset` and the tab's own), so the bar's controls and the
         // tabs share one column.
         theme.layout.scaffold.title_bar_padding = px(self.ui.bar.inset);
+        // macOS draws its traffic lights at its own size: centred in our bar as sized for this screen.
+        theme.layout.scaffold.traffic_light_inset =
+            crate::chrome::lights_room(&self.ui.window.lights, &self.ui.bar);
         // Our icons: one grid unit is a whole number of device pixels and the stroke is one unit, so every edge
         // lands on a pixel edge (icons.json). Parallax reads a 24 grid: the numbers in each drawing scale to it.
-        let unit = self.scale.round().max(1.);
         let to24 = 24. / self.icons.grid;
         let icons = &mut theme.parts.icons;
-        icons.style.size = px(self.icons.grid * unit / self.scale);
+        icons.style.size = self.unit() * self.icons.grid;
         icons.style.stroke = to24;
         icons.style.cap = LineCap::Butt;
         icons.style.join = LineJoin::Miter;
@@ -335,4 +511,492 @@ pub fn caps(chords: &[(String, Chord)], action: &str) -> Vec<String> {
         .find(|(n, _)| n == action)
         .map(|(_, chord)| keycaps(chord))
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use parallax::gpui::size;
+    use serde_json::Value;
+
+    fn design() -> Design {
+        Design::defaults().expect("the shipped design parses")
+    }
+
+    #[test]
+    fn the_fit_and_its_snap_for_every_screen() {
+        let ui = design().ui;
+        // (screen width, density, fit, grid in device px, chrome text in device px): every width a step turns at or
+        // that people own, at every common density. The grid is 4 and the text 13 as designed.
+        let table = [
+            (800., 1., 0.75, 3., 10.),
+            (800., 1.25, 0.75, 4., 12.),
+            (800., 1.5, 0.75, 5., 15.),
+            (800., 2., 0.75, 6., 20.),
+            (1099., 1., 0.75, 3., 10.),
+            (1099., 1.25, 0.75, 4., 12.),
+            (1099., 1.5, 0.75, 5., 15.),
+            (1099., 2., 0.75, 6., 20.),
+            (1100., 1., 0.875, 4., 11.),
+            (1100., 1.25, 0.875, 4., 14.),
+            (1100., 1.5, 0.875, 5., 17.),
+            (1100., 2., 0.875, 7., 23.),
+            (1366., 1., 0.875, 4., 11.),
+            (1366., 1.25, 0.875, 4., 14.),
+            (1366., 1.5, 0.875, 5., 17.),
+            (1366., 2., 0.875, 7., 23.),
+            (1920., 1., 1., 4., 13.),
+            (1920., 1.25, 1., 5., 16.),
+            (1920., 1.5, 1., 6., 20.),
+            (1920., 2., 1., 8., 26.),
+            (2560., 1., 1.125, 5., 15.),
+            (2560., 1.25, 1.125, 6., 18.),
+            (2560., 1.5, 1.125, 7., 22.),
+            (2560., 2., 1.125, 9., 29.),
+            (3840., 1., 1.125, 5., 15.),
+            (3840., 1.25, 1.125, 6., 18.),
+            (3840., 1.5, 1.125, 7., 22.),
+            (3840., 2., 1.125, 9., 29.),
+            // Widths that are no screen: below every step, none known, endless.
+            (0., 1., 0.75, 3., 10.),
+            (-1., 1., 1., 4., 13.),
+            (f32::NAN, 1., 1., 4., 13.),
+            (f32::INFINITY, 1., 1.125, 5., 15.),
+            (f32::NEG_INFINITY, 1., 1., 4., 13.),
+            // Densities that are no density count as 1.
+            (1920., 0., 1., 4., 13.),
+            (1920., -2., 1., 4., 13.),
+            (1920., f32::NAN, 1., 4., 13.),
+            (1920., f32::INFINITY, 1., 4., 13.),
+        ];
+        for (width, scale, want_fit, grid, text) in table {
+            let k = fit(width, &ui.fit);
+            assert_eq!(k, want_fit, "fit at {width} px");
+            let s = if scale.is_finite() && scale > 0. {
+                scale
+            } else {
+                1.
+            };
+            let sizing = sized(
+                &ui,
+                Screen {
+                    scale,
+                    width: Some(width),
+                },
+            );
+            for (what, got, want) in [("grid", sizing.ui.grid, grid), ("text", sizing.text, text)] {
+                assert!(
+                    got.is_finite() && got > 0.,
+                    "{what} at {width} px, {scale}x: {got}"
+                );
+                assert!(
+                    (got * s - want).abs() < 1e-3,
+                    "{what} at {width} px, {scale}x: {} device px",
+                    got * s
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_fit_from_bad_data_is_still_a_size() {
+        let fits = |steps: Vec<[f32; 2]>, least: f32, most: f32| FitUi {
+            steps,
+            least,
+            most,
+            tight: 150.,
+            wide: 420.,
+        };
+        // (what, the data, the fit at 1920 px)
+        let table = [
+            ("no steps", fits(vec![], 0.6, 1.5), 1.),
+            ("a step of 0", fits(vec![[0., 0.]], 0.6, 1.5), 0.6),
+            ("a step below 0", fits(vec![[0., -2.]], 0.6, 1.5), 0.6),
+            (
+                "a step that is no number",
+                fits(vec![[0., f32::NAN]], 0.6, 1.5),
+                0.6,
+            ),
+            ("a step past the most", fits(vec![[0., 9.]], 0.6, 1.5), 1.5),
+            (
+                "steps out of order",
+                fits(vec![[1400., 1.], [0., 0.75]], 0.6, 1.5),
+                1.,
+            ),
+            ("least over most", fits(vec![[0., 1.]], 2., 1.), 1.),
+            ("bounds of 0", fits(vec![[0., 1.]], 0., 0.), 1.),
+            (
+                "bounds that are no number",
+                fits(vec![[0., 1.25]], f32::NAN, f32::NAN),
+                1.25,
+            ),
+            (
+                "an endless step",
+                fits(vec![[0., f32::INFINITY]], f32::NAN, f32::NAN),
+                1.,
+            ),
+        ];
+        for (what, ui, want) in table {
+            assert_eq!(fit(1920., &ui), want, "{what}");
+        }
+    }
+
+    #[test]
+    fn room_and_lie_at_every_edge() {
+        let ui = design().ui.fit;
+        // (window width, height, grid, room, lie): tight below 150 units, wide above 420; on a 4 px grid that is
+        // 600 px and 1680 px.
+        let table = [
+            (599., 400., 4., Room::Tight, Lie::Landscape),
+            (600., 400., 4., Room::Regular, Lie::Landscape),
+            (1180., 760., 4., Room::Regular, Lie::Landscape),
+            (1680., 900., 4., Room::Regular, Lie::Landscape),
+            (1681., 900., 4., Room::Wide, Lie::Landscape),
+            (449., 400., 3., Room::Tight, Lie::Landscape),
+            (450., 400., 3., Room::Regular, Lie::Landscape),
+            (1261., 900., 3., Room::Wide, Lie::Landscape),
+            (500., 900., 4., Room::Tight, Lie::Portrait),
+            (800., 1200., 4., Room::Regular, Lie::Portrait),
+            (1800., 2400., 4., Room::Wide, Lie::Portrait),
+            (700., 700., 4., Room::Regular, Lie::Landscape),
+            (700., 701., 4., Room::Regular, Lie::Portrait),
+            (0., 0., 4., Room::Tight, Lie::Landscape),
+            (f32::NAN, f32::NAN, 4., Room::Regular, Lie::Landscape),
+            (800., 600., 0., Room::Wide, Lie::Landscape),
+            (800., 600., f32::NAN, Room::Regular, Lie::Landscape),
+        ];
+        for (w, h, grid, want_room, want_lie) in table {
+            assert_eq!(
+                room(size(w, h), grid, &ui),
+                (want_room, want_lie),
+                "{w} x {h} on {grid}"
+            );
+        }
+    }
+
+    /// Every number in `ui.json` as a path, an array's items as `*`, with its value.
+    fn numbers(v: &Value, path: String, out: &mut Vec<(String, f64)>) {
+        let at = |k: &str| match path.is_empty() {
+            true => k.to_owned(),
+            false => format!("{path}.{k}"),
+        };
+        match v {
+            Value::Number(n) => out.push((path, n.as_f64().unwrap_or(f64::NAN))),
+            Value::Array(a) => a.iter().for_each(|x| numbers(x, at("*"), out)),
+            Value::Object(m) => m.iter().for_each(|(k, x)| numbers(x, at(k), out)),
+            Value::Null | Value::Bool(_) | Value::String(_) => {}
+        }
+    }
+
+    /// The numbers `sized` grows: the grid, and every row of `SIZES`.
+    const GROWS: &[&str] = &[
+        "grid",
+        "pane.gap",
+        "pane.radius",
+        "pane.buttonGap",
+        "tabs.dot",
+        "bar.height",
+        "bar.inset",
+        "menu.lineWidth",
+        "menu.smaller",
+        "frost.blur",
+        "find.width",
+        "palette.caret",
+        "scroll.grab",
+        "backdrop.shader.sheetHeight",
+        "backdrop.shader.pillHeight",
+        "backdrop.shader.pillRadius",
+    ];
+
+    /// Every other number, and why it keeps its size.
+    const KEPT: &[&str] = &[
+        // Grid units: they grow with the grid itself.
+        "toast.width",
+        "toast.margin",
+        // A time.
+        "toast.ms",
+        "tabs.height",
+        "tabs.sideHeight",
+        "tabs.maxWidth",
+        "tabs.pad.*",
+        "tabs.sidePad.*",
+        "tabs.gap",
+        "tabs.radius",
+        "tabs.tile",
+        "tabs.tileRadius",
+        "tabs.close",
+        "tabs.strip",
+        "tabs.stripGap",
+        "tabs.rail",
+        "tabs.railMin",
+        "tabs.railMax",
+        "tabs.railEdge",
+        "tabs.railGap",
+        "tabs.minWidth",
+        "tabs.minWidthTight",
+        "pane.headerHeight",
+        "pane.title",
+        "pane.headerGap",
+        "pane.headerPad.*",
+        "pane.button",
+        "pane.buttonRadius",
+        "window.inset",
+        "window.least.*",
+        "bar.gap",
+        "bar.button",
+        "bar.radius",
+        "bar.drop",
+        "menu.row",
+        "menu.head",
+        "menu.padX",
+        "menu.gap",
+        "menu.radius",
+        "menu.lineAround.*",
+        "menu.icon",
+        "menu.end",
+        "menu.width.*",
+        "menu.pad",
+        "menu.corner",
+        "menu.margin",
+        "controls.sizes.*.*",
+        "controls.gap",
+        "controls.icon",
+        "controls.touch",
+        "controls.overlay",
+        "controls.radius.*",
+        "programs.markSize",
+        "settings.label",
+        "settings.labelTight",
+        "settings.welcomeWidth",
+        "settings.welcomeMark",
+        "wallpaper.shelf",
+        "fit.tight",
+        "fit.wide",
+        // The terminal's own: they follow the person's text and its zoom.
+        "type.size",
+        "type.row",
+        "type.weight",
+        "type.bold",
+        "type.letter",
+        "type.baseline",
+        "type.faint",
+        "type.contrast",
+        "type.stroke",
+        "cursor.bar",
+        "cursor.underline",
+        "cursor.height",
+        "cursor.radius",
+        "cursor.hollow",
+        "cursor.glow",
+        "cursor.blur",
+        "inlay.cols",
+        "inlay.radius",
+        "inlay.followCols",
+        "inlay.followGap",
+        "inlay.bar",
+        "inlay.tick",
+        "inlay.maxRows",
+        "inlay.maxBytes",
+        "inlay.waveBars",
+        "inlay.volume",
+        "inlay.frost",
+        "inlay.edge",
+        "inlay.edgeWidth",
+        "inlay.cacheBytes",
+        "inlay.gap",
+        "inlay.pad",
+        "inlay.scrub",
+        "inlay.unplayed",
+        "inlay.hover",
+        "inlay.buttonRadius",
+        "inlay.grade",
+        "scroll.scrollback",
+        "scroll.scrollbackBytes",
+        "scroll.speed",
+        "pictures.memory",
+        // Sizes on the screen, and what the system draws.
+        "window.width",
+        "window.height",
+        "window.lights.size",
+        "window.lights.gap",
+        "window.lights.after",
+        // The background's field and the wallpaper: a picture, not chrome.
+        "backdrop.seed",
+        "backdrop.fps",
+        "backdrop.drift",
+        "backdrop.size",
+        "backdrop.dots",
+        "backdrop.glyphs",
+        "backdrop.dotStrength",
+        "backdrop.glyphStrength",
+        "backdrop.sheetDots",
+        "backdrop.shadow",
+        "backdrop.glow.*",
+        "backdrop.vignette.*",
+        "backdrop.bottom",
+        "backdrop.dotTone",
+        "backdrop.shader.cell.*",
+        "backdrop.shader.glyphPixel",
+        "backdrop.shader.pillStops",
+        "backdrop.shader.light.*",
+        "backdrop.shader.spread",
+        "backdrop.shader.keyRays",
+        "backdrop.shader.skyRays",
+        "backdrop.shader.shares.*",
+        "backdrop.shader.glyphGain",
+        "backdrop.shader.glyphTone.*",
+        "backdrop.shader.coverage",
+        "wallpaper.position.*",
+        "wallpaper.blur",
+        "wallpaper.dim",
+        "wallpaper.saturation",
+        "wallpaper.field",
+        "wallpaper.most",
+        "wallpaper.thumb",
+        "wallpaper.quality",
+        "wallpaper.fps",
+        "wallpaper.filmMost",
+        // Shares, washes, opacities and colours.
+        "tabs.milk",
+        "tabs.hover",
+        "tabs.press",
+        "tabs.pill",
+        "tabs.quiet",
+        "tabs.closeHover",
+        "pane.zoom",
+        "pane.dim",
+        "pane.opacity",
+        "pane.frost",
+        "pane.buttonHover",
+        "window.opacity",
+        "bar.milk",
+        "bar.lit",
+        "bar.hover",
+        "bar.press",
+        "menu.hover",
+        "menu.press",
+        "menu.line",
+        "menu.milk",
+        "frost.bezel",
+        "frost.ior",
+        "frost.dispersion",
+        "frost.shine",
+        "frost.edge",
+        "frost.shadow",
+        "frost.tint",
+        "wash.light",
+        "wash.highlight",
+        "wash.highlightLight",
+        "find.highlight",
+        "palette.top",
+        "splits.step",
+        "splits.least",
+        "programs.tileContrast",
+        "derive.lightAt",
+        "derive.walk",
+        "derive.read",
+        "derive.ink",
+        "derive.accent",
+        "derive.program",
+        "derive.ink2",
+        "derive.ink3",
+        "derive.frame.*",
+        "derive.raisedLight",
+        "derive.raised",
+        "derive.worstLight",
+        "derive.rest",
+        "derive.hover.*",
+        "derive.raisedHover.*",
+        "derive.well.*",
+        "derive.ink2Mix",
+        "derive.ink3Mix",
+        "derive.ink3On",
+        "derive.line.*",
+        "derive.select",
+        "derive.bright",
+        // Times.
+        "prompt.glide",
+        "prompt.blink",
+        "motion.open",
+        "motion.close",
+        "motion.move",
+        "motion.arrive",
+        "motion.hover",
+        "motion.press",
+        "motion.stagger",
+        "motion.pulse",
+        "motion.out.*",
+        "motion.inOut.*",
+        "rex.backoffMs.*",
+        "rex.resizeBatchMs",
+        "rex.pingMs",
+        "rex.silenceMs",
+        "rex.connectMs",
+        "scroll.settle",
+        "scroll.idle",
+        "mouse.click",
+        "mouse.autoscroll",
+        "programs.lookMs",
+        "restore.every",
+        "notify.finishedAfter",
+        // Counts.
+        "tabs.reopen",
+        "bar.stripAt",
+        "palette.rows",
+        "palette.folders",
+        "notify.choiceRows",
+        "rex.attempts",
+        // The fit itself.
+        "fit.steps.*.*",
+        "fit.least",
+        "fit.most",
+    ];
+
+    #[test]
+    fn every_number_is_sized_or_kept() {
+        // Every number 3, so a size that grows shows (it becomes 9) and no default of 0 hides one.
+        fn three(v: &mut Value) {
+            match v {
+                Value::Number(n) => *n = 3.into(),
+                Value::Array(a) => a.iter_mut().for_each(three),
+                Value::Object(m) => m.values_mut().for_each(three),
+                Value::Null | Value::Bool(_) | Value::String(_) => {}
+            }
+        }
+        let mut json = serde_json::to_value(design().ui).expect("the design writes");
+        three(&mut json);
+        let ui: Ui = serde_json::from_value(json).expect("and reads back");
+        // A 3 px screen reaches every step (each 3 times), so the grid snaps to 9 and everything listed grows 3 times.
+        let sizing = sized(
+            &ui,
+            Screen {
+                scale: 1.,
+                width: Some(3.),
+            },
+        );
+        assert_eq!((sizing.grow, sizing.text), (3., 9.));
+        let mut seen = Vec::new();
+        numbers(
+            &serde_json::to_value(&sizing.ui).expect("writes"),
+            String::new(),
+            &mut seen,
+        );
+        for (path, v) in &seen {
+            let (grows, kept) = (
+                GROWS.contains(&path.as_str()),
+                KEPT.contains(&path.as_str()),
+            );
+            assert!(
+                grows != kept,
+                "{path}: list it once, in SIZES and GROWS if it is a px size of the chrome, else KEPT"
+            );
+            assert_eq!(*v, if grows { 9. } else { 3. }, "{path}");
+        }
+        for listed in GROWS.iter().chain(KEPT) {
+            assert!(
+                seen.iter().any(|(p, _)| p == listed),
+                "{listed} is listed but not in ui.json"
+            );
+        }
+    }
 }

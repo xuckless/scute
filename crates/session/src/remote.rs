@@ -159,20 +159,30 @@ impl Remote {
         }
     }
 
-    /// A file on the terminal's machine, whole. A relative path is from the foreground program's directory.
-    pub async fn download(&self, path: &str) -> Result<Vec<u8>, Error> {
+    /// A file on the terminal's machine, whole, when it is no more than `most` bytes: a bigger one is refused before
+    /// any of it is held, and one that turns out bigger than it said is dropped as it passes. A relative path is from
+    /// the foreground program's directory.
+    pub async fn download(&self, path: &str, most: u64) -> Result<Vec<u8>, Error> {
         let begun = self
             .term(
                 "download_begin",
                 json!({"ref": format!("download:{}", uuid::Uuid::new_v4()), "path": path}),
             )
             .await?;
+        let too_big = move || Error::Protocol(format!("over {most} bytes: too big to fetch"));
+        let said = begun["size"].as_u64().unwrap_or(0);
+        if said > most {
+            return Err(too_big());
+        }
         let link = self.link.clone();
         on_rex(async move {
             let mut ws = link.bytes(&begun).await?;
-            let mut got = Vec::with_capacity(begun["size"].as_u64().unwrap_or(0) as usize);
+            let mut got = Vec::with_capacity(usize::try_from(said).unwrap_or(0));
             while let Some(msg) = ws.next().await {
                 match msg? {
+                    Message::Binary(b) if (got.len() + b.len()) as u64 > most => {
+                        return Err(too_big());
+                    }
                     Message::Binary(b) => got.extend_from_slice(&b),
                     Message::Close(f) => match f.map(|f| u16::from(f.code)) {
                         Some(1000) | None => break,

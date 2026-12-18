@@ -4,6 +4,7 @@
 pub mod args;
 pub mod card;
 pub mod choices;
+pub mod chrome;
 pub mod controls;
 pub mod field;
 pub mod find;
@@ -22,4 +23,5 @@ pub mod restore;
 pub mod settings;
 pub mod shell;
 pub mod sprites;
+pub mod toast;
 pub mod wallpaper;

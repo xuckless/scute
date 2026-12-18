@@ -2,7 +2,7 @@
 //! leaves the placeholder saying what to install, with a way out: the browser, or the system's own viewer.
 //! The page has the keys once clicked; Ctrl+Shift+Esc (the pane's) gives them back.
 
-use super::{Do, button, tell};
+use super::{Do, Source, button, source, tell};
 use crate::look::{Look, hsla};
 use crate::pane::TermPane;
 use parallax::gpui::{
@@ -13,15 +13,46 @@ use parallax_inlay_pdf::{PdfView, PdfViewEvent};
 use parallax_inlay_web_view::{WebSession, WebSessionEvent, WebView};
 use seesaw_config::see::Show;
 
-/// A page or a document: its session once made, and why it failed if it did.
-#[derive(Default)]
-pub struct Web {
-    session: Option<NativeObject<WebSession>>,
-    pub failed: Option<String>,
+/// A page: one value for where it is in its life, with what each state holds.
+pub enum Web {
+    /// Not made yet: the session needs the window, so it is made at the first draw.
+    Unmade,
+    /// Made, its first address still loading. What it ends on (a redirect, a slash added) is not the person's
+    /// doing, so it doesn't rewrite the command.
+    Opening(NativeObject<WebSession>),
+    /// Its first load is done: from here a new address is a followed link.
+    Open(NativeObject<WebSession>),
+    /// The engine isn't there or the page failed: why, in words.
+    Failed(String),
+}
+
+/// A document: shown by its native view (made by the draw itself), or failed and why.
+pub enum Pdf {
+    Showing,
+    Failed(String),
+}
+
+/// What an engine says when it isn't there at all, lowercased: such a failure reads as the install hint instead.
+const MISSING_ENGINE: &[&str] = &["no os view", "pdfium", "wpe"];
+
+/// A failure in words, with the install hint for `kind` from `ui.json` when the engine isn't there at all. The one
+/// place failures turn into words.
+pub fn why(kind: &str, said: &str, look: &Look) -> String {
+    let lower = said.to_lowercase();
+    match MISSING_ENGINE.iter().any(|m| lower.contains(m)) {
+        true => look
+            .ui
+            .inlay
+            .missing
+            .get(kind)
+            .cloned()
+            .unwrap_or_else(|| said.to_owned()),
+        false => said.to_owned(),
+    }
 }
 
 /// What shows where the native view isn't (yet): its words, and the way out.
-fn stand_in(why: Option<&str>, look: &Look, out: AnyElement) -> AnyElement {
+fn stand_in(why: &str, look: &Look, out: Option<AnyElement>) -> AnyElement {
     let r = &look.roles;
     div()
         .size_full()
@@ -33,20 +64,29 @@ fn stand_in(why: Option<&str>, look: &Look, out: AnyElement) -> AnyElement {
         .text_size(px(look.ui.kind.size))
         .font_family(SharedString::from(look.ui.kind.text.clone()))
         .text_color(hsla(r.ink3))
-        .child(SharedString::from(why.unwrap_or_default().to_owned()))
-        .child(out)
+        .child(SharedString::from(why.to_owned()))
+        .children(out)
         .into_any_element()
 }
 
-/// A failure in words, with the install hint for `kind` from `ui.json` when the engine isn't there at all.
-fn why(kind: &str, said: &str, look: &Look) -> String {
-    let hint = look.ui.inlay.missing.get(kind).cloned().unwrap_or_default();
-    match said.contains("no OS view")
-        || said.to_lowercase().contains("pdfium")
-        || said.to_lowercase().contains("wpe")
-    {
-        true => hint,
-        false => said.to_owned(),
+/// The way out to the browser (an http(s) address) or the system (a page on this computer); none for anything else.
+fn way_out(show: &Show, id: u64, look: &Look) -> Option<AnyElement> {
+    let src = show.src.clone();
+    match source(&src) {
+        Source::Url => Some(button(("browser", id), "open", "Open in browser", look, {
+            move |_, _, cx| cx.open_url(&src)
+        })),
+        Source::Path => Some(button(
+            ("browser", id),
+            "open",
+            "Open with the system",
+            look,
+            {
+                let path = std::path::PathBuf::from(src);
+                move |_, _, cx| cx.open_with_system(&path)
+            },
+        )),
+        Source::Refused => None,
     }
 }
 
@@ -59,19 +99,19 @@ pub fn draw(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    if page.session.is_none() && page.failed.is_none() {
-        // A page on this computer is a file URL to the engine.
-        let url = match show.src.contains("://") {
-            true => show.src.clone(),
-            false => format!("file://{}", show.src),
+    if let Web::Unmade = page {
+        // A page on this computer is a file URL to the engine; `load` let only http(s) and paths through.
+        let url = match source(&show.src) {
+            Source::Url => show.src.clone(),
+            Source::Path | Source::Refused => format!("file://{}", show.src),
         };
-        match NativeObject::new(WebSession::new(url), window, cx) {
+        *page = match NativeObject::new(WebSession::new(url), window, cx) {
             Ok(s) => {
                 let pane = pane.clone();
                 s.on_event(move |e, cx| {
                     let what = match e {
                         WebSessionEvent::LoadingFailed(why) => Do::Fail(why.to_string()),
-                        // A followed link: the command now names where the page is.
+                        // A load ended: the first one opens the page, later ones are followed links.
                         WebSessionEvent::PageStateChanged(state) if !state.is_loading => {
                             Do::Went(state.url.to_string())
                         }
@@ -79,47 +119,40 @@ pub fn draw(
                     };
                     let _ = pane.update(cx, |p, cx| p.inlay(id, what, cx));
                 });
-                page.session = Some(s);
+                Web::Opening(s)
             }
-            Err(e) => page.failed = Some(why("web", &e.to_string(), look)),
-        }
+            Err(e) => Web::Failed(why("web", &e.to_string(), look)),
+        };
     }
-    let browser = button(("browser", id), "open", "Open in browser", look, {
-        let url = show.src.clone();
-        move |_, _, cx| cx.open_url(&url)
-    });
-    match (&page.session, &page.failed) {
+    let out = way_out(show, id, look);
+    match page {
         // Until the page's first picture: what it is waiting for, so a page that never comes says so.
-        (Some(s), None) => Inlay::new(("web", id), WebView::new(s.clone()))
+        Web::Opening(s) | Web::Open(s) => Inlay::new(("web", id), WebView::new(s.clone()))
             .placeholder(stand_in(
-                Some(&format!("{} {}", look.ui.inlay.loading, show.src)),
+                &format!("{} {}", look.ui.inlay.loading, show.src),
                 look,
-                browser,
+                out,
             ))
             .background_color(hsla(look.roles.well))
             .corner_radii(px(look.ui.inlay.radius))
             .size_full()
             .into_any_element(),
-        (_, failed) => stand_in(failed.as_deref(), look, browser),
+        Web::Failed(failed) => stand_in(failed, look, out),
+        // Made above; a failed make is `Failed`.
+        Web::Unmade => stand_in(&look.ui.inlay.loading, look, out),
     }
 }
 
 pub fn pdf(
-    page: &Web,
+    page: &Pdf,
     show: &Show,
     id: u64,
     look: &Look,
     pane: &WeakEntity<TermPane>,
 ) -> AnyElement {
-    let index = show
-        .flag("page")
-        .and_then(|p| p.parse::<i32>().ok())
-        .unwrap_or(1)
-        - 1;
-    let system = button(("system", id), "open", "Open with the system", look, {
-        let path = std::path::PathBuf::from(&show.src);
-        move |_, _, cx| cx.open_with_system(&path)
-    });
+    let shown = show.page();
+    // PDFium counts pages from 0 in an i32; a page past that is its last.
+    let index = i32::try_from(shown.saturating_sub(1)).unwrap_or(i32::MAX);
     let turn = |by: i32, glyph| {
         button(
             ("page", id * 2 + u64::from(by > 0)),
@@ -130,16 +163,19 @@ pub fn pdf(
         )
     };
     let r = &look.roles;
-    let view = match &page.failed {
-        Some(why) => stand_in(Some(why), look, system),
-        None => {
+    let view = match page {
+        Pdf::Failed(why) => stand_in(why, look, way_out(show, id, look)),
+        Pdf::Showing => {
             let pane = pane.clone();
-            let missing = why("pdf", "pdfium", look);
             Inlay::new(
                 ("pdf", id),
-                PdfView::new(show.src.clone()).page_index(index.max(0)),
+                PdfView::new(show.src.clone()).page_index(index),
             )
-            .placeholder(stand_in(Some(&missing), look, system))
+            .placeholder(stand_in(
+                &format!("{} {}", look.ui.inlay.loading, show.src),
+                look,
+                way_out(show, id, look),
+            ))
             .background_color(hsla(r.well))
             .on_event(move |e, _, cx| {
                 if let PdfViewEvent::LoadingFailed(why) = e {
@@ -168,7 +204,7 @@ pub fn pdf(
                 .text_size(px(look.ui.kind.size - 1.))
                 .text_color(hsla(r.ink2))
                 .child(turn(-1, "chevron-left"))
-                .child(SharedString::from(format!("{}", index + 1)))
+                .child(SharedString::from(shown.to_string()))
                 .child(turn(1, "chevron-right")),
         )
         .into_any_element()

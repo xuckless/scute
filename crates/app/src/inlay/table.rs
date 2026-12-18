@@ -81,7 +81,16 @@ pub fn draw(
 ) -> AnyElement {
     match show.kind {
         Kind::Plot => plot(t, show, look),
-        _ => grid(t, show, id, w, look, pane),
+        // A table and a folder are grids; the other kinds never hold a table.
+        Kind::Table
+        | Kind::Files
+        | Kind::Image
+        | Kind::Film
+        | Kind::Audio
+        | Kind::Web
+        | Kind::Pdf
+        | Kind::Page
+        | Kind::Diff => grid(t, show, id, w, look, pane),
     }
 }
 

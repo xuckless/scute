@@ -361,6 +361,9 @@ fn the_program_a_command_line_runs() {
     let p = &design.ui.programs;
     let table = [
         ("claude", "claude"),
+        ("/usr/bin/sh /usr/bin/command claude --resume", "claude"),
+        // All Rex shows of that line (it never gives the arguments): the pane then asks the tab's title.
+        ("/usr/bin/sh /usr/bin/command", "sh"),
         ("node /usr/bin/claude", "claude"),
         ("node /home/me/.npm-global/bin/claude --resume", "claude"),
         ("/usr/bin/node /home/me/.local/bin/codex", "codex"),

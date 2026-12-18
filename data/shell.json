@@ -144,9 +144,10 @@
     }
   ],
   "recommend": [
-    {"tool": "starship", "name": "Starship", "icon": "terminal", "help": "A fast prompt that shows where you are and what git is doing"},
-    {"tool": "sheldon", "name": "Sheldon", "icon": "package", "help": "Loads zsh plugins quickly, each pinned to a version"},
-    {"tool": "skink", "name": "skink", "icon": "app:skink", "help": "An editor that lives in the terminal"}
+    {"tool": "starship", "name": "Starship", "icon": "terminal", "help": "Shows where you are and what's going on, right in the line you type on"},
+    {"tool": "sheldon", "name": "Sheldon", "icon": "package", "help": "Adds helpers such as suggestions as you type"},
+    {"tool": "skink", "name": "skink", "icon": "app:skink", "help": "A text editor that opens right in the window"}
   ],
+  "agents": {"name": "AI agents", "icon": "sparkle", "help": "Lets AI helpers such as Claude show in your tabs when they are working or waiting for you", "on": "Ready", "off": "Not set up yet"},
   "openFilesInSkink": false
 }

@@ -2,29 +2,32 @@
 //! added anywhere is a setting at once. It sits where a tab's sheets sit; the terminals keep running underneath. Each
 //! change goes live through `live::set` and is saved a moment after it rests.
 
+use crate::card::Cards;
 use crate::controls::{
-    curve, g, glyph, hsv_rgb, pad, picker, rgb_hsv, spot, swatch, switch, wash, well,
+    button, curve, glyph, hsv_rgb, pad, picker, plain, rgb_hsv, spot, swatch, switch, well,
 };
 use crate::field::{Field, FieldEvent};
 use crate::live::{self, Live};
-use crate::look::{Look, hsla, keycaps};
+use crate::look::{Lie, Look, Room, Screen, hsla, keycaps, room};
 use crate::menu::{Place, Row as MenuRow};
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
     Anchor, AnyElement, AnyView, App, AppContext as _, Bounds, ClipboardItem, Context, CornerShape,
     Entity, EventEmitter, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
     Keystroke, MouseButton, MouseMoveEvent, ParentElement, Pixels, Render, Role, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, point, px, svg,
 };
 use parallax::icons::icon;
 use parallax::prelude::ActiveTheme as _;
 use parallax_style::transition::{Props, TransitionExt as _};
 use seesaw_config::store::{FILES, config_dir, diff, merge};
-use seesaw_config::walk::{DEFAULT_SETTINGS, Kind, Row, Settings as Meta, join, range, words};
+use seesaw_config::walk::{
+    Body, DEFAULT_SETTINGS, Kind, Row, Settings as Meta, join, range, words,
+};
 use seesaw_config::{Chord, Keys, Platform, Rgb};
 use serde_json::{Value, json};
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher as _, RandomState};
 use std::rc::Rc;
 
@@ -33,19 +36,37 @@ pub enum SettingsEvent {
     Close,
 }
 
-/// The one thing the pane is in the middle of, if anything.
-enum Mode {
+/// A field being typed in and its subscription: both go when the mode that holds them goes.
+struct Typing {
+    field: Entity<Field>,
+    _sub: Subscription,
+}
+
+/// The one thing the pane is in the middle of, with what belongs to it. `T` is what a field being typed in carries
+/// (`Typing`); the tests carry `()`. Every change goes through `Mode::next`.
+#[derive(Debug, PartialEq)]
+enum Mode<T = Typing> {
     Idle,
     /// Typing a value (text, number, Bézier, icon) or a theme's new name.
-    Edit(String, Entity<Field>),
+    Edit {
+        path: String,
+        typing: T,
+    },
     /// Naming a key to add to a map.
-    AddKey(String, Entity<Field>),
+    AddKey {
+        path: String,
+        typing: T,
+    },
     /// Pasting settings, or a file's path to read them from.
-    Import(Entity<Field>),
+    Import(T),
     /// A choice's menu is open.
     Choice(String),
-    /// A colour's picker is open in place, with its hex field.
-    Colour(String, [f32; 3], Entity<Field>),
+    /// A colour's picker is open in place, with its hex field; `hsv` is where the picker's knobs sit.
+    Colour {
+        path: String,
+        hsv: [f32; 3],
+        typing: T,
+    },
     /// A Bézier's handles are out to drag.
     Bezier(String),
     /// A number dragged sideways: where the drag began and the value then.
@@ -66,22 +87,424 @@ enum Mode {
     FindKey,
 }
 
+/// What can happen to the mode.
+#[derive(Debug, PartialEq)]
+enum Event<T = Typing> {
+    /// Something was pressed that starts a mode.
+    Open(Mode<T>),
+    /// A field was submitted or let go, a menu picked from or shut, a clash answered.
+    Done,
+    /// Escape, with no modifier.
+    Escape,
+    /// A modifier went down, on its own, while the pane itself has focus.
+    Modifier,
+    /// Any other key while the pane itself has focus; `owners` are the actions already bound to it.
+    Chord {
+        chord: Chord,
+        spec: String,
+        owners: Vec<String>,
+    },
+    /// The pane itself doesn't have focus (it went to the search, or away).
+    Blur,
+    /// The pointer moved; `left` is the left button held.
+    Move { x: f32, left: bool },
+    /// The left button came up over the pane.
+    Up,
+    /// The value at this path changed shape (an item moved, copied, removed or reset): what points into it is stale.
+    Changed(String),
+    /// The colour picker's knobs go here (the hex field read, or the picker dragged).
+    Hsv([f32; 3]),
+}
+
+/// What a change of mode asks the pane to do.
+#[derive(Debug, PartialEq)]
+enum Act {
+    /// The event changed nothing and goes on (a key to the app): no redraw, so a pointer moving costs nothing.
+    Ignore,
+    /// The mode changed; draw it again.
+    Redraw,
+    /// The key stops here.
+    Take,
+    Close,
+    Bind {
+        action: String,
+        index: usize,
+        spec: String,
+    },
+    Find(Chord),
+    /// Enter, with nothing under way: the welcome's Next. The key still goes on.
+    Next,
+    Scrub {
+        path: String,
+        was: f64,
+        dx: f32,
+    },
+    /// Type the number at this path.
+    Type(String),
+}
+
+/// Enter on its own: the welcome's Next.
+fn enter() -> Chord {
+    Chord {
+        key: "enter".into(),
+        ..Chord::default()
+    }
+}
+
+/// How far the pointer goes before a press on a number is a drag, logical px.
+const SCRUB_SLOP: f32 = 3.;
+
+/// Whether `path` is `root` or inside it.
+fn under(path: &str, root: &str) -> bool {
+    path.strip_prefix(root)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+impl<T> Mode<T> {
+    /// Whether the mode points into `root`, so a change of its shape leaves the mode pointing at the wrong thing.
+    fn inside(&self, root: &str) -> bool {
+        match self {
+            Mode::Edit { path, .. }
+            | Mode::AddKey { path, .. }
+            | Mode::Colour { path, .. }
+            | Mode::Scrub { path, .. }
+            | Mode::Choice(path)
+            | Mode::Bezier(path) => under(path, root),
+            Mode::Record { action, .. } => under(&join(SHORTCUTS, action), root),
+            Mode::Idle | Mode::Import(_) | Mode::FindKey => false,
+        }
+    }
+
+    /// Every (mode, event) is written out here; add behaviour as a mode, an event or a row, never as a check around
+    /// a call to `go`.
+    fn next(self, ev: Event<T>) -> (Mode<T>, Act) {
+        use Mode as M;
+        match ev {
+            Event::Open(mode) => (mode, Act::Redraw),
+            Event::Done => (M::Idle, Act::Redraw),
+            Event::Escape => match self {
+                M::Idle => (M::Idle, Act::Close),
+                M::Edit { .. }
+                | M::AddKey { .. }
+                | M::Import(_)
+                | M::Choice(_)
+                | M::Colour { .. }
+                | M::Bezier(_)
+                | M::Scrub { .. }
+                | M::Record { .. }
+                | M::FindKey => (M::Idle, Act::Take),
+            },
+            // Nothing reaches the app's shortcuts while a chord is being taken.
+            Event::Modifier => match self {
+                m @ (M::Record { clash: None, .. } | M::FindKey) => (m, Act::Take),
+                m @ (M::Idle
+                | M::Edit { .. }
+                | M::AddKey { .. }
+                | M::Import(_)
+                | M::Choice(_)
+                | M::Colour { .. }
+                | M::Bezier(_)
+                | M::Scrub { .. }
+                | M::Record { clash: Some(_), .. }) => (m, Act::Ignore),
+            },
+            Event::Chord {
+                chord,
+                spec,
+                owners,
+            } => match self {
+                M::Record {
+                    action,
+                    index,
+                    clash: None,
+                } => match owners.into_iter().find(|o| *o != action) {
+                    Some(other) => (
+                        M::Record {
+                            action,
+                            index,
+                            clash: Some((other, spec)),
+                        },
+                        Act::Take,
+                    ),
+                    None => (
+                        M::Idle,
+                        Act::Bind {
+                            action,
+                            index,
+                            spec,
+                        },
+                    ),
+                },
+                M::FindKey => (M::Idle, Act::Find(chord)),
+                M::Idle if chord == enter() => (M::Idle, Act::Next),
+                m @ (M::Idle
+                | M::Edit { .. }
+                | M::AddKey { .. }
+                | M::Import(_)
+                | M::Choice(_)
+                | M::Colour { .. }
+                | M::Bezier(_)
+                | M::Scrub { .. }
+                | M::Record { clash: Some(_), .. }) => (m, Act::Ignore),
+            },
+            // Waiting for a chord needs the pane's focus: keys typed elsewhere are not a chord.
+            Event::Blur => match self {
+                M::Record { .. } | M::FindKey => (M::Idle, Act::Redraw),
+                m @ (M::Idle
+                | M::Edit { .. }
+                | M::AddKey { .. }
+                | M::Import(_)
+                | M::Choice(_)
+                | M::Colour { .. }
+                | M::Bezier(_)
+                | M::Scrub { .. }) => (m, Act::Ignore),
+            },
+            Event::Move { x, left } => match self {
+                // The button came up somewhere the pane didn't hear it: the drag is over.
+                M::Scrub { .. } if !left => (M::Idle, Act::Redraw),
+                M::Scrub {
+                    path,
+                    from,
+                    was,
+                    moved,
+                } => {
+                    let dx = x - from;
+                    let moved = moved || dx.abs() > SCRUB_SLOP;
+                    let act = match moved {
+                        true => Act::Scrub {
+                            path: path.clone(),
+                            was,
+                            dx,
+                        },
+                        false => Act::Ignore,
+                    };
+                    (
+                        M::Scrub {
+                            path,
+                            from,
+                            was,
+                            moved,
+                        },
+                        act,
+                    )
+                }
+                m @ (M::Idle
+                | M::Edit { .. }
+                | M::AddKey { .. }
+                | M::Import(_)
+                | M::Choice(_)
+                | M::Colour { .. }
+                | M::Bezier(_)
+                | M::Record { .. }
+                | M::FindKey) => (m, Act::Ignore),
+            },
+            Event::Up => match self {
+                // A press that never moved is a press to type it.
+                M::Scrub {
+                    path, moved: false, ..
+                } => (M::Idle, Act::Type(path)),
+                M::Scrub { moved: true, .. } => (M::Idle, Act::Redraw),
+                m @ (M::Idle
+                | M::Edit { .. }
+                | M::AddKey { .. }
+                | M::Import(_)
+                | M::Choice(_)
+                | M::Colour { .. }
+                | M::Bezier(_)
+                | M::Record { .. }
+                | M::FindKey) => (m, Act::Ignore),
+            },
+            Event::Changed(root) => match self.inside(&root) {
+                true => (M::Idle, Act::Redraw),
+                false => (self, Act::Ignore),
+            },
+            Event::Hsv(hsv) => match self {
+                M::Colour { path, typing, .. } => (M::Colour { path, hsv, typing }, Act::Redraw),
+                m @ (M::Idle
+                | M::Edit { .. }
+                | M::AddKey { .. }
+                | M::Import(_)
+                | M::Choice(_)
+                | M::Bezier(_)
+                | M::Scrub { .. }
+                | M::Record { .. }
+                | M::FindKey) => (m, Act::Ignore),
+            },
+        }
+    }
+}
+
+/// What the pane shows: one section, a search across all of them, the actions bound to a chord, or a step of the
+/// welcome (by its id in `settings.json` `welcome`). Searching and finding remember the section to come back to
+/// (`back`). Every change goes through `View::next`.
+#[derive(Clone, Debug, PartialEq)]
+enum View {
+    Section(String),
+    Search { query: String, back: String },
+    Found { chord: Chord, back: String },
+    Welcome(String),
+}
+
+/// What can happen to the view.
+#[derive(Debug, PartialEq)]
+enum Go {
+    /// A section picked (the rail, the window, a shortcut).
+    Show(String),
+    /// The search's words, as typed.
+    Type(String),
+    /// A chord pressed to find what it does.
+    Find(Chord),
+    /// The welcome, from its first step.
+    Begin,
+    /// The welcome's Next (or Enter), and its Back.
+    Next,
+    Back,
+    /// A step of the welcome picked by its id.
+    Step(String),
+}
+
+/// Where a change of view leaves the pane: on a view, or closed (the welcome is over).
+#[derive(Debug, PartialEq)]
+enum Turn {
+    To(View),
+    Close,
+}
+
+/// What the window asks the pane to show.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Open<'a> {
+    /// Whatever it shows; a new pane starts on the first section.
+    Any,
+    Section(&'a str),
+    Welcome,
+}
+
+impl Open<'_> {
+    /// The change of view that shows it; `None`: the view as it is.
+    fn go(self) -> Option<Go> {
+        match self {
+            Open::Any => None,
+            Open::Section(at) => Some(Go::Show(at.to_owned())),
+            Open::Welcome => Some(Go::Begin),
+        }
+    }
+}
+
+impl View {
+    /// Every (view, event) is written out here; add behaviour as a view, an event or a row. `steps` are the
+    /// welcome's step ids in order.
+    fn next(self, go: Go, steps: &[String]) -> Turn {
+        let at = |id: &str| steps.iter().position(|s| s == id);
+        let to = Turn::To;
+        match (self, go) {
+            (
+                View::Section(_) | View::Search { .. } | View::Found { .. } | View::Welcome(_),
+                Go::Show(section),
+            ) => to(View::Section(section)),
+            (View::Section(back), Go::Type(q)) if q.trim().is_empty() => to(View::Section(back)),
+            (View::Section(back), Go::Type(query)) => to(View::Search { query, back }),
+            (View::Search { back, .. }, Go::Type(q)) if q.trim().is_empty() => {
+                to(View::Section(back))
+            }
+            (View::Search { back, .. }, Go::Type(query)) => to(View::Search { query, back }),
+            // Finding empties the search; that emptying is no reason to leave.
+            (found @ View::Found { .. }, Go::Type(q)) if q.trim().is_empty() => to(found),
+            (View::Found { back, .. }, Go::Type(query)) => to(View::Search { query, back }),
+            (
+                View::Section(back) | View::Search { back, .. } | View::Found { back, .. },
+                Go::Find(chord),
+            ) => to(View::Found { chord, back }),
+            // The welcome has no search: typing and finding leave it where it is.
+            (welcome @ View::Welcome(_), Go::Type(_) | Go::Find(_)) => to(welcome),
+            (
+                view @ (View::Section(_)
+                | View::Search { .. }
+                | View::Found { .. }
+                | View::Welcome(_)),
+                Go::Begin,
+            ) => to(steps.first().cloned().map_or(view, View::Welcome)),
+            // Next and Back mean nothing outside the welcome (Enter goes on to the program).
+            (
+                view @ (View::Section(_) | View::Search { .. } | View::Found { .. }),
+                Go::Next | Go::Back,
+            ) => to(view),
+            // Next on the last step ends the welcome.
+            (View::Welcome(id), Go::Next) => match at(&id).map(|i| steps.get(i + 1)) {
+                Some(Some(after)) => to(View::Welcome(after.clone())),
+                Some(None) => Turn::Close,
+                None => to(View::Welcome(id)),
+            },
+            // Back on the first step stays there.
+            (View::Welcome(id), Go::Back) => {
+                match at(&id)
+                    .and_then(|i| i.checked_sub(1))
+                    .and_then(|i| steps.get(i))
+                {
+                    Some(before) => to(View::Welcome(before.clone())),
+                    None => to(View::Welcome(id)),
+                }
+            }
+            // A step picked goes to it, from the welcome or from anywhere; an id that is no step changes nothing.
+            (
+                view @ (View::Section(_)
+                | View::Search { .. }
+                | View::Found { .. }
+                | View::Welcome(_)),
+                Go::Step(id),
+            ) => match at(&id) {
+                Some(_) => to(View::Welcome(id)),
+                None => to(view),
+            },
+        }
+    }
+
+    /// The section the view comes from; the welcome comes from none.
+    fn back(&self) -> Option<&str> {
+        match self {
+            View::Section(s) | View::Search { back: s, .. } | View::Found { back: s, .. } => {
+                Some(s)
+            }
+            View::Welcome(_) => None,
+        }
+    }
+
+    /// The search's words, as the search field should hold them.
+    fn query(&self) -> &str {
+        match self {
+            View::Search { query, .. } => query,
+            View::Section(_) | View::Found { .. } | View::Welcome(_) => "",
+        }
+    }
+
+    /// Whether it already shows what `open` asks for: asking again shuts the pane.
+    fn shows(&self, open: Open) -> bool {
+        match (open, self) {
+            (Open::Any, _) => true,
+            (Open::Section(at), view) => view.back() == Some(at),
+            (Open::Welcome, View::Welcome(_)) => true,
+            (Open::Welcome, View::Section(_) | View::Search { .. } | View::Found { .. }) => false,
+        }
+    }
+}
+
 pub struct Settings {
     pub focus: FocusHandle,
     meta: Meta,
     look: Look,
-    section: String,
+    view: View,
     search: Entity<Field>,
     mode: Mode,
-    /// The chord found by `FindKey`: shortcuts are filtered to it.
-    found: Option<Chord>,
     /// Why a row's last change was refused, or what it costs; quiet, on the row.
     notes: HashMap<String, String>,
     fonts: Vec<String>,
-    /// Folded groups pressed open (`folded` in settings.json).
-    open: std::collections::HashSet<String>,
+    /// Folded rows pressed open (`folded` in settings.json).
+    unfolded: HashSet<String>,
+    /// Groups of Your choices pressed shut (they start open).
+    shut: HashSet<String>,
     scroll: ScrollHandle,
-    _subs: Vec<Subscription>,
+    /// The window's room and lie as last drawn: the rail and the names' column follow them.
+    room: (Room, Lie),
+    /// The pane's own subscriptions, for as long as it lives; a field's goes with its mode.
+    _subs: [Subscription; 3],
 }
 
 impl EventEmitter<SettingsEvent> for Settings {}
@@ -94,13 +517,11 @@ const MODIFIERS: &[&str] = &[
 /// The section the shortcuts live in.
 pub const SHORTCUTS: &str = "ui/keys";
 
+/// The app's mark, one colour, for the welcome (the icon wears `prompt` for now: `assets/brand`).
+const MARK: &[u8] = include_bytes!("../../../assets/brand/prompt-one-colour.svg");
+
 impl Settings {
-    pub fn new(
-        section: Option<&str>,
-        look: Look,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(open: Open, look: Look, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let meta = Meta::parse(DEFAULT_SETTINGS).unwrap_or_else(|e| {
             log::warn!("settings.json: {e}");
             Meta::default()
@@ -109,50 +530,92 @@ impl Settings {
         let mut fonts = window.text_system().all_font_names();
         fonts.sort();
         fonts.dedup();
-        let subs = vec![
-            cx.subscribe(&search, |s, _, ev: &FieldEvent, cx| match ev {
-                FieldEvent::Cancel if s.search.read(cx).text().is_empty() => {
-                    cx.emit(SettingsEvent::Close)
+        let focus = cx.focus_handle();
+        let subs = [
+            cx.subscribe(&search, |s, f, ev: &FieldEvent, cx| match ev {
+                FieldEvent::Cancel if f.read(cx).text().is_empty() => cx.emit(SettingsEvent::Close),
+                FieldEvent::Cancel => s.look_at(Go::Type(String::new()), cx),
+                FieldEvent::Change => {
+                    let text = f.read(cx).text().to_owned();
+                    s.look_at(Go::Type(text), cx)
                 }
-                FieldEvent::Cancel => s.search.update(cx, |f, cx| f.set_text("", cx)),
-                _ => cx.notify(),
+                FieldEvent::Submit => cx.notify(),
             }),
             cx.observe_global::<Live>(|s, cx| {
-                s.look = Look::new(live::design(cx), s.look.scale);
-                let look = s.look.clone();
-                s.search.update(cx, |f, cx| f.set_look(look, cx));
-                cx.notify()
+                let screen = s.look.screen;
+                s.relook(screen, cx)
             }),
+            cx.on_blur(&focus, window, |s, _, cx| s.go(Event::Blur, cx)),
         ];
-        let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let room = room(
+            window.viewport_size().map(f32::from),
+            look.ui.grid,
+            &look.ui.fit,
+        );
+        let first = View::Section(
+            meta.sections
+                .first()
+                .map_or_else(|| "ui".into(), |s| s.path.clone()),
+        );
+        let view = match open
+            .go()
+            .map(|go| first.clone().next(go, &meta.welcome.ids()))
+        {
+            Some(Turn::To(view)) => view,
+            Some(Turn::Close) | None => first,
+        };
         Settings {
             focus,
-            section: section
-                .map(str::to_owned)
-                .or_else(|| meta.sections.first().map(|s| s.path.clone()))
-                .unwrap_or_else(|| "ui".into()),
+            view,
             meta,
             look,
             search,
             mode: Mode::Idle,
-            found: None,
             notes: HashMap::new(),
             fonts,
-            open: Default::default(),
+            unfolded: HashSet::new(),
+            shut: HashSet::new(),
             scroll: ScrollHandle::new(),
+            room,
             _subs: subs,
         }
     }
 
-    pub fn section(&self) -> &str {
-        &self.section
+    /// The design again, sized for `screen`.
+    fn relook(&mut self, screen: Screen, cx: &mut Context<Self>) {
+        self.look = Look::new(live::design(cx), screen);
+        let look = self.look.clone();
+        self.search.update(cx, |f, cx| f.set_look(look, cx));
+        cx.notify()
     }
 
-    pub fn show(&mut self, section: &str, cx: &mut Context<Self>) {
-        self.section = section.to_owned();
-        self.mode = Mode::Idle;
-        cx.notify()
+    /// How wide the names' column is in this window (grid): narrower when it is tight.
+    fn label(&self) -> f32 {
+        let s = &self.look.ui.settings;
+        match self.room.0 {
+            Room::Tight => s.label_tight,
+            Room::Regular | Room::Wide => s.label,
+        }
+    }
+
+    /// Whether the pane already shows what `open` asks for (the window shuts it then).
+    pub fn shows(&self, open: Open) -> bool {
+        self.view.shows(open)
+    }
+
+    /// Shows what `open` asks for.
+    pub fn open(&mut self, open: Open, cx: &mut Context<Self>) {
+        if let Some(go) = open.go() {
+            self.turn(go, cx)
+        }
+    }
+
+    /// A press that changes the view: what is under way ends first (a menu open, a field typed in), so nothing is
+    /// left pointing at a row no longer drawn.
+    fn turn(&mut self, go: Go, cx: &mut Context<Self>) {
+        self.go(Event::Done, cx);
+        self.look_at(go, cx)
     }
 
     /// The shortcuts section narrowed to `action` (searched by its `label`), waiting for its first binding's new
@@ -164,14 +627,82 @@ impl Settings {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.section = SHORTCUTS.into();
-        self.search.update(cx, |f, cx| f.set_text(label, cx));
-        self.mode = Mode::Record {
-            action: action.to_owned(),
-            index: 0,
-            clash: None,
-        };
+        self.look_at(Go::Show(SHORTCUTS.into()), cx);
+        self.look_at(Go::Type(label.to_owned()), cx);
+        self.go(
+            Event::Open(Mode::Record {
+                action: action.to_owned(),
+                index: 0,
+                clash: None,
+            }),
+            cx,
+        );
         window.focus(&self.focus, cx);
+    }
+
+    /// The one place the view changes: the search field follows it, and a new view starts at the top. The welcome
+    /// ending closes the pane.
+    fn look_at(&mut self, go: Go, cx: &mut Context<Self>) {
+        let view = match self.view.clone().next(go, &self.meta.welcome.ids()) {
+            Turn::To(view) => view,
+            Turn::Close => return cx.emit(SettingsEvent::Close),
+        };
+        if view == self.view {
+            return cx.notify();
+        }
+        self.view = view;
+        let want = self.view.query().to_owned();
+        self.search.update(cx, |f, cx| {
+            if f.text().trim() != want.trim() {
+                f.set_text(&want, cx)
+            }
+        });
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify()
+    }
+
+    /// The one place the mode changes: the new mode, then what it asks for, then a redraw.
+    fn go(&mut self, ev: Event, cx: &mut Context<Self>) {
+        // A change of shape takes the notes under it too: they name rows that moved or went.
+        if let Event::Changed(root) = &ev {
+            self.notes.retain(|path, _| !under(path, root));
+        }
+        let (mode, act) = std::mem::replace(&mut self.mode, Mode::Idle).next(ev);
+        self.mode = mode;
+        match act {
+            Act::Ignore => return,
+            Act::Redraw => {}
+            Act::Take => cx.stop_propagation(),
+            Act::Close => {
+                cx.stop_propagation();
+                cx.emit(SettingsEvent::Close)
+            }
+            Act::Bind {
+                action,
+                index,
+                spec,
+            } => {
+                cx.stop_propagation();
+                self.bind(&action, index, Some(spec), cx)
+            }
+            Act::Find(chord) => {
+                cx.stop_propagation();
+                self.look_at(Go::Find(chord), cx)
+            }
+            Act::Next => self.look_at(Go::Next, cx),
+            Act::Scrub { path, was, dx } => {
+                let meta = self.meta.meta(&path);
+                let shipped = live::value(cx, &path)
+                    .1
+                    .and_then(Value::as_f64)
+                    .unwrap_or(was);
+                let (min, max, step) = range(&meta, shipped);
+                // The whole range across 240 px, in steps.
+                let v = was + (max - min) * f64::from(dx) / 240.;
+                self.put_number(&path, (v / step).round() * step, cx)
+            }
+            Act::Type(path) => self.edit(&path, Kind::Number, cx),
+        }
         cx.notify()
     }
 
@@ -184,140 +715,142 @@ impl Settings {
         cx.notify()
     }
 
-    fn reset(&mut self, path: &str, cx: &mut Context<Self>) {
-        let shipped = live::value(cx, path).1.cloned().unwrap_or(Value::Null);
-        self.apply(path, shipped, cx)
+    /// A change that moves, copies or takes away what is under `root`: whatever points into it lets go first.
+    fn change(&mut self, root: &str, path: &str, value: Value, cx: &mut Context<Self>) {
+        self.go(Event::Changed(root.to_owned()), cx);
+        self.apply(path, value, cx)
     }
 
-    /// A field to type in, focused, whose words go to `done` on every change.
+    /// A number at `path`; one that JSON can't hold (not finite) is refused on the row, never written as nothing.
+    fn put_number(&mut self, path: &str, v: f64, cx: &mut Context<Self>) {
+        match number(v) {
+            Some(n) => self.apply(path, n, cx),
+            None => {
+                self.notes.insert(path.to_owned(), "Not a number".into());
+                cx.notify()
+            }
+        }
+    }
+
+    fn reset(&mut self, path: &str, cx: &mut Context<Self>) {
+        let shipped = live::value(cx, path).1.cloned().unwrap_or(Value::Null);
+        self.change(path, path, shipped, cx)
+    }
+
+    /// A field to type in, focused; `on` hears each of its events with its words. Enter and Escape end the mode.
     fn field(
         &mut self,
         text: &str,
         hint: &str,
-        done: impl Fn(&mut Settings, &str, &mut Context<Settings>) + 'static,
-        window: &mut Window,
+        on: impl Fn(&mut Settings, &FieldEvent, &str, &mut Context<Settings>) + 'static,
         cx: &mut Context<Self>,
-    ) -> Entity<Field> {
+    ) -> Typing {
         let field = cx.new(|cx| Field::new(text, hint, self.look.clone(), cx));
-        let sub = cx.subscribe(&field, move |s, f, ev: &FieldEvent, cx| match ev {
-            FieldEvent::Change => {
-                let text = f.read(cx).text().to_owned();
-                done(s, &text, cx)
-            }
-            FieldEvent::Submit | FieldEvent::Cancel => {
-                s.mode = Mode::Idle;
-                window_focus(s, cx);
-                cx.notify()
+        let sub = cx.subscribe(&field, move |s, f, ev: &FieldEvent, cx| {
+            let text = f.read(cx).text().to_owned();
+            on(s, ev, &text, cx);
+            match ev {
+                FieldEvent::Change => {}
+                FieldEvent::Submit | FieldEvent::Cancel => {
+                    s.go(Event::Done, cx);
+                    focus_later(s.focus.clone(), cx)
+                }
             }
         });
-        self._subs.push(sub);
-        let focus = field.read(cx).focus.clone();
-        window.focus(&focus, cx);
-        field
+        focus_later(field.read(cx).focus.clone(), cx);
+        Typing { field, _sub: sub }
     }
 
     /// Starts typing the value at `path`: words as they are, anything else as JSON.
-    fn edit(&mut self, path: &str, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+    fn edit(&mut self, path: &str, kind: Kind, cx: &mut Context<Self>) {
         let now = live::value(cx, path).0.cloned().unwrap_or(Value::Null);
         let text = match &now {
             Value::String(s) => s.clone(),
             v => v.to_string(),
         };
         let at = path.to_owned();
-        let field = self.field(
+        let typing = self.field(
             &text,
             "",
-            move |s, text, cx| {
-                let value = match kind {
+            move |s, ev, text, cx| {
+                if *ev != FieldEvent::Change {
+                    return;
+                }
+                match kind {
                     Kind::Text | Kind::Icon | Kind::Font | Kind::Choice | Kind::Colour => {
-                        Value::String(text.to_owned())
+                        s.apply(&at, Value::String(text.to_owned()), cx)
                     }
+                    // Only a finite number is a number: "nan" and "inf" parse, but JSON has no word for them.
                     Kind::Number => match text.trim().parse::<f64>() {
-                        Ok(n) => number(n),
-                        Err(_) => {
+                        Ok(n) if n.is_finite() => s.put_number(&at, n, cx),
+                        Ok(_) | Err(_) => {
                             s.notes.insert(at.clone(), "Not a number".into());
-                            return cx.notify();
+                            cx.notify()
                         }
                     },
-                    _ => match serde_json::from_str(text) {
-                        Ok(v) => v,
-                        Err(e) => {
-                            s.notes.insert(at.clone(), e.to_string());
-                            return cx.notify();
+                    Kind::Group | Kind::List | Kind::Switch | Kind::Bezier | Kind::Key => {
+                        match serde_json::from_str(text) {
+                            Ok(v) => s.apply(&at, v, cx),
+                            Err(e) => {
+                                s.notes.insert(at.clone(), e.to_string());
+                                cx.notify()
+                            }
                         }
-                    },
-                };
-                s.apply(&at, value, cx)
+                    }
+                }
             },
-            window,
             cx,
         );
-        self.mode = Mode::Edit(path.to_owned(), field);
-        cx.notify()
+        self.go(
+            Event::Open(Mode::Edit {
+                path: path.to_owned(),
+                typing,
+            }),
+            cx,
+        )
     }
 
-    /// Takes a chord pressed while recording or finding by key.
+    /// A key at the pane: Escape always; a chord or a modifier only while the pane itself has focus.
     fn key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
-        let waiting = matches!(self.mode, Mode::Record { clash: None, .. } | Mode::FindKey);
-        if !waiting {
-            if k.key == "escape" && !k.modifiers.modified() {
-                match self.mode {
-                    Mode::Idle => cx.emit(SettingsEvent::Close),
-                    _ => self.mode = Mode::Idle,
-                }
-                cx.stop_propagation();
-                cx.notify()
-            }
-            return;
-        }
-        // Nothing reaches the app's shortcuts while a chord is being taken.
-        cx.stop_propagation();
-        if MODIFIERS.contains(&k.key.as_str()) {
-            return cx.notify();
-        }
-        if k.key == "escape" && !k.modifiers.modified() {
-            self.mode = Mode::Idle;
-            return cx.notify();
-        }
-        let chord = chord_of(k);
-        let platform = Platform::current();
-        match std::mem::replace(&mut self.mode, Mode::Idle) {
-            Mode::FindKey => {
-                self.found = Some(chord);
-                self.section = SHORTCUTS.into();
-            }
-            Mode::Record { action, index, .. } => {
-                let spec = chord.spec(platform);
+        let escape = k.key == "escape" && !k.modifiers.modified();
+        let ev = match (
+            escape,
+            self.focus.is_focused(window),
+            MODIFIERS.contains(&k.key.as_str()),
+        ) {
+            (true, _, _) => Event::Escape,
+            (false, false, _) => Event::Blur,
+            (false, true, true) => Event::Modifier,
+            (false, true, false) => {
+                let chord = chord_of(k);
+                let platform = Platform::current();
                 let (chords, _) = live::design(cx).ui.chords(platform);
-                match chords.iter().find(|(n, c)| *c == chord && *n != action) {
-                    Some((other, _)) => {
-                        self.mode = Mode::Record {
-                            action,
-                            index,
-                            clash: Some((other.clone(), spec)),
-                        }
-                    }
-                    None => self.bind(&action, index, Some(spec), cx),
+                let owners = chords
+                    .into_iter()
+                    .filter(|(_, c)| *c == chord)
+                    .map(|(name, _)| name)
+                    .collect();
+                Event::Chord {
+                    spec: chord.spec(platform),
+                    chord,
+                    owners,
                 }
             }
-            other => self.mode = other,
-        }
-        window_focus(self, cx);
-        let _ = window;
-        cx.notify()
+        };
+        self.go(ev, cx)
     }
 
     /// Puts `spec` as the action's binding `index` (a new one past the end), or takes that binding away.
     fn bind(&mut self, action: &str, index: usize, spec: Option<String>, cx: &mut Context<Self>) {
         let mut specs: Vec<String> = specs_of(cx, action);
-        match (spec, index < specs.len()) {
-            (Some(s), true) => specs[index] = s,
-            (Some(s), false) => specs.push(s),
-            (None, true) => {
+        match (spec, specs.get_mut(index)) {
+            (Some(s), Some(at)) => *at = s,
+            (Some(s), None) => specs.push(s),
+            (None, Some(_)) => {
                 specs.remove(index);
             }
-            (None, false) => {}
+            (None, None) => {}
         }
         let path = join(SHORTCUTS, action);
         // Plain Ctrl with a letter is a program's key (Ctrl+C, Ctrl+R): allowed, but said.
@@ -331,7 +864,7 @@ impl Settings {
             [one] => json!(one),
             many => json!(many),
         };
-        self.apply(&path, value, cx);
+        self.change(&path, &path, value, cx);
         if taken {
             self.notes
                 .insert(path, "Programs no longer get this key".into());
@@ -383,10 +916,10 @@ impl Settings {
         let me = cx.entity().downgrade();
         let on = {
             let me = me.clone();
-            move |f: fn(&mut Settings, &mut Window, &mut Context<Settings>, &str), path: String| {
+            move |f: fn(&mut Settings, &mut Context<Settings>, &str), path: String| {
                 let me = me.clone();
-                move |window: &mut Window, cx: &mut App| {
-                    let _ = me.update(cx, |s, cx| f(s, window, cx, &path));
+                move |_: &mut Window, cx: &mut App| {
+                    let _ = me.update(cx, |s, cx| f(s, cx, &path));
                 }
             }
         };
@@ -408,26 +941,35 @@ impl Settings {
             Kind::Colour => {
                 let c = now.as_str().and_then(Rgb::parse).unwrap_or(Rgb([0; 3]));
                 well(id("colour"), look)
-                    .child(swatch(look, c, g(4.)))
+                    .child(swatch(look, c, look.g(4.)))
                     .child(c.hex())
                     .on_click(cx.listener({
                         let path = path.clone();
-                        move |s, _, window, cx| {
-                            let hsv = rgb_hsv(c.0);
+                        move |s, _, _, cx| {
                             let at = path.clone();
-                            let hex = s.field(
+                            // The knobs follow the hex as soon as it reads as a colour.
+                            let typing = s.field(
                                 &c.hex(),
                                 "#000000",
-                                move |s, text, cx| {
-                                    if Rgb::parse(text).is_some() {
+                                move |s, ev, text, cx| {
+                                    if *ev != FieldEvent::Change {
+                                        return;
+                                    }
+                                    if let Some(typed) = Rgb::parse(text) {
+                                        s.go(Event::Hsv(rgb_hsv(typed.0)), cx);
                                         s.apply(&at, json!(text), cx)
                                     }
                                 },
-                                window,
                                 cx,
                             );
-                            s.mode = Mode::Colour(path.clone(), hsv, hex);
-                            cx.notify()
+                            s.go(
+                                Event::Open(Mode::Colour {
+                                    path: path.clone(),
+                                    hsv: rgb_hsv(c.0),
+                                    typing,
+                                }),
+                                cx,
+                            )
                         }
                     }))
                     .into_any_element()
@@ -447,6 +989,12 @@ impl Settings {
                     {
                         c.to_owned()
                     }
+                    None if row.meta.choices.first().is_some_and(|c| c == "@actions") => {
+                        match live::design(cx).ui.actions.get(c) {
+                            Some(a) => a.label.clone(),
+                            None => words(c),
+                        }
+                    }
                     None => words(c),
                 };
                 let menu = open.then(|| {
@@ -458,6 +1006,10 @@ impl Settings {
                             .map(|t| t.name.clone())
                             .collect(),
                         Some("@icons") => live::design(cx).icons.draw.keys().cloned().collect(),
+                        Some("@actions") => crate::shell::ACTIONS
+                            .iter()
+                            .map(|(n, ..)| (*n).to_owned())
+                            .collect(),
                         Some("@looks") => parallax_looks::LOOKS
                             .iter()
                             .map(|(n, _)| (*n).to_owned())
@@ -482,7 +1034,7 @@ impl Settings {
                     let (pick_me, close_me, at) = (me.clone(), me.clone(), path.clone());
                     div()
                         .absolute()
-                        .top(g(8.))
+                        .top(look.g(8.))
                         .right_0()
                         .child(crate::menu::panel(
                             "choice",
@@ -491,15 +1043,12 @@ impl Settings {
                             Place::Hang(Anchor::TopRight),
                             move |c: String, _, cx| {
                                 let _ = pick_me.update(cx, |s, cx| {
-                                    s.mode = Mode::Idle;
+                                    s.go(Event::Done, cx);
                                     s.apply(&at, json!(c), cx)
                                 });
                             },
                             move |_, cx| {
-                                let _ = close_me.update(cx, |s, cx| {
-                                    s.mode = Mode::Idle;
-                                    cx.notify()
-                                });
+                                let _ = close_me.update(cx, |s, cx| s.go(Event::Done, cx));
                             },
                         ))
                 });
@@ -508,10 +1057,7 @@ impl Settings {
                     .child(icon("chevron-down").color(hsla(r.ink3)))
                     .on_click(cx.listener({
                         let path = path.clone();
-                        move |s, _, _, cx| {
-                            s.mode = Mode::Choice(path.clone());
-                            cx.notify()
-                        }
+                        move |s, _, _, cx| s.go(Event::Open(Mode::Choice(path.clone())), cx)
                     }))
                     .children(menu)
                     .into_any_element()
@@ -519,19 +1065,16 @@ impl Settings {
             Kind::Bezier => {
                 let b = bezier(now);
                 well(id("bezier"), look)
-                    .child(
-                        div()
-                            .w(g(8.))
-                            .h(g(5.))
-                            .child(curve(look, b, false, Rc::default())),
-                    )
+                    .child(div().w(look.g(8.)).h(look.g(5.)).child(curve(
+                        look,
+                        b,
+                        false,
+                        Rc::default(),
+                    )))
                     .child(b.map(|n| format!("{n}")).join(", "))
                     .on_click(cx.listener({
                         let path = path.clone();
-                        move |s, _, _, cx| {
-                            s.mode = Mode::Bezier(path.clone());
-                            cx.notify()
-                        }
+                        move |s, _, _, cx| s.go(Event::Open(Mode::Bezier(path.clone())), cx)
                     }))
                     .into_any_element()
             }
@@ -553,7 +1096,7 @@ impl Settings {
                 };
                 let kind = row.kind;
                 well(id("text"), look)
-                    .max_w(g(80.))
+                    .max_w(look.g(80.))
                     .when(kind == Kind::Icon, |d| {
                         d.child(
                             icon(SharedString::from(
@@ -565,17 +1108,29 @@ impl Settings {
                     .child(div().min_w_0().truncate().child(text))
                     .on_click(cx.listener({
                         let path = path.clone();
-                        move |s, _, window, cx| s.edit(&path, kind, window, cx)
+                        move |s, _, _, cx| s.edit(&path, kind, cx)
                     }))
                     .into_any_element()
             }
         };
         // Typing in place of the control.
         let control = match &self.mode {
-            Mode::Edit(p, field) | Mode::AddKey(p, field) if *p == path => {
-                div().w(g(64.)).child(field.clone()).into_any_element()
+            Mode::Edit { path: p, typing } | Mode::AddKey { path: p, typing } if *p == path => {
+                div()
+                    .w(look.g(64.))
+                    .child(typing.field.clone())
+                    .into_any_element()
             }
-            _ => control,
+            Mode::Idle
+            | Mode::Edit { .. }
+            | Mode::AddKey { .. }
+            | Mode::Import(_)
+            | Mode::Choice(_)
+            | Mode::Colour { .. }
+            | Mode::Bezier(_)
+            | Mode::Scrub { .. }
+            | Mode::Record { .. }
+            | Mode::FindKey => control,
         };
         // Only what ships can go back; something the person added is taken away instead.
         let changed = shipped.is_some_and(|s| s != now);
@@ -592,7 +1147,7 @@ impl Settings {
                     let (min, max, step) = range(&meta, ship);
                     let t = (RandomState::new().hash_one(0u8) % 1_000_000) as f64 / 1e6;
                     let v = ((min + (max - min) * t) / step).round() * step;
-                    let _ = me.update(cx, |s, cx| s.apply(&path, number(v), cx));
+                    let _ = me.update(cx, |s, cx| s.put_number(&path, v, cx));
                 })
                 .into_any_element(),
             );
@@ -647,7 +1202,7 @@ impl Settings {
                     look,
                     "reset",
                     "Back to the default",
-                    on(|s, _, cx, p| s.reset(p, cx), path.clone()),
+                    on(|s, cx, p| s.reset(p, cx), path.clone()),
                 )
                 .into_any_element(),
             );
@@ -659,13 +1214,13 @@ impl Settings {
         let worn = theme
             && now.get("name").and_then(Value::as_str) == Some(live::design(cx).ui.theme.as_str());
         let swatches = theme.then(|| {
-            div().flex().gap(g(1.)).children(
+            div().flex().gap(look.g(1.)).children(
                 [
                     "ground", "ink", "accent", "red", "green", "yellow", "blue", "magenta", "cyan",
                 ]
                 .iter()
                 .filter_map(|k| now.get(*k).and_then(Value::as_str).and_then(Rgb::parse))
-                .map(|c| swatch(look, c, g(4.))),
+                .map(|c| swatch(look, c, look.g(4.))),
             )
         });
         let wear = theme.then(|| {
@@ -676,7 +1231,7 @@ impl Settings {
                 .to_owned();
             if worn {
                 div()
-                    .size(g(7.))
+                    .size(look.g(7.))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -701,25 +1256,24 @@ impl Settings {
         let mut line = div()
             .id(id("row"))
             .group("row")
-            .min_h(g(9.))
-            .pl(g(3.) + g(4.) * depth as f32)
-            .pr(g(2.))
+            .min_h(look.g(9.))
+            .pl(look.g(3.) + look.g(4.) * depth as f32)
+            .pr(look.g(2.))
             .flex()
             .items_center()
-            .gap(g(2.))
-            .rounded(g(2.))
+            .gap(look.g(2.))
+            .rounded(look.g(2.))
             .corner_shape(CornerShape::Continuous)
-            .hover(|d| d.bg(wash(look, 0.04)))
+            .hover(|d| d.bg(look.wash(0.04)))
             .child(
                 // The names make one column and each control starts right after it, never across the window.
                 div()
                     .flex_none()
-                    .w(g(look.ui.settings.label - 4. * depth as f32))
+                    .w(look.g((self.label() - 4. * depth as f32).max(0.)))
                     .truncate()
                     .map(|d| {
                         if heading {
-                            d.text_size(px(look.ui.kind.size) - px(1.))
-                                .text_color(hsla(r.ink3))
+                            d.text_size(look.small()).text_color(hsla(r.ink3))
                         } else {
                             d.text_color(hsla(r.ink))
                                 .when(theme, |d| d.font_weight(FontWeight::MEDIUM))
@@ -729,9 +1283,9 @@ impl Settings {
             )
             .children(note.map(|n| {
                 div()
-                    .max_w(g(60.))
+                    .max_w(look.g(60.))
                     .truncate()
-                    .text_size(px(look.ui.kind.size) - px(1.))
+                    .text_size(look.small())
                     .text_color(hsla(r.red))
                     .child(n)
             }))
@@ -744,9 +1298,7 @@ impl Settings {
             line = line
                 .cursor_pointer()
                 .on_click(cx.listener(move |s, _, _, cx| {
-                    if !s.open.remove(&path) {
-                        s.open.insert(path.clone());
-                    }
+                    toggle(&mut s.unfolded, &path);
                     cx.notify()
                 }));
         }
@@ -770,31 +1322,35 @@ impl Settings {
     fn below(&self, row: &Row, now: &Value, cx: &mut Context<Self>) -> Option<AnyElement> {
         let look = &self.look;
         match &self.mode {
-            Mode::Colour(p, hsv, hex) if *p == row.path => {
+            Mode::Colour {
+                path: p,
+                hsv,
+                typing,
+            } if *p == row.path => {
                 let path = p.clone();
                 let me = cx.entity().downgrade();
                 Some(
                     div()
-                        .pl(g(5. + look.ui.settings.label))
-                        .pb(g(2.))
+                        .pl(look.g(5. + self.label()))
+                        .pb(look.g(2.))
                         .flex()
                         .child(
                             div()
                                 .flex()
                                 .flex_col()
-                                .gap(g(2.))
-                                .child(picker(*hsv, move |hsv, _, cx| {
+                                .gap(look.g(2.))
+                                .child(picker(look, *hsv, move |hsv, _, cx| {
                                     let _ = me.update(cx, |s, cx| {
                                         let hexed = Rgb(hsv_rgb(hsv)).hex();
-                                        if let Mode::Colour(_, at, field) = &mut s.mode {
-                                            *at = hsv;
-                                            let f = field.clone();
+                                        s.go(Event::Hsv(hsv), cx);
+                                        if let Mode::Colour { typing, .. } = &s.mode {
+                                            let f = typing.field.clone();
                                             f.update(cx, |f, cx| f.set_text(&hexed, cx));
                                         }
                                         s.apply(&path, json!(hexed), cx)
                                     });
                                 }))
-                                .child(hex.clone()),
+                                .child(typing.field.clone()),
                         )
                         .into_any_element(),
                 )
@@ -814,20 +1370,23 @@ impl Settings {
                         let i = if near { 2 } else { 0 };
                         (b[i], b[i + 1]) = ((x * 100.).round() / 100., (y * 100.).round() / 100.);
                         // Through f64 so the file holds 0.53, not 0.5299999713897705.
-                        let b: Vec<Value> = b.iter().map(|v| number(f64::from(*v))).collect();
-                        let _ = me.update(cx, |s, cx| s.apply(&path, Value::Array(b), cx));
+                        let b: Option<Vec<Value>> =
+                            b.iter().map(|v| number(f64::from(*v))).collect();
+                        if let Some(b) = b {
+                            let _ = me.update(cx, |s, cx| s.apply(&path, Value::Array(b), cx));
+                        }
                     }
                 };
                 Some(
                     div()
-                        .pb(g(2.))
-                        .pl(g(5. + look.ui.settings.label))
+                        .pb(look.g(2.))
+                        .pl(look.g(5. + self.label()))
                         .flex()
                         .child(
                             pad(SharedString::from(format!("bezier-pad {}", p)), drag)
-                                .size(g(40.))
-                                .p(g(2.))
-                                .rounded(g(2.))
+                                .size(look.g(40.))
+                                .p(look.g(2.))
+                                .rounded(look.g(2.))
                                 .corner_shape(CornerShape::Continuous)
                                 .bg(hsla(look.roles.well))
                                 .child(curve(look, b, true, seen)),
@@ -835,8 +1394,18 @@ impl Settings {
                         .into_any_element(),
                 )
             }
-            _ if row.path == "ui/wallpaper/file" => Some(crate::wallpaper::shelf(look)),
-            _ => None,
+            Mode::Idle
+            | Mode::Edit { .. }
+            | Mode::AddKey { .. }
+            | Mode::Import(_)
+            | Mode::Choice(_)
+            | Mode::Colour { .. }
+            | Mode::Bezier(_)
+            | Mode::Scrub { .. }
+            | Mode::Record { .. }
+            | Mode::FindKey => {
+                (row.path == "ui/wallpaper/file").then(|| crate::wallpaper::shelf(look))
+            }
         }
     }
 
@@ -859,7 +1428,7 @@ impl Settings {
             None => trim(v),
         };
         well(SharedString::from(format!("number {}", path)), look)
-            .w(g(24.))
+            .w(look.g(24.))
             .overflow_hidden()
             .justify_end()
             .cursor_ew_resize()
@@ -880,13 +1449,15 @@ impl Settings {
                     move |s, ev: &parallax::gpui::MouseDownEvent, window, cx| {
                         window.prevent_default();
                         cx.stop_propagation();
-                        s.mode = Mode::Scrub {
-                            path: path.clone(),
-                            from: f32::from(ev.position.x),
-                            was: v,
-                            moved: false,
-                        };
-                        cx.notify()
+                        s.go(
+                            Event::Open(Mode::Scrub {
+                                path: path.clone(),
+                                from: f32::from(ev.position.x),
+                                was: v,
+                                moved: false,
+                            }),
+                            cx,
+                        )
                     }
                 }),
             )
@@ -902,39 +1473,10 @@ impl Settings {
                         .and_then(Value::as_f64)
                         .unwrap_or(v);
                     let up = if d > px(0.) { step } else { -step };
-                    s.apply(&path, number(((now + up) / step).round() * step), cx)
+                    s.put_number(&path, ((now + up) / step).round() * step, cx)
                 }),
             )
             .into_any_element()
-    }
-
-    fn scrub(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Mode::Scrub {
-            path,
-            from,
-            was,
-            moved,
-        } = &mut self.mode
-        else {
-            return;
-        };
-        let dx = f32::from(ev.position.x) - *from;
-        *moved |= dx.abs() > 3.;
-        if !*moved {
-            return;
-        }
-        let path = path.clone();
-        let was = *was;
-        let meta = self.meta.meta(&path);
-        let shipped = live::value(cx, &path)
-            .1
-            .and_then(Value::as_f64)
-            .unwrap_or(was);
-        let (min, max, step) = range(&meta, shipped);
-        // The whole range across 240 px, in steps.
-        let v = was + (max - min) * dx as f64 / 240.;
-        let v = (v / step).round() * step;
-        self.apply(&path, number(v), cx)
     }
 
     /// The shortcuts: every action, grouped, each with its bindings to record, clear and reset.
@@ -983,9 +1525,12 @@ impl Settings {
             let mut rows: Vec<AnyElement> = Vec::new();
             for (name, label, glyph_name) in names.iter().filter(|(n, ..)| group_of(n) == group) {
                 let specs = specs_of(cx, name);
-                let chords: Vec<Chord> = specs
+                // Each chord keeps its place among the specs as the file holds them: that place is what `bind`
+                // changes, and a spec that doesn't parse still holds one.
+                let chords: Vec<(usize, Chord)> = specs
                     .iter()
-                    .filter_map(|s| Chord::parse(s, platform))
+                    .enumerate()
+                    .filter_map(|(i, s)| Some((i, Chord::parse(s, platform)?)))
                     .collect();
                 if !q.is_empty()
                     && !label.to_lowercase().contains(&q)
@@ -993,8 +1538,8 @@ impl Settings {
                 {
                     continue;
                 }
-                if let Some(f) = &self.found
-                    && !chords.contains(f)
+                if let View::Found { chord: f, .. } = &self.view
+                    && !chords.iter().any(|(_, c)| c == f)
                 {
                     continue;
                 }
@@ -1005,38 +1550,49 @@ impl Settings {
                         index,
                         clash,
                     } if action == name => Some((*index, clash.clone())),
-                    _ => None,
+                    Mode::Idle
+                    | Mode::Edit { .. }
+                    | Mode::AddKey { .. }
+                    | Mode::Import(_)
+                    | Mode::Choice(_)
+                    | Mode::Colour { .. }
+                    | Mode::Bezier(_)
+                    | Mode::Scrub { .. }
+                    | Mode::Record { .. }
+                    | Mode::FindKey => None,
                 };
                 let cap = |i: usize, words: String, live: bool| {
                     let me = me.clone();
                     let name = name.clone();
                     div()
                         .id((SharedString::from(format!("cap-{name}")), i))
-                        .h(g(6.))
-                        .px(g(1.5))
+                        .h(look.g(6.))
+                        .px(look.g(1.5))
                         .flex()
                         .items_center()
-                        .rounded(g(1.5))
+                        .rounded(look.g(1.5))
                         .corner_shape(CornerShape::Continuous)
                         .bg(if live {
                             hsla(r.accent).opacity(0.2)
                         } else {
                             hsla(r.well)
                         })
-                        .text_size(px(look.ui.kind.size) - px(1.))
+                        .text_size(look.small())
                         .text_color(hsla(if live { r.ink } else { r.ink2 }))
                         .cursor_pointer()
-                        .hover(|d| d.bg(wash(look, 0.1)))
+                        .hover(|d| d.bg(look.wash(0.1)))
                         .on_click(move |_, window, cx| {
                             cx.stop_propagation();
                             let _ = me.update(cx, |s, cx| {
-                                s.mode = Mode::Record {
-                                    action: name.clone(),
-                                    index: i,
-                                    clash: None,
-                                };
                                 window.focus(&s.focus, cx);
-                                cx.notify()
+                                s.go(
+                                    Event::Open(Mode::Record {
+                                        action: name.clone(),
+                                        index: i,
+                                        clash: None,
+                                    }),
+                                    cx,
+                                )
                             });
                         })
                         .child(words)
@@ -1044,8 +1600,7 @@ impl Settings {
                 };
                 let mut caps: Vec<AnyElement> = chords
                     .iter()
-                    .enumerate()
-                    .map(|(i, c)| {
+                    .map(|&(i, ref c)| {
                         let live = recording.as_ref().is_some_and(|(at, _)| *at == i);
                         // Waiting: what to do; caught on a clash: the chord pressed.
                         let shown = match &recording {
@@ -1059,7 +1614,7 @@ impl Settings {
                     })
                     .collect();
                 if let Some((at, None)) = &recording
-                    && *at >= chords.len()
+                    && !chords.iter().any(|(i, _)| i == at)
                 {
                     caps.push(cap(*at, "Press keys".into(), true));
                 }
@@ -1076,7 +1631,7 @@ impl Settings {
                         div()
                             .flex()
                             .items_center()
-                            .gap(g(1.))
+                            .gap(look.g(1.))
                             .child(
                                 div()
                                     .text_color(hsla(r.ink2))
@@ -1085,7 +1640,7 @@ impl Settings {
                             .child(well("use-here", look).child("Use here instead").on_click(
                                 move |_, _, cx| {
                                     let _ = me2.update(cx, |s, cx| {
-                                        s.mode = Mode::Idle;
+                                        s.go(Event::Done, cx);
                                         let theirs = specs_of(cx, &other);
                                         let platform = Platform::current();
                                         let taken = Chord::parse(&spec, platform);
@@ -1101,10 +1656,7 @@ impl Settings {
                             ))
                             .child(well("cancel", look).child("Cancel").on_click(
                                 move |_, _, cx| {
-                                    let _ = me3.update(cx, |s, cx| {
-                                        s.mode = Mode::Idle;
-                                        cx.notify()
-                                    });
+                                    let _ = me3.update(cx, |s, cx| s.go(Event::Done, cx));
                                 },
                             ))
                     },
@@ -1112,25 +1664,26 @@ impl Settings {
                 let changed = live::value(cx, &path).0 != live::value(cx, &path).1;
                 let (add_me, clear_me, reset_me) = (me.clone(), me.clone(), me.clone());
                 let (n1, n2, p3) = (name.clone(), name.clone(), path.clone());
-                let count = chords.len();
+                // A new binding goes past every spec the file holds.
+                let count = specs.len();
                 let note = self.notes.get(&path).cloned();
                 rows.push(
                     div()
                         .id(SharedString::from(format!("action-{name}")))
                         .group("row")
-                        .h(g(9.))
-                        .pl(g(3.))
-                        .pr(g(2.))
+                        .h(look.g(9.))
+                        .pl(look.g(3.))
+                        .pr(look.g(2.))
                         .flex()
                         .items_center()
-                        .gap(g(2.))
-                        .rounded(g(2.))
+                        .gap(look.g(2.))
+                        .rounded(look.g(2.))
                         .corner_shape(CornerShape::Continuous)
-                        .hover(|d| d.bg(wash(look, 0.04)))
+                        .hover(|d| d.bg(look.wash(0.04)))
                         .child(
                             div()
                                 .flex_none()
-                                .size(g(4.))
+                                .size(look.g(4.))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -1144,18 +1697,18 @@ impl Settings {
                         .child(
                             div()
                                 .flex_none()
-                                .w(g(look.ui.settings.label))
+                                .w(look.g(self.label()))
                                 .truncate()
                                 .child(label.clone()),
                         )
                         .children(note.map(|n| {
                             div()
-                                .text_size(px(look.ui.kind.size) - px(1.))
+                                .text_size(look.small())
                                 .text_color(hsla(r.ink3))
                                 .child(n)
                         }))
                         .children(clash)
-                        .child(div().flex().gap(g(1.)).children(caps))
+                        .child(div().flex().gap(look.g(1.)).children(caps))
                         .child(glyph(
                             SharedString::from(format!("bind-add {}", name)),
                             look,
@@ -1163,13 +1716,15 @@ impl Settings {
                             "Add a binding",
                             move |window, cx| {
                                 let _ = add_me.update(cx, |s, cx| {
-                                    s.mode = Mode::Record {
-                                        action: n1.clone(),
-                                        index: count,
-                                        clash: None,
-                                    };
                                     window.focus(&s.focus, cx);
-                                    cx.notify()
+                                    s.go(
+                                        Event::Open(Mode::Record {
+                                            action: n1.clone(),
+                                            index: count,
+                                            clash: None,
+                                        }),
+                                        cx,
+                                    )
                                 });
                             },
                         ))
@@ -1180,7 +1735,8 @@ impl Settings {
                             "Clear",
                             move |_, cx| {
                                 let _ = clear_me.update(cx, |s, cx| {
-                                    s.apply(&join(SHORTCUTS, &n2), json!(""), cx)
+                                    let path = join(SHORTCUTS, &n2);
+                                    s.change(&path, &path, json!(""), cx)
                                 });
                             },
                         ))
@@ -1235,13 +1791,11 @@ impl Settings {
         self.notes.remove("import");
         for (file, patch) in files {
             let now = live::value(cx, &file).0.cloned().unwrap_or(Value::Null);
-            self.apply(&file, merge(&now, &patch), cx);
+            self.change(&file, &file, merge(&now, &patch), cx);
             if let Some(e) = self.notes.get(&file).cloned() {
                 self.notes.insert("import".into(), e);
             }
         }
-        self.mode = Mode::Idle;
-        cx.notify()
     }
 }
 
@@ -1264,19 +1818,19 @@ enum Whole {
 /// A quiet heading over the rows below it, as the menus' heads.
 fn head(look: &Look, words: String) -> AnyElement {
     div()
-        .h(g(8.))
-        .pl(g(3.))
-        .pt(g(2.))
+        .h(look.g(8.))
+        .pl(look.g(3.))
+        .pt(look.g(2.))
         .flex()
         .items_center()
-        .text_size(px(look.ui.kind.size) - px(1.))
+        .text_size(look.small())
         .text_color(hsla(look.roles.ink3))
         .child(words)
         .into_any_element()
 }
 
-fn window_focus(s: &Settings, cx: &mut Context<Settings>) {
-    let focus = s.focus.clone();
+/// Focuses `focus` once the change under way is done (a field just made, or the pane after a field ends).
+fn focus_later(focus: FocusHandle, cx: &mut Context<Settings>) {
     cx.defer(move |cx| {
         if let Some(w) = cx.active_window() {
             let _ = w.update(cx, |_, window, cx| window.focus(&focus, cx));
@@ -1284,13 +1838,21 @@ fn window_focus(s: &Settings, cx: &mut Context<Settings>) {
     });
 }
 
-/// A number as JSON: whole numbers as integers, so whole-number settings take them.
-fn number(v: f64) -> Value {
+/// A number as JSON: whole numbers as integers, so whole-number settings take them. `None` for one JSON can't hold
+/// (NaN, infinity): never `null`, which would take the setting away.
+fn number(v: f64) -> Option<Value> {
     if v.fract() == 0. && v.abs() < 1e15 {
-        json!(v as i64)
-    } else {
-        // Four places, read back through text so an f32's tail (0.5299999713897705) goes too.
-        json!(format!("{v:.4}").parse::<f64>().unwrap_or(v))
+        return Some(json!(v as i64));
+    }
+    // Four places, read back through text so an f32's tail (0.5299999713897705) goes too.
+    let v = format!("{v:.4}").parse::<f64>().unwrap_or(v);
+    serde_json::Number::from_f64(v).map(Value::Number)
+}
+
+/// Opens a folded row, or folds it again.
+fn toggle(set: &mut HashSet<String>, key: &str) {
+    if !set.remove(key) {
+        set.insert(key.to_owned());
     }
 }
 
@@ -1325,15 +1887,15 @@ fn chord_of(k: &Keystroke) -> Chord {
     }
 }
 
-fn add_item(s: &mut Settings, _: &mut Window, cx: &mut Context<Settings>, path: &str) {
+fn add_item(s: &mut Settings, cx: &mut Context<Settings>, path: &str) {
     let Some(Value::Array(items)) = live::value(cx, path).0.cloned() else {
         return;
     };
     let new = items.last().cloned().map_or(json!(""), renamed);
-    s.apply(&join(path, &items.len().to_string()), new, cx)
+    s.change(path, &join(path, &items.len().to_string()), new, cx)
 }
 
-fn duplicate(s: &mut Settings, _: &mut Window, cx: &mut Context<Settings>, path: &str) {
+fn duplicate(s: &mut Settings, cx: &mut Context<Settings>, path: &str) {
     let Some((parent, i)) = path.rsplit_once('/') else {
         return;
     };
@@ -1344,7 +1906,7 @@ fn duplicate(s: &mut Settings, _: &mut Window, cx: &mut Context<Settings>, path:
         return;
     };
     items.push(renamed(item));
-    s.apply(parent, Value::Array(items), cx)
+    s.change(parent, parent, Value::Array(items), cx)
 }
 
 /// A copy of an item, its `name` (if it has one) marked as a copy.
@@ -1355,7 +1917,7 @@ fn renamed(mut v: Value) -> Value {
     v
 }
 
-fn move_up(s: &mut Settings, _: &mut Window, cx: &mut Context<Settings>, path: &str) {
+fn move_up(s: &mut Settings, cx: &mut Context<Settings>, path: &str) {
     let Some((parent, i)) = path.rsplit_once('/') else {
         return;
     };
@@ -1366,33 +1928,42 @@ fn move_up(s: &mut Settings, _: &mut Window, cx: &mut Context<Settings>, path: &
     };
     if i > 0 && i < items.len() {
         items.swap(i, i - 1);
-        s.apply(parent, Value::Array(items), cx)
+        s.change(parent, parent, Value::Array(items), cx)
     }
 }
 
-fn remove(s: &mut Settings, _: &mut Window, cx: &mut Context<Settings>, path: &str) {
-    s.apply(path, Value::Null, cx)
+/// Takes an item or a key away; what pointed at its parent's children lets go, since they shift.
+fn remove(s: &mut Settings, cx: &mut Context<Settings>, path: &str) {
+    let parent = path.rsplit_once('/').map_or(path, |(p, _)| p);
+    s.change(parent, path, Value::Null, cx)
 }
 
-fn add_key(s: &mut Settings, window: &mut Window, cx: &mut Context<Settings>, path: &str) {
+fn add_key(s: &mut Settings, cx: &mut Context<Settings>, path: &str) {
     let at = path.to_owned();
-    let field = s.field("", "New name", |_, _, _| {}, window, cx);
-    let sub = cx.subscribe(&field, move |s, f, ev: &FieldEvent, cx| {
-        if *ev == FieldEvent::Submit {
-            let key = f.read(cx).text().trim().to_owned();
+    let typing = s.field(
+        "",
+        "New name",
+        move |s, ev, text, cx| {
+            let key = text.trim();
+            if *ev != FieldEvent::Submit || key.is_empty() {
+                return;
+            }
             // A new key starts as its siblings do: a copy of the first one, or an empty object.
             let like = match live::value(cx, &at).0 {
                 Some(Value::Object(m)) => m.values().next().cloned().unwrap_or(json!({})),
-                _ => json!({}),
+                Some(_) | None => json!({}),
             };
-            if !key.is_empty() {
-                s.apply(&join(&at, &key), like, cx)
-            }
-        }
-    });
-    s._subs.push(sub);
-    s.mode = Mode::AddKey(path.to_owned(), field);
-    cx.notify()
+            s.apply(&join(&at, key), like, cx)
+        },
+        cx,
+    );
+    s.go(
+        Event::Open(Mode::AddKey {
+            path: path.to_owned(),
+            typing,
+        }),
+        cx,
+    )
 }
 
 /// Help for a row, on hover only: words on the menus' frost.
@@ -1402,304 +1973,496 @@ impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let look = &self.1;
         div()
-            .min_w(g(48.))
-            .max_w(g(80.))
-            .px(g(2.))
-            .py(g(1.5))
-            .rounded(g(2.))
+            .min_w(look.g(48.))
+            .max_w(look.g(80.))
+            .px(look.g(2.))
+            .py(look.g(1.5))
+            .rounded(look.g(2.))
             .corner_shape(CornerShape::Continuous)
             .backdrop(look.milk(0.72))
             .font_family(SharedString::from(look.ui.kind.text.clone()))
-            .text_size(px(look.ui.kind.size) - px(1.))
+            .text_size(look.small())
             .text_color(hsla(look.roles.ink2))
             .child(self.0.clone())
     }
 }
 
 impl Render for Settings {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Sized for the screen the window is on now, laid out for the window's room and lie.
+        let screen = Screen::of(window, cx);
+        if self.look.screen != screen {
+            self.relook(screen, cx);
+        }
+        self.room = room(
+            window.viewport_size().map(f32::from),
+            self.look.ui.grid,
+            &self.look.ui.fit,
+        );
+        let shape = rail(self.room);
         let look = self.look.clone();
         let r = &look.roles;
         let ui = &look.ui;
-        let query = self.search.read(cx).text().trim().to_lowercase();
         let all = self.rows_of(cx);
-
-        // The rail: every section with rows, in the tab rail's vocabulary; then what acts on everything.
         let hover = cx.theme().motion.hover.clone();
-        let sections: Vec<AnyElement> = self
-            .meta
-            .sections
-            .iter()
-            .filter(|s| {
-                [crate::card::RECOMMEND, crate::choices::CHOICES].contains(&s.path.as_str())
-                    || all.iter().any(|(row, ..)| {
-                        self.meta.section(&row.path).0 == s.path && row.path != s.path
-                    })
-            })
-            .map(|s| {
-                let on = query.is_empty() && self.found.is_none() && s.path == self.section;
-                let path = s.path.clone();
-                rail_row(
-                    &look,
-                    SharedString::from(format!("section {}", s.path)),
-                    &s.icon,
-                    s.name.clone(),
-                    on,
-                )
-                .on_click(cx.listener(move |me, _, _, cx| {
-                    me.found = None;
-                    me.search.update(cx, |f, cx| f.set_text("", cx));
-                    me.show(&path, cx)
-                }))
-                .transition(Props::COLORS, hover.clone())
-                .into_any_element()
-            })
-            .collect();
-        let whole: Vec<AnyElement> = WHOLE
-            .iter()
-            .map(|(glyph_name, label, what)| {
-                let what = *what;
-                rail_row(&look, *glyph_name, glyph_name, (*label).to_owned(), false)
-                    .on_click(cx.listener(move |s, _, window, cx| match what {
-                        Whole::Copy => cx.write_to_clipboard(ClipboardItem::new_string(format!(
-                            "{:#}",
-                            Settings::changes(cx)
-                        ))),
-                        Whole::Import => {
-                            let field = s.field(
-                                "",
-                                "Paste settings JSON, or a file's path",
-                                |_, _, _| {},
-                                window,
-                                cx,
-                            );
-                            let sub = cx.subscribe(&field, |s, f, ev: &FieldEvent, cx| {
-                                if *ev == FieldEvent::Submit {
-                                    let text = f.read(cx).text().to_owned();
-                                    s.import(&text, cx)
-                                }
-                            });
-                            s._subs.push(sub);
-                            s.mode = Mode::Import(field);
-                            cx.notify()
-                        }
-                        Whole::Folder => {
-                            if let Some(dir) = config_dir() {
-                                let _ = std::fs::create_dir_all(&dir);
-                                cx.open_with_system(&dir)
-                            }
-                        }
-                        Whole::Reset => {
-                            for (file, _) in FILES {
-                                s.reset(file, cx)
-                            }
-                        }
-                    }))
-                    .into_any_element()
-            })
-            .collect();
-        let rail = div()
-            .id("settings-rail")
-            .flex_none()
-            .w(g(56.))
-            .h_full()
-            .p(g(2.))
-            .flex()
-            .flex_col()
-            .gap(g(1.))
-            .overflow_y_scroll()
-            .children(sections)
-            .child(div().flex_1().min_h(g(4.)))
-            .children(whole);
-
-        // The rows: this section's, or every match of the search across all of them.
-        let mut body: Vec<AnyElement> = Vec::new();
-        if let Mode::Import(field) = &self.mode {
-            body.push(div().p(g(2.)).child(field.clone()).into_any_element());
-        }
-        if let Some(n) = self.notes.get("import") {
-            body.push(
-                div()
-                    .px(g(3.))
-                    .text_color(hsla(r.red))
-                    .child(n.clone())
-                    .into_any_element(),
-            );
-        }
-        let searching = !query.is_empty();
-        let show_keys = searching || self.found.is_some() || self.section == SHORTCUTS;
-        if self.section == crate::choices::CHOICES && !searching && self.found.is_none() {
-            let me = cx.entity().downgrade();
-            let fold = move |name: String, cx: &mut App| {
+        let me = cx.entity().downgrade();
+        let fold = {
+            let me = me.clone();
+            move |name: String, cx: &mut App| {
                 let _ = me.update(cx, |s, cx| {
-                    if !s.open.remove(&name) {
-                        s.open.insert(name);
-                    }
+                    toggle(&mut s.shut, &name);
                     cx.notify()
                 });
-            };
-            body.extend(crate::choices::rows(
-                &self.meta.choices,
-                &self.open,
-                &look,
-                fold,
-                cx,
-            ));
-        }
-        if self.section == crate::card::RECOMMEND && !searching && self.found.is_none() {
-            let tip_look = look.clone();
-            let tip = move |help: String, cx: &mut App| -> AnyView {
-                cx.new(|_| Tip(help.into(), tip_look.clone())).into()
-            };
-            body.extend(crate::card::recommendations(&look, tip, cx));
-        }
-        if self.found.is_none() {
-            let mut last_section = String::new();
-            let mut folded: Option<String> = None;
-            for (i, (row, now, shipped)) in all.iter().enumerate() {
-                // Inside a group still folded: shown only by a search.
-                if !searching
-                    && folded
-                        .as_ref()
-                        .is_some_and(|f| row.path.starts_with(&format!("{f}/")))
-                {
-                    continue;
-                }
-                folded =
-                    (row.meta.folded && !self.open.contains(&row.path)).then(|| row.path.clone());
-                let (section, prefix) = self.meta.section(&row.path);
-                let (section, prefix) = (section.to_owned(), prefix.to_owned());
-                if section == SHORTCUTS || row.path == section {
-                    continue;
-                }
-                let hit = if searching {
-                    !matches!(row.kind, Kind::Group | Kind::List)
-                        && (row.name.to_lowercase().contains(&query)
-                            || words(row.path.rsplit('/').next().unwrap_or_default())
-                                .to_lowercase()
-                                .contains(&query))
-                } else {
-                    section == self.section
+            }
+        };
+        let tip = {
+            let look = look.clone();
+            move |help: String, cx: &mut App| -> AnyView {
+                cx.new(|_| Tip(help.into(), look.clone())).into()
+            }
+        };
+        let inside: Vec<AnyElement> = match &self.view {
+            // One column, as wide as reads well and no wider than the window: the steps, the step's title and line,
+            // what it holds, then Back and Next right under it, where the hand already is.
+            View::Welcome(id) => {
+                let w = &self.meta.welcome;
+                let step = w.steps.iter().find(|s| s.id == *id);
+                let first = w.steps.first().map(|s| &s.id) == Some(id);
+                let last = w.steps.last().map(|s| &s.id) == Some(id);
+                let steps = div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(look.g(1.))
+                    .children(w.steps.iter().map(|st| {
+                        let to = st.id.clone();
+                        rail_row(
+                            &look,
+                            shape,
+                            SharedString::from(format!("step {}", st.id)),
+                            &st.icon,
+                            st.name.clone(),
+                            st.id == *id,
+                        )
+                        .on_click(
+                            cx.listener(move |me, _, _, cx| me.turn(Go::Step(to.clone()), cx)),
+                        )
+                        .transition(Props::COLORS, hover.clone())
+                    }));
+                let body: Vec<AnyElement> = match step.map(|s| &s.body) {
+                    Some(Body::Hello) => vec![
+                        div()
+                            .px(look.g(3.))
+                            .py(look.g(4.))
+                            .child(
+                                svg()
+                                    .data(MARK)
+                                    .size(look.g(ui.settings.welcome_mark))
+                                    .text_color(hsla(r.accent)),
+                            )
+                            .into_any_element(),
+                    ],
+                    Some(Body::Rows { rows }) => rows
+                        .iter()
+                        .filter_map(|path| all.iter().find(|(row, ..)| row.path == *path))
+                        .map(|(row, now, shipped)| {
+                            self.row(row, now, shipped.as_ref(), 0, None, cx)
+                        })
+                        .collect(),
+                    Some(Body::Tools { tools }) => crate::card::recommendations(
+                        &look,
+                        self.label(),
+                        tip.clone(),
+                        Cards::Tools(tools),
+                        cx,
+                    ),
+                    Some(Body::Agents) => crate::card::recommendations(
+                        &look,
+                        self.label(),
+                        tip.clone(),
+                        Cards::Agents,
+                        cx,
+                    ),
+                    Some(Body::Choices) => crate::choices::rows(
+                        &self.meta.choices,
+                        &self.shut,
+                        &look,
+                        fold.clone(),
+                        cx,
+                    ),
+                    None => Vec::new(),
                 };
-                if !hit {
-                    continue;
+                let next = if last { &w.done } else { &w.next };
+                let buttons = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(look.g(2.))
+                    .pl(look.g(3.))
+                    .pt(look.g(4.))
+                    .when(!first, |d| {
+                        d.child(
+                            button("welcome-back", &look, w.back.clone(), false)
+                                .on_click(cx.listener(|s, _, _, cx| s.turn(Go::Back, cx))),
+                        )
+                    })
+                    .child(
+                        button("welcome-next", &look, next.clone(), true)
+                            .on_click(cx.listener(|s, _, _, cx| s.turn(Go::Next, cx))),
+                    )
+                    .child(
+                        plain("welcome-skip", &look, w.skip.clone(), false)
+                            .ml(look.g(4.))
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close))),
+                    );
+                vec![
+                    div()
+                        .id("welcome")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll)
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .child(
+                            div()
+                                .w_full()
+                                .max_w(look.g(ui.settings.welcome_width))
+                                // In the middle of the window, up and down too; a step taller than the window
+                                // starts at the top and scrolls.
+                                .flex_none()
+                                .my_auto()
+                                .px(look.g(2.))
+                                .py(look.g(3.))
+                                .flex()
+                                .flex_col()
+                                .child(steps)
+                                .children(step.map(|s| head(&look, s.title.clone())))
+                                .children(step.map(|s| {
+                                    div()
+                                        .px(look.g(3.))
+                                        .pb(look.g(2.))
+                                        .text_color(hsla(r.ink2))
+                                        .child(s.about.clone())
+                                }))
+                                .children(body)
+                                .child(buttons),
+                        )
+                        .into_any_element(),
+                ]
+            }
+            View::Section(_) | View::Search { .. } | View::Found { .. } => {
+                // What the view shows: a section (`shown`), a search (`query`), or what a chord is bound to (`found`).
+                let query = self.view.query().trim().to_lowercase();
+                let (shown, found) = match &self.view {
+                    View::Section(s) => (Some(s.as_str()), None),
+                    View::Search { .. } => (None, None),
+                    View::Found { chord, .. } => (None, Some(chord)),
+                    // Drawn in its own arm above.
+                    View::Welcome(_) => (None, None),
+                };
+                let searching = !query.is_empty();
+
+                // The rail: every section with rows, in the tab rail's vocabulary; then what acts on everything.
+                let sections: Vec<AnyElement> = self
+                    .meta
+                    .sections
+                    .iter()
+                    .filter(|s| {
+                        [crate::card::RECOMMEND, crate::choices::CHOICES].contains(&s.path.as_str())
+                            || all.iter().any(|(row, ..)| {
+                                self.meta.section(&row.path).0 == s.path && row.path != s.path
+                            })
+                    })
+                    .map(|s| {
+                        let on = shown == Some(s.path.as_str());
+                        let path = s.path.clone();
+                        rail_row(
+                            &look,
+                            shape,
+                            SharedString::from(format!("section {}", s.path)),
+                            &s.icon,
+                            s.name.clone(),
+                            on,
+                        )
+                        .on_click(
+                            cx.listener(move |me, _, _, cx| me.turn(Go::Show(path.clone()), cx)),
+                        )
+                        .transition(Props::COLORS, hover.clone())
+                        .into_any_element()
+                    })
+                    .collect();
+                let whole: Vec<AnyElement> = WHOLE
+                    .iter()
+                    .map(|(glyph_name, label, what)| {
+                        let what = *what;
+                        rail_row(
+                            &look,
+                            shape,
+                            *glyph_name,
+                            glyph_name,
+                            (*label).to_owned(),
+                            false,
+                        )
+                        .on_click(cx.listener(move |s, _, _, cx| match what {
+                            Whole::Copy => {
+                                let all = format!("{:#}", Settings::changes(cx));
+                                crate::toast::copy(cx, ClipboardItem::new_string(all))
+                            }
+                            Whole::Import => {
+                                let typing = s.field(
+                                    "",
+                                    "Paste settings JSON, or a file's path",
+                                    |s, ev, text, cx| {
+                                        if *ev == FieldEvent::Submit {
+                                            s.import(text, cx)
+                                        }
+                                    },
+                                    cx,
+                                );
+                                s.go(Event::Open(Mode::Import(typing)), cx)
+                            }
+                            Whole::Folder => {
+                                if let Some(dir) = config_dir() {
+                                    let _ = std::fs::create_dir_all(&dir);
+                                    cx.open_with_system(&dir)
+                                }
+                            }
+                            Whole::Reset => {
+                                for (file, _) in FILES {
+                                    s.reset(file, cx)
+                                }
+                            }
+                        }))
+                        .into_any_element()
+                    })
+                    .collect();
+                let rail = div()
+                    .id("settings-rail")
+                    .flex_none()
+                    .p(look.g(2.))
+                    .flex()
+                    .gap(look.g(1.))
+                    .map(|d| match shape {
+                        Rail::Named => d.w(look.g(56.)).h_full().flex_col().overflow_y_scroll(),
+                        Rail::Icons => d.h_full().flex_col().overflow_y_scroll(),
+                        Rail::Top => d.w_full().flex_row().overflow_x_scroll(),
+                    })
+                    .children(sections)
+                    .child(div().flex_1().min_h(look.g(4.)).min_w(look.g(4.)))
+                    .children(whole);
+
+                // The rows: this section's, or every match of the search across all of them.
+                let mut body: Vec<AnyElement> = Vec::new();
+                if let Mode::Import(typing) = &self.mode {
+                    body.push(
+                        div()
+                            .p(look.g(2.))
+                            .child(typing.field.clone())
+                            .into_any_element(),
+                    );
                 }
-                if searching && section != last_section {
-                    let name = self
+                if let Some(n) = self.notes.get("import") {
+                    body.push(
+                        div()
+                            .px(look.g(3.))
+                            .text_color(hsla(r.red))
+                            .child(n.clone())
+                            .into_any_element(),
+                    );
+                }
+                let show_keys = searching || found.is_some() || shown == Some(SHORTCUTS);
+                if shown == Some(crate::choices::CHOICES) {
+                    body.extend(crate::choices::rows(
+                        &self.meta.choices,
+                        &self.shut,
+                        &look,
+                        fold.clone(),
+                        cx,
+                    ));
+                }
+                if shown == Some(crate::card::RECOMMEND) {
+                    let every: Vec<String> = (live::design(cx).shell.recommend.iter())
+                        .map(|r| r.tool.clone())
+                        .collect();
+                    body.extend(crate::card::recommendations(
+                        &look,
+                        self.label(),
+                        tip.clone(),
+                        Cards::Tools(&every),
+                        cx,
+                    ));
+                }
+                if found.is_none() {
+                    let mut last_section = String::new();
+                    let mut folded: Option<String> = None;
+                    for (i, (row, now, shipped)) in all.iter().enumerate() {
+                        // Inside a group still folded: shown only by a search.
+                        if !searching
+                            && folded
+                                .as_ref()
+                                .is_some_and(|f| row.path.starts_with(&format!("{f}/")))
+                        {
+                            continue;
+                        }
+                        folded = (row.meta.folded && !self.unfolded.contains(&row.path))
+                            .then(|| row.path.clone());
+                        let (section, prefix) = self.meta.section(&row.path);
+                        let (section, prefix) = (section.to_owned(), prefix.to_owned());
+                        if section == SHORTCUTS || row.path == section {
+                            continue;
+                        }
+                        let hit = if searching {
+                            !matches!(row.kind, Kind::Group | Kind::List)
+                                && (row.name.to_lowercase().contains(&query)
+                                    || words(row.path.rsplit('/').next().unwrap_or_default())
+                                        .to_lowercase()
+                                        .contains(&query))
+                        } else {
+                            shown == Some(section.as_str())
+                        };
+                        if !hit {
+                            continue;
+                        }
+                        if searching && section != last_section {
+                            let name = self
+                                .meta
+                                .sections
+                                .iter()
+                                .find(|s| s.path == section)
+                                .map_or(words(&section), |s| s.name.clone());
+                            body.push(head(&look, name));
+                            last_section = section.clone();
+                        }
+                        let base = prefix.matches('/').count() + 1;
+                        let depth = if searching {
+                            0
+                        } else {
+                            row.path.matches('/').count().saturating_sub(base)
+                        };
+                        // The row it is inside: a list's items move and go; a map's keys go.
+                        let parent = row.path.rsplit_once('/').and_then(|(p, _)| {
+                            all.iter()
+                                .take(i)
+                                .rev()
+                                .find(|(r, ..)| r.path == p)
+                                .map(|(r, ..)| (r.kind, r.meta.map))
+                        });
+                        body.push(self.row(row, now, shipped.as_ref(), depth, parent, cx));
+                    }
+                }
+                if show_keys {
+                    let keys = self.shortcuts(&query, cx);
+                    if searching && !keys.is_empty() && self.view.back() != Some(SHORTCUTS) {
+                        body.push(head(&look, "Shortcuts".into()));
+                    }
+                    body.extend(keys);
+                }
+                if body.is_empty() {
+                    body.push(
+                        div()
+                            .p(look.g(3.))
+                            .text_color(hsla(r.ink3))
+                            .child("Nothing matches")
+                            .into_any_element(),
+                    );
+                }
+
+                let title = match found {
+                    Some(c) => format!("Bound to {}", keycaps(c).join(" ")),
+                    None => self
                         .meta
                         .sections
                         .iter()
-                        .find(|s| s.path == section)
-                        .map_or(words(&section), |s| s.name.clone());
-                    body.push(head(&look, name));
-                    last_section = section.clone();
-                }
-                let base = prefix.matches('/').count() + 1;
-                let depth = if searching {
-                    0
-                } else {
-                    row.path.matches('/').count().saturating_sub(base)
+                        .find(|s| Some(s.path.as_str()) == self.view.back())
+                        .map_or("Settings".into(), |s| s.name.clone()),
                 };
-                // The row it is inside: a list's items move and go; a map's keys go.
-                let parent = row.path.rsplit_once('/').and_then(|(p, _)| {
-                    all[..i]
-                        .iter()
-                        .rev()
-                        .find(|(r, ..)| r.path == p)
-                        .map(|(r, ..)| (r.kind, r.meta.map))
-                });
-                body.push(self.row(row, now, shipped.as_ref(), depth, parent, cx));
-            }
-        }
-        if show_keys {
-            let keys = self.shortcuts(
-                if self.section == SHORTCUTS && !searching {
-                    ""
-                } else {
-                    &query
-                },
-                cx,
-            );
-            if searching && !keys.is_empty() && self.section != SHORTCUTS {
-                body.push(head(&look, "Shortcuts".into()));
-            }
-            body.extend(keys);
-        }
-        if body.is_empty() {
-            body.push(
-                div()
-                    .p(g(3.))
-                    .text_color(hsla(r.ink3))
-                    .child("Nothing matches")
-                    .into_any_element(),
-            );
-        }
-
-        let title = if let Some(c) = &self.found {
-            format!("Bound to {}", keycaps(c).join(" "))
-        } else {
-            self.meta
-                .sections
-                .iter()
-                .find(|s| s.path == self.section)
-                .map_or("Settings".into(), |s| s.name.clone())
-        };
-        let finding = matches!(self.mode, Mode::FindKey);
-        let me = cx.entity().downgrade();
-        let section = self.section.clone();
-        let header = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(g(2.))
-            .h(g(9.))
-            .pl(g(3.))
-            .pr(g(1.))
-            .child(icon("sliders").color(hsla(r.ink3)))
-            .child(
-                div()
+                let finding = matches!(self.mode, Mode::FindKey);
+                // Only a section on its own, and one the files hold, can go back to as shipped: never a search, a find, or
+                // a section drawn from elsewhere (Your choices, Recommendations).
+                let resettable = shown
+                    .filter(|s| live::value(cx, s).1.is_some())
+                    .map(str::to_owned);
+                let header = div()
                     .flex_none()
-                    .w(g(ui.settings.label / 2.))
-                    .truncate()
-                    .child(if finding {
-                        "Press the keys to find".into()
-                    } else {
-                        title
-                    }),
-            )
-            .child(div().w(g(64.)).child(self.search.clone()))
-            .child(glyph("find-key", &look, "keyboard", "Find by key", {
-                let me = me.clone();
-                move |window, cx| {
-                    let _ = me.update(cx, |s, cx| {
-                        s.found = None;
-                        s.mode = Mode::FindKey;
-                        window.focus(&s.focus, cx);
-                        cx.notify()
-                    });
-                }
-            }))
-            .child(glyph(
-                "reset-section",
-                &look,
-                "reset",
-                "Reset this section",
-                {
-                    let me = me.clone();
-                    move |_, cx| {
-                        let _ = me.update(cx, |s, cx| s.reset(&section, cx));
-                    }
-                },
-            ))
-            .child(glyph(
-                "close-settings",
-                &look,
-                "x",
-                "Close settings",
-                move |_, cx| {
-                    let _ = me.update(cx, |_, cx| cx.emit(SettingsEvent::Close));
-                },
-            ));
+                    .flex()
+                    .items_center()
+                    .gap(look.g(2.))
+                    .h(look.g(9.))
+                    .pl(look.g(3.))
+                    .pr(look.g(1.))
+                    .child(icon("sliders").color(hsla(r.ink3)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(look.g(self.label() / 2.))
+                            .truncate()
+                            .child(if finding {
+                                "Press the keys to find".into()
+                            } else {
+                                title
+                            }),
+                    )
+                    .child(div().w(look.g(64.)).child(self.search.clone()))
+                    .child(glyph("find-key", &look, "keyboard", "Find by key", {
+                        let me = me.clone();
+                        move |window, cx| {
+                            let _ = me.update(cx, |s, cx| {
+                                window.focus(&s.focus, cx);
+                                s.go(Event::Open(Mode::FindKey), cx)
+                            });
+                        }
+                    }))
+                    .children(resettable.map(|section| {
+                        let me = me.clone();
+                        glyph(
+                            "reset-section",
+                            &look,
+                            "reset",
+                            "Reset this section",
+                            move |_, cx| {
+                                let _ = me.update(cx, |s, cx| s.reset(&section, cx));
+                            },
+                        )
+                    }))
+                    .child(glyph(
+                        "close-settings",
+                        &look,
+                        "x",
+                        "Close settings",
+                        move |_, cx| {
+                            let _ = me.update(cx, |_, cx| cx.emit(SettingsEvent::Close));
+                        },
+                    ));
+                vec![
+                    header.into_any_element(),
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .map(|d| match shape {
+                            Rail::Named | Rail::Icons => d.flex_row(),
+                            Rail::Top => d.flex_col(),
+                        })
+                        .child(rail)
+                        .child(
+                            div()
+                                .id("settings-rows")
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .px(look.g(2.))
+                                .pb(look.g(3.))
+                                .overflow_y_scroll()
+                                .track_scroll(&self.scroll)
+                                .flex()
+                                .flex_col()
+                                .children(body),
+                        )
+                        .into_any_element(),
+                ]
+            }
+        };
         div()
             .id("settings")
             .key_context("Settings")
@@ -1713,64 +2476,74 @@ impl Render for Settings {
             .bg(hsla(r.ground))
             .overflow_hidden()
             .font_family(SharedString::from(ui.kind.text.clone()))
-            .text_size(px(ui.kind.size))
+            .text_size(look.text())
             .text_color(hsla(r.ink))
             .role(Role::Dialog)
             .aria_label("Settings")
             .on_key_down(cx.listener(Self::key))
-            .on_mouse_move(cx.listener(|s, ev: &MouseMoveEvent, _, cx| s.scrub(ev, cx)))
+            .on_mouse_move(cx.listener(|s, ev: &MouseMoveEvent, _, cx| {
+                s.go(
+                    Event::Move {
+                        x: f32::from(ev.position.x),
+                        left: ev.pressed_button == Some(MouseButton::Left),
+                    },
+                    cx,
+                )
+            }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|s, _, window, cx| {
-                    if let Mode::Scrub { path, moved, .. } = &s.mode {
-                        let (path, moved) = (path.clone(), *moved);
-                        s.mode = Mode::Idle;
-                        if !moved {
-                            s.edit(&path, Kind::Number, window, cx)
-                        }
-                        cx.notify()
-                    }
-                }),
+                cx.listener(|s, _, _, cx| s.go(Event::Up, cx)),
             )
-            .child(header)
-            .child(
-                div().flex_1().min_h_0().flex().child(rail).child(
-                    div()
-                        .id("settings-rows")
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .px(g(2.))
-                        .pb(g(3.))
-                        .overflow_y_scroll()
-                        .track_scroll(&self.scroll)
-                        .flex()
-                        .flex_col()
-                        .children(body),
-                ),
-            )
+            .children(inside)
+    }
+}
+
+/// How the rail is drawn: down the left with names; down the left as icons alone in a tight window; along the top as
+/// icons in a portrait one, so a tall narrow window keeps its width for the rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rail {
+    Named,
+    Icons,
+    Top,
+}
+
+/// The rail for every room and lie, each written out: a new room or lie is a row here.
+fn rail(shape: (Room, Lie)) -> Rail {
+    match shape {
+        (Room::Regular, Lie::Landscape) | (Room::Wide, Lie::Landscape) => Rail::Named,
+        (Room::Tight, Lie::Landscape) => Rail::Icons,
+        (Room::Tight, Lie::Portrait)
+        | (Room::Regular, Lie::Portrait)
+        | (Room::Wide, Lie::Portrait) => Rail::Top,
     }
 }
 
 /// A row of the rail, as a side tab: icon and name; the one shown wears the milky pill.
 fn rail_row(
     look: &Look,
+    rail: Rail,
     id: impl Into<parallax::gpui::ElementId>,
     glyph_name: &str,
     label: String,
     on: bool,
 ) -> parallax::gpui::Stateful<parallax::gpui::Div> {
     let r = &look.roles;
+    // Icons alone still say their name to a screen reader.
+    let name = match rail {
+        Rail::Named => Some(label.clone()),
+        Rail::Icons | Rail::Top => None,
+    };
     div()
         .id(id)
+        .aria_label(SharedString::from(label))
         .flex_none()
-        .h(g(9.))
-        .pl(g(2.))
-        .pr(g(1.5))
+        .h(look.g(9.))
+        .pl(look.g(2.))
+        .pr(look.g(1.5))
         .flex()
         .items_center()
-        .gap(g(2.))
-        .rounded(g(2.5))
+        .gap(look.g(2.))
+        .rounded(look.g(2.5))
         .corner_shape(CornerShape::Continuous)
         .cursor_pointer()
         .font_family(SharedString::from(look.ui.kind.round.clone()))
@@ -1778,8 +2551,8 @@ fn rail_row(
             if on {
                 d.backdrop(look.milk(0.72).fallback(hsla(r.raised_hover)))
             } else {
-                d.hover(|d| d.bg(wash(look, 0.12)))
-                    .active(|d| d.bg(wash(look, 0.16)))
+                d.hover(|d| d.bg(look.wash(0.12)))
+                    .active(|d| d.bg(look.wash(0.16)))
             }
         })
         .role(Role::Tab)
@@ -1791,7 +2564,7 @@ fn rail_row(
                 r.ink2
             })),
         )
-        .child(
+        .children(name.map(|name| {
             div()
                 .flex_1()
                 .min_w_0()
@@ -1802,13 +2575,1156 @@ fn rail_row(
                 } else {
                     FontWeight::NORMAL
                 })
-                .child(label),
-        )
+                .child(name)
+        }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_rail_follows_room_and_lie() {
+        let table = [
+            ((Room::Tight, Lie::Landscape), Rail::Icons),
+            ((Room::Regular, Lie::Landscape), Rail::Named),
+            ((Room::Wide, Lie::Landscape), Rail::Named),
+            ((Room::Tight, Lie::Portrait), Rail::Top),
+            ((Room::Regular, Lie::Portrait), Rail::Top),
+            ((Room::Wide, Lie::Portrait), Rail::Top),
+        ];
+        for (shape, want) in table {
+            assert_eq!(rail(shape), want, "{shape:?}");
+        }
+    }
+
+    type M = Mode<()>;
+    type E = Event<()>;
+
+    // Every mode that points at a row points into `themes/1`; the recording one into `ui/keys/copy`.
+    fn idle() -> M {
+        Mode::Idle
+    }
+    fn edit() -> M {
+        Mode::Edit {
+            path: "themes/1/name".into(),
+            typing: (),
+        }
+    }
+    fn add_key() -> M {
+        Mode::AddKey {
+            path: "themes/1".into(),
+            typing: (),
+        }
+    }
+    fn import() -> M {
+        Mode::Import(())
+    }
+    fn choice() -> M {
+        Mode::Choice("themes/1/name".into())
+    }
+    fn colour(hsv: [f32; 3]) -> M {
+        Mode::Colour {
+            path: "themes/1/ink".into(),
+            hsv,
+            typing: (),
+        }
+    }
+    fn bezier() -> M {
+        Mode::Bezier("themes/1/curve".into())
+    }
+    fn scrub(moved: bool) -> M {
+        Mode::Scrub {
+            path: "themes/1/size".into(),
+            from: 0.,
+            was: 1.,
+            moved,
+        }
+    }
+    fn record(clash: bool) -> M {
+        Mode::Record {
+            action: "copy".into(),
+            index: 1,
+            clash: clash.then(|| ("paste".to_owned(), "ctrl+shift+v".to_owned())),
+        }
+    }
+    fn find() -> M {
+        Mode::FindKey
+    }
+    fn v() -> Chord {
+        Chord {
+            ctrl: true,
+            shift: true,
+            key: "v".into(),
+            ..Chord::default()
+        }
+    }
+    fn chord(owners: &[&str]) -> E {
+        Event::Chord {
+            chord: v(),
+            spec: "ctrl+shift+v".into(),
+            owners: owners.iter().map(|o| (*o).to_owned()).collect(),
+        }
+    }
+    fn far(left: bool) -> E {
+        Event::Move { x: 100., left }
+    }
+    fn near() -> E {
+        Event::Move { x: 2., left: true }
+    }
+    fn inside() -> E {
+        Event::Changed("themes".into())
+    }
+    fn outside() -> E {
+        Event::Changed("ui/grid".into())
+    }
+    fn hsv() -> E {
+        Event::Hsv([200., 0.5, 0.5])
+    }
+    const GREY: [f32; 3] = [0., 0., 0.5];
+    fn bind() -> Act {
+        Act::Bind {
+            action: "copy".into(),
+            index: 1,
+            spec: "ctrl+shift+v".into(),
+        }
+    }
+    fn scrubbed() -> Act {
+        Act::Scrub {
+            path: "themes/1/size".into(),
+            was: 1.,
+            dx: 100.,
+        }
+    }
+
+    #[test]
+    fn mode_transitions() {
+        use Act::{Close, Ignore, Redraw, Take};
+        // One row per (mode, event): (name, mode, event, next mode, act).
+        let table: Vec<(&str, M, E, M, Act)> = vec![
+            // Open: whatever was pressed starts, from anywhere.
+            ("idle open", idle(), Event::Open(edit()), edit(), Redraw),
+            ("edit open", edit(), Event::Open(bezier()), bezier(), Redraw),
+            (
+                "add key open",
+                add_key(),
+                Event::Open(edit()),
+                edit(),
+                Redraw,
+            ),
+            (
+                "import open",
+                import(),
+                Event::Open(choice()),
+                choice(),
+                Redraw,
+            ),
+            (
+                "choice open",
+                choice(),
+                Event::Open(choice()),
+                choice(),
+                Redraw,
+            ),
+            (
+                "colour open",
+                colour(GREY),
+                Event::Open(find()),
+                find(),
+                Redraw,
+            ),
+            (
+                "bezier open",
+                bezier(),
+                Event::Open(import()),
+                import(),
+                Redraw,
+            ),
+            (
+                "scrub open",
+                scrub(false),
+                Event::Open(edit()),
+                edit(),
+                Redraw,
+            ),
+            (
+                "scrubbed open",
+                scrub(true),
+                Event::Open(edit()),
+                edit(),
+                Redraw,
+            ),
+            (
+                "record open",
+                record(false),
+                Event::Open(find()),
+                find(),
+                Redraw,
+            ),
+            (
+                "clash open",
+                record(true),
+                Event::Open(record(false)),
+                record(false),
+                Redraw,
+            ),
+            (
+                "find open",
+                find(),
+                Event::Open(record(false)),
+                record(false),
+                Redraw,
+            ),
+            // Done: back to idle from anywhere.
+            ("idle done", idle(), Event::Done, idle(), Redraw),
+            ("edit done", edit(), Event::Done, idle(), Redraw),
+            ("add key done", add_key(), Event::Done, idle(), Redraw),
+            ("import done", import(), Event::Done, idle(), Redraw),
+            ("choice done", choice(), Event::Done, idle(), Redraw),
+            ("colour done", colour(GREY), Event::Done, idle(), Redraw),
+            ("bezier done", bezier(), Event::Done, idle(), Redraw),
+            ("scrub done", scrub(false), Event::Done, idle(), Redraw),
+            ("scrubbed done", scrub(true), Event::Done, idle(), Redraw),
+            ("record done", record(false), Event::Done, idle(), Redraw),
+            ("clash done", record(true), Event::Done, idle(), Redraw),
+            ("find done", find(), Event::Done, idle(), Redraw),
+            // Escape: closes the pane when idle, else ends what is under way.
+            ("idle escape closes", idle(), Event::Escape, idle(), Close),
+            ("edit escape", edit(), Event::Escape, idle(), Take),
+            ("add key escape", add_key(), Event::Escape, idle(), Take),
+            ("import escape", import(), Event::Escape, idle(), Take),
+            ("choice escape", choice(), Event::Escape, idle(), Take),
+            ("colour escape", colour(GREY), Event::Escape, idle(), Take),
+            ("bezier escape", bezier(), Event::Escape, idle(), Take),
+            ("scrub escape", scrub(false), Event::Escape, idle(), Take),
+            ("scrubbed escape", scrub(true), Event::Escape, idle(), Take),
+            ("record escape", record(false), Event::Escape, idle(), Take),
+            ("clash escape", record(true), Event::Escape, idle(), Take),
+            ("find escape", find(), Event::Escape, idle(), Take),
+            // A modifier alone: held back only while a chord is awaited.
+            ("idle modifier", idle(), Event::Modifier, idle(), Ignore),
+            ("edit modifier", edit(), Event::Modifier, edit(), Ignore),
+            (
+                "add key modifier",
+                add_key(),
+                Event::Modifier,
+                add_key(),
+                Ignore,
+            ),
+            (
+                "import modifier",
+                import(),
+                Event::Modifier,
+                import(),
+                Ignore,
+            ),
+            (
+                "choice modifier",
+                choice(),
+                Event::Modifier,
+                choice(),
+                Ignore,
+            ),
+            (
+                "colour modifier",
+                colour(GREY),
+                Event::Modifier,
+                colour(GREY),
+                Ignore,
+            ),
+            (
+                "bezier modifier",
+                bezier(),
+                Event::Modifier,
+                bezier(),
+                Ignore,
+            ),
+            (
+                "scrub modifier",
+                scrub(false),
+                Event::Modifier,
+                scrub(false),
+                Ignore,
+            ),
+            (
+                "scrubbed modifier",
+                scrub(true),
+                Event::Modifier,
+                scrub(true),
+                Ignore,
+            ),
+            (
+                "record modifier waits",
+                record(false),
+                Event::Modifier,
+                record(false),
+                Take,
+            ),
+            (
+                "clash modifier",
+                record(true),
+                Event::Modifier,
+                record(true),
+                Ignore,
+            ),
+            ("find modifier waits", find(), Event::Modifier, find(), Take),
+            // A chord: bound or found while awaited, else it goes on to the app.
+            ("idle chord", idle(), chord(&["paste"]), idle(), Ignore),
+            (
+                "idle enter is next",
+                idle(),
+                Event::Chord {
+                    chord: enter(),
+                    spec: "enter".into(),
+                    owners: Vec::new(),
+                },
+                idle(),
+                Act::Next,
+            ),
+            (
+                "idle shift enter",
+                idle(),
+                Event::Chord {
+                    chord: Chord {
+                        shift: true,
+                        ..enter()
+                    },
+                    spec: "shift+enter".into(),
+                    owners: Vec::new(),
+                },
+                idle(),
+                Ignore,
+            ),
+            (
+                "find enter",
+                find(),
+                Event::Chord {
+                    chord: enter(),
+                    spec: "enter".into(),
+                    owners: Vec::new(),
+                },
+                idle(),
+                Act::Find(enter()),
+            ),
+            ("edit chord", edit(), chord(&["paste"]), edit(), Ignore),
+            (
+                "add key chord",
+                add_key(),
+                chord(&["paste"]),
+                add_key(),
+                Ignore,
+            ),
+            (
+                "import chord",
+                import(),
+                chord(&["paste"]),
+                import(),
+                Ignore,
+            ),
+            (
+                "choice chord",
+                choice(),
+                chord(&["paste"]),
+                choice(),
+                Ignore,
+            ),
+            (
+                "colour chord",
+                colour(GREY),
+                chord(&["paste"]),
+                colour(GREY),
+                Ignore,
+            ),
+            (
+                "bezier chord",
+                bezier(),
+                chord(&["paste"]),
+                bezier(),
+                Ignore,
+            ),
+            (
+                "scrub chord",
+                scrub(false),
+                chord(&["paste"]),
+                scrub(false),
+                Ignore,
+            ),
+            (
+                "scrubbed chord",
+                scrub(true),
+                chord(&["paste"]),
+                scrub(true),
+                Ignore,
+            ),
+            (
+                "record chord another owns",
+                record(false),
+                chord(&["paste"]),
+                record(true),
+                Take,
+            ),
+            (
+                "record chord nobody owns",
+                record(false),
+                chord(&[]),
+                idle(),
+                bind(),
+            ),
+            (
+                "record chord it owns already",
+                record(false),
+                chord(&["copy"]),
+                idle(),
+                bind(),
+            ),
+            (
+                "record chord it and another own",
+                record(false),
+                chord(&["copy", "paste"]),
+                record(true),
+                Take,
+            ),
+            (
+                "clash chord",
+                record(true),
+                chord(&[]),
+                record(true),
+                Ignore,
+            ),
+            (
+                "find chord",
+                find(),
+                chord(&["paste"]),
+                idle(),
+                Act::Find(v()),
+            ),
+            // Focus left the pane: nothing waits for a chord any more.
+            ("idle blur", idle(), Event::Blur, idle(), Ignore),
+            ("edit blur", edit(), Event::Blur, edit(), Ignore),
+            ("add key blur", add_key(), Event::Blur, add_key(), Ignore),
+            ("import blur", import(), Event::Blur, import(), Ignore),
+            ("choice blur", choice(), Event::Blur, choice(), Ignore),
+            (
+                "colour blur",
+                colour(GREY),
+                Event::Blur,
+                colour(GREY),
+                Ignore,
+            ),
+            ("bezier blur", bezier(), Event::Blur, bezier(), Ignore),
+            (
+                "scrub blur",
+                scrub(false),
+                Event::Blur,
+                scrub(false),
+                Ignore,
+            ),
+            (
+                "scrubbed blur",
+                scrub(true),
+                Event::Blur,
+                scrub(true),
+                Ignore,
+            ),
+            ("record blur", record(false), Event::Blur, idle(), Redraw),
+            ("clash blur", record(true), Event::Blur, idle(), Redraw),
+            ("find blur", find(), Event::Blur, idle(), Redraw),
+            // The pointer moving with the button held: only a scrub cares.
+            ("idle move", idle(), far(true), idle(), Ignore),
+            ("edit move", edit(), far(true), edit(), Ignore),
+            ("add key move", add_key(), far(true), add_key(), Ignore),
+            ("import move", import(), far(true), import(), Ignore),
+            ("choice move", choice(), far(true), choice(), Ignore),
+            ("colour move", colour(GREY), far(true), colour(GREY), Ignore),
+            ("bezier move", bezier(), far(true), bezier(), Ignore),
+            (
+                "scrub moves past the slop",
+                scrub(false),
+                far(true),
+                scrub(true),
+                scrubbed(),
+            ),
+            (
+                "scrub stays inside the slop",
+                scrub(false),
+                near(),
+                scrub(false),
+                Ignore,
+            ),
+            (
+                "scrubbed moves",
+                scrub(true),
+                far(true),
+                scrub(true),
+                scrubbed(),
+            ),
+            (
+                "scrubbed moves inside the slop",
+                scrub(true),
+                near(),
+                scrub(true),
+                Act::Scrub {
+                    path: "themes/1/size".into(),
+                    was: 1.,
+                    dx: 2.,
+                },
+            ),
+            (
+                "record move",
+                record(false),
+                far(true),
+                record(false),
+                Ignore,
+            ),
+            ("clash move", record(true), far(true), record(true), Ignore),
+            ("find move", find(), far(true), find(), Ignore),
+            // The pointer moving with the button up: a scrub whose release went elsewhere ends.
+            ("idle move released", idle(), far(false), idle(), Ignore),
+            ("edit move released", edit(), far(false), edit(), Ignore),
+            (
+                "add key move released",
+                add_key(),
+                far(false),
+                add_key(),
+                Ignore,
+            ),
+            (
+                "import move released",
+                import(),
+                far(false),
+                import(),
+                Ignore,
+            ),
+            (
+                "choice move released",
+                choice(),
+                far(false),
+                choice(),
+                Ignore,
+            ),
+            (
+                "colour move released",
+                colour(GREY),
+                far(false),
+                colour(GREY),
+                Ignore,
+            ),
+            (
+                "bezier move released",
+                bezier(),
+                far(false),
+                bezier(),
+                Ignore,
+            ),
+            (
+                "scrub released elsewhere",
+                scrub(false),
+                far(false),
+                idle(),
+                Redraw,
+            ),
+            (
+                "scrubbed released elsewhere",
+                scrub(true),
+                far(false),
+                idle(),
+                Redraw,
+            ),
+            (
+                "record move released",
+                record(false),
+                far(false),
+                record(false),
+                Ignore,
+            ),
+            (
+                "clash move released",
+                record(true),
+                far(false),
+                record(true),
+                Ignore,
+            ),
+            ("find move released", find(), far(false), find(), Ignore),
+            // The button up over the pane: a press that never moved types the number.
+            ("idle up", idle(), Event::Up, idle(), Ignore),
+            ("edit up", edit(), Event::Up, edit(), Ignore),
+            ("add key up", add_key(), Event::Up, add_key(), Ignore),
+            ("import up", import(), Event::Up, import(), Ignore),
+            ("choice up", choice(), Event::Up, choice(), Ignore),
+            ("colour up", colour(GREY), Event::Up, colour(GREY), Ignore),
+            ("bezier up", bezier(), Event::Up, bezier(), Ignore),
+            (
+                "scrub up types",
+                scrub(false),
+                Event::Up,
+                idle(),
+                Act::Type("themes/1/size".into()),
+            ),
+            ("scrubbed up", scrub(true), Event::Up, idle(), Redraw),
+            ("record up", record(false), Event::Up, record(false), Ignore),
+            ("clash up", record(true), Event::Up, record(true), Ignore),
+            ("find up", find(), Event::Up, find(), Ignore),
+            // What it points into changed shape: let go.
+            ("idle changed", idle(), inside(), idle(), Ignore),
+            ("edit changed", edit(), inside(), idle(), Redraw),
+            ("add key changed", add_key(), inside(), idle(), Redraw),
+            ("import changed", import(), inside(), import(), Ignore),
+            ("choice changed", choice(), inside(), idle(), Redraw),
+            ("colour changed", colour(GREY), inside(), idle(), Redraw),
+            ("bezier changed", bezier(), inside(), idle(), Redraw),
+            ("scrub changed", scrub(false), inside(), idle(), Redraw),
+            ("scrubbed changed", scrub(true), inside(), idle(), Redraw),
+            (
+                "record changed",
+                record(false),
+                Event::Changed("ui/keys/copy".into()),
+                idle(),
+                Redraw,
+            ),
+            (
+                "clash changed",
+                record(true),
+                Event::Changed("ui/keys".into()),
+                idle(),
+                Redraw,
+            ),
+            ("find changed", find(), inside(), find(), Ignore),
+            // Something else changed shape: keep going.
+            ("edit changed elsewhere", edit(), outside(), edit(), Ignore),
+            (
+                "add key changed elsewhere",
+                add_key(),
+                outside(),
+                add_key(),
+                Ignore,
+            ),
+            (
+                "choice changed elsewhere",
+                choice(),
+                outside(),
+                choice(),
+                Ignore,
+            ),
+            (
+                "colour changed elsewhere",
+                colour(GREY),
+                outside(),
+                colour(GREY),
+                Ignore,
+            ),
+            (
+                "bezier changed elsewhere",
+                bezier(),
+                outside(),
+                bezier(),
+                Ignore,
+            ),
+            (
+                "scrub changed elsewhere",
+                scrub(false),
+                outside(),
+                scrub(false),
+                Ignore,
+            ),
+            (
+                "scrubbed changed elsewhere",
+                scrub(true),
+                outside(),
+                scrub(true),
+                Ignore,
+            ),
+            (
+                "record changed elsewhere",
+                record(false),
+                Event::Changed("ui/keys/paste".into()),
+                record(false),
+                Ignore,
+            ),
+            (
+                "edit changed beside",
+                edit(),
+                Event::Changed("themes/10".into()),
+                edit(),
+                Ignore,
+            ),
+            // The picker's knobs: only an open picker has them.
+            ("idle hsv", idle(), hsv(), idle(), Ignore),
+            ("edit hsv", edit(), hsv(), edit(), Ignore),
+            ("add key hsv", add_key(), hsv(), add_key(), Ignore),
+            ("import hsv", import(), hsv(), import(), Ignore),
+            ("choice hsv", choice(), hsv(), choice(), Ignore),
+            (
+                "colour hsv",
+                colour(GREY),
+                hsv(),
+                colour([200., 0.5, 0.5]),
+                Redraw,
+            ),
+            ("bezier hsv", bezier(), hsv(), bezier(), Ignore),
+            ("scrub hsv", scrub(false), hsv(), scrub(false), Ignore),
+            ("scrubbed hsv", scrub(true), hsv(), scrub(true), Ignore),
+            ("record hsv", record(false), hsv(), record(false), Ignore),
+            ("clash hsv", record(true), hsv(), record(true), Ignore),
+            ("find hsv", find(), hsv(), find(), Ignore),
+        ];
+        for (name, mode, ev, want, act) in table {
+            assert_eq!(mode.next(ev), (want, act), "{name}");
+        }
+    }
+
+    #[test]
+    fn view_transitions() {
+        let section = |s: &str| View::Section(s.into());
+        let search = |q: &str, back: &str| View::Search {
+            query: q.into(),
+            back: back.into(),
+        };
+        let found = |back: &str| View::Found {
+            chord: v(),
+            back: back.into(),
+        };
+        let welcome = |id: &str| View::Welcome(id.into());
+        let typed = |q: &str| Go::Type(q.into());
+        let step = |id: &str| Go::Step(id.into());
+        let to = Turn::To;
+        let steps: Vec<String> = ["hello", "looks", "safety"].map(String::from).into();
+        // One row per (view, event): (name, view, event, the welcome's steps, where it leaves the pane).
+        let table = [
+            (
+                "section shows another",
+                section("ui"),
+                Go::Show("themes".into()),
+                &steps[..],
+                to(section("themes")),
+            ),
+            (
+                "section shows itself",
+                section("ui"),
+                Go::Show("ui".into()),
+                &steps,
+                to(section("ui")),
+            ),
+            (
+                "search shows a section",
+                search("font", "ui"),
+                Go::Show("themes".into()),
+                &steps,
+                to(section("themes")),
+            ),
+            (
+                "found shows a section",
+                found("ui"),
+                Go::Show("themes".into()),
+                &steps,
+                to(section("themes")),
+            ),
+            (
+                "welcome shows a section",
+                welcome("looks"),
+                Go::Show("choices".into()),
+                &steps,
+                to(section("choices")),
+            ),
+            (
+                "section typed into",
+                section("ui"),
+                typed("font"),
+                &steps,
+                to(search("font", "ui")),
+            ),
+            (
+                "section typed blank",
+                section("ui"),
+                typed("  "),
+                &steps,
+                to(section("ui")),
+            ),
+            (
+                "section typed empty",
+                section("ui"),
+                typed(""),
+                &steps,
+                to(section("ui")),
+            ),
+            (
+                "search typed more",
+                search("fo", "ui"),
+                typed("font"),
+                &steps,
+                to(search("font", "ui")),
+            ),
+            (
+                "search emptied",
+                search("font", "ui"),
+                typed(""),
+                &steps,
+                to(section("ui")),
+            ),
+            (
+                "search blanked",
+                search("font", "ui"),
+                typed(" "),
+                &steps,
+                to(section("ui")),
+            ),
+            (
+                "found typed into",
+                found("ui"),
+                typed("copy"),
+                &steps,
+                to(search("copy", "ui")),
+            ),
+            (
+                "found emptied",
+                found("ui"),
+                typed(""),
+                &steps,
+                to(found("ui")),
+            ),
+            (
+                "welcome typed into stays",
+                welcome("looks"),
+                typed("font"),
+                &steps,
+                to(welcome("looks")),
+            ),
+            (
+                "welcome typed empty stays",
+                welcome("looks"),
+                typed(""),
+                &steps,
+                to(welcome("looks")),
+            ),
+            (
+                "section finds",
+                section("ui"),
+                Go::Find(v()),
+                &steps,
+                to(found("ui")),
+            ),
+            (
+                "search finds",
+                search("font", "themes"),
+                Go::Find(v()),
+                &steps,
+                to(found("themes")),
+            ),
+            (
+                "found finds again",
+                found("ui"),
+                Go::Find(v()),
+                &steps,
+                to(found("ui")),
+            ),
+            (
+                "welcome finds nothing",
+                welcome("safety"),
+                Go::Find(v()),
+                &steps,
+                to(welcome("safety")),
+            ),
+            (
+                "section begins the welcome",
+                section("ui"),
+                Go::Begin,
+                &steps,
+                to(welcome("hello")),
+            ),
+            (
+                "search begins the welcome",
+                search("font", "ui"),
+                Go::Begin,
+                &steps,
+                to(welcome("hello")),
+            ),
+            (
+                "found begins the welcome",
+                found("ui"),
+                Go::Begin,
+                &steps,
+                to(welcome("hello")),
+            ),
+            (
+                "welcome begins again",
+                welcome("safety"),
+                Go::Begin,
+                &steps,
+                to(welcome("hello")),
+            ),
+            (
+                "no steps, no welcome",
+                section("ui"),
+                Go::Begin,
+                &[],
+                to(section("ui")),
+            ),
+            (
+                "section next stays",
+                section("ui"),
+                Go::Next,
+                &steps,
+                to(section("ui")),
+            ),
+            (
+                "search next stays",
+                search("font", "ui"),
+                Go::Next,
+                &steps,
+                to(search("font", "ui")),
+            ),
+            (
+                "found next stays",
+                found("ui"),
+                Go::Next,
+                &steps,
+                to(found("ui")),
+            ),
+            (
+                "section back stays",
+                section("ui"),
+                Go::Back,
+                &steps,
+                to(section("ui")),
+            ),
+            (
+                "search back stays",
+                search("font", "ui"),
+                Go::Back,
+                &steps,
+                to(search("font", "ui")),
+            ),
+            (
+                "found back stays",
+                found("ui"),
+                Go::Back,
+                &steps,
+                to(found("ui")),
+            ),
+            (
+                "first step next",
+                welcome("hello"),
+                Go::Next,
+                &steps,
+                to(welcome("looks")),
+            ),
+            (
+                "middle step next",
+                welcome("looks"),
+                Go::Next,
+                &steps,
+                to(welcome("safety")),
+            ),
+            (
+                "last step next ends the welcome",
+                welcome("safety"),
+                Go::Next,
+                &steps,
+                Turn::Close,
+            ),
+            (
+                "unknown step next stays",
+                welcome("gone"),
+                Go::Next,
+                &steps,
+                to(welcome("gone")),
+            ),
+            (
+                "first step back stays",
+                welcome("hello"),
+                Go::Back,
+                &steps,
+                to(welcome("hello")),
+            ),
+            (
+                "middle step back",
+                welcome("looks"),
+                Go::Back,
+                &steps,
+                to(welcome("hello")),
+            ),
+            (
+                "last step back",
+                welcome("safety"),
+                Go::Back,
+                &steps,
+                to(welcome("looks")),
+            ),
+            (
+                "unknown step back stays",
+                welcome("gone"),
+                Go::Back,
+                &steps,
+                to(welcome("gone")),
+            ),
+            (
+                "welcome picks a step",
+                welcome("hello"),
+                step("safety"),
+                &steps,
+                to(welcome("safety")),
+            ),
+            (
+                "welcome picks itself",
+                welcome("looks"),
+                step("looks"),
+                &steps,
+                to(welcome("looks")),
+            ),
+            (
+                "welcome picks no step",
+                welcome("looks"),
+                step("gone"),
+                &steps,
+                to(welcome("looks")),
+            ),
+            (
+                "section picks a step",
+                section("ui"),
+                step("looks"),
+                &steps,
+                to(welcome("looks")),
+            ),
+            (
+                "search picks a step",
+                search("font", "ui"),
+                step("looks"),
+                &steps,
+                to(welcome("looks")),
+            ),
+            (
+                "found picks a step",
+                found("ui"),
+                step("looks"),
+                &steps,
+                to(welcome("looks")),
+            ),
+            (
+                "section picks no step",
+                section("ui"),
+                step("gone"),
+                &steps,
+                to(section("ui")),
+            ),
+        ];
+        for (name, view, go, steps, want) in table {
+            assert_eq!(view.next(go, steps), want, "{name}");
+        }
+    }
+
+    #[test]
+    fn what_the_pane_already_shows() {
+        let welcome = View::Welcome("looks".into());
+        let section = View::Section("ui".into());
+        let search = View::Search {
+            query: "font".into(),
+            back: "ui".into(),
+        };
+        let found = View::Found {
+            chord: v(),
+            back: "ui/keys".into(),
+        };
+        // (name, view, what is asked, whether it already shows it: asking again shuts the pane).
+        let table = [
+            ("anything shuts a section", &section, Open::Any, true),
+            ("anything shuts the welcome", &welcome, Open::Any, true),
+            ("its section", &section, Open::Section("ui"), true),
+            ("another section", &section, Open::Section("themes"), false),
+            ("a search's section", &search, Open::Section("ui"), true),
+            ("a find's section", &found, Open::Section("ui/keys"), true),
+            (
+                "a section over the welcome",
+                &welcome,
+                Open::Section("ui"),
+                false,
+            ),
+            ("the welcome over a section", &section, Open::Welcome, false),
+            ("the welcome over a search", &search, Open::Welcome, false),
+            ("the welcome over a find", &found, Open::Welcome, false),
+            ("the welcome again", &welcome, Open::Welcome, true),
+        ];
+        for (name, view, open, want) in table {
+            assert_eq!(view.shows(open), want, "{name}");
+        }
+    }
+
+    #[test]
+    fn numbers_json_can_hold() {
+        let table = [
+            ("whole", 3., Some(json!(3))),
+            ("fraction", 0.5299999713897705, Some(json!(0.53))),
+            ("negative", -2.25, Some(json!(-2.25))),
+            ("nan", f64::NAN, None),
+            ("infinity", f64::INFINITY, None),
+            ("minus infinity", f64::NEG_INFINITY, None),
+        ];
+        for (name, v, want) in table {
+            assert_eq!(number(v), want, "{name}");
+        }
+    }
+
+    #[test]
+    fn paths_under_a_root() {
+        let table = [
+            ("itself", "themes/1", "themes/1", true),
+            ("a child", "themes/1/ink", "themes/1", true),
+            (
+                "a sibling with the same start",
+                "themes/10",
+                "themes/1",
+                false,
+            ),
+            ("the parent", "themes", "themes/1", false),
+            ("elsewhere", "ui/grid", "themes", false),
+        ];
+        for (name, path, root, want) in table {
+            assert_eq!(under(path, root), want, "{name}");
+        }
+    }
+
+    #[test]
+    fn every_welcome_step_names_what_is_there() {
+        let meta = Meta::parse(DEFAULT_SETTINGS).unwrap();
+        let shell: seesaw_config::ShellKit =
+            serde_json::from_str(seesaw_config::DEFAULT_SHELL).unwrap();
+        let icons: Value = serde_json::from_str(seesaw_config::DEFAULT_ICONS).unwrap();
+        let paths: HashSet<String> = FILES
+            .iter()
+            .flat_map(|(file, text)| meta.walk(file, &serde_json::from_str(text).unwrap()))
+            .map(|row| row.path)
+            .collect();
+        let ids = meta.welcome.ids();
+        assert!(!ids.is_empty(), "the welcome has no steps");
+        assert_eq!(
+            ids.len(),
+            ids.iter().collect::<HashSet<_>>().len(),
+            "two steps share an id"
+        );
+        for step in &meta.welcome.steps {
+            assert!(
+                icons["draw"].get(&step.icon).is_some(),
+                "{}: no icon {}",
+                step.id,
+                step.icon
+            );
+            match &step.body {
+                Body::Rows { rows } => {
+                    for path in rows {
+                        assert!(paths.contains(path), "{}: no setting {path}", step.id)
+                    }
+                }
+                Body::Tools { tools } => {
+                    for tool in tools {
+                        assert!(
+                            shell.recommend.iter().any(|r| r.tool == *tool),
+                            "{}: {tool} is not recommended",
+                            step.id
+                        )
+                    }
+                }
+                Body::Hello | Body::Agents | Body::Choices => {}
+            }
+        }
+    }
 
     #[test]
     fn every_action_is_in_a_shortcut_group() {

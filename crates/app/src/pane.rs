@@ -74,6 +74,56 @@ struct Link {
     to_url: String,
 }
 
+/// What the mouse is doing on this pane: one of these, never two.
+#[derive(Clone, Debug, PartialEq)]
+enum Mouse {
+    /// No button of ours is down; the link under the pointer, if one underlines.
+    Idle(Option<Link>),
+    /// This button went down over the grid and isn't up yet: its moves and its release are ours, wherever they
+    /// land. Another button meanwhile is not heard.
+    Pressed(Press),
+    /// The scrollbar is held: moves scroll the view.
+    Bar,
+}
+
+impl Mouse {
+    /// What a press, a release or a move makes of the mouse, and whether the terminal hears of it. Every pair is
+    /// written out: a new state or event gets its rows here (and in the test's table).
+    fn after(&self, what: Pointer) -> (Mouse, bool) {
+        match (what, self) {
+            (Pointer::Down(p), Mouse::Idle(_)) => (Mouse::Pressed(p), true),
+            // One button at a time: a second one while the first is held, or while the bar is, is not heard.
+            (Pointer::Down(_), Mouse::Pressed(q)) => (Mouse::Pressed(*q), false),
+            (Pointer::Down(_), Mouse::Bar) => (Mouse::Bar, false),
+            (Pointer::Up(p), Mouse::Pressed(q)) if p == *q => (Mouse::Idle(None), true),
+            // A release of a button that never went down here.
+            (Pointer::Up(_), Mouse::Pressed(q)) => (Mouse::Pressed(*q), false),
+            (Pointer::Up(_), Mouse::Idle(link)) => (Mouse::Idle(link.clone()), false),
+            (Pointer::Up(Press::Left), Mouse::Bar) => (Mouse::Idle(None), false),
+            (Pointer::Up(Press::Middle | Press::Right), Mouse::Bar) => (Mouse::Bar, false),
+            (Pointer::Move, Mouse::Idle(link)) => (Mouse::Idle(link.clone()), true),
+            (Pointer::Move, Mouse::Pressed(q)) => (Mouse::Pressed(*q), true),
+            (Pointer::Move, Mouse::Bar) => (Mouse::Bar, false),
+        }
+    }
+}
+
+/// The one panel a pane shows over its grid.
+#[derive(Clone, Debug, PartialEq)]
+enum Popup {
+    None,
+    /// The right-click menu, where it opened, and the link it is about when it opened on one.
+    Menu {
+        at: Point<Pixels>,
+        link: Option<String>,
+    },
+    /// A paste that could run commands, waiting for a yes (`primary`: from the primary selection).
+    Ask {
+        text: String,
+        primary: bool,
+    },
+}
+
 pub struct TermPane {
     term: Term,
     pane: Pane,
@@ -91,8 +141,6 @@ pub struct TermPane {
     scroll_rows: f32,
     /// How far the rows stand higher than the view's top row, in pixels (scrolling by pixels, under a row).
     lift: f32,
-    /// The scrollbar is held: drags move the view.
-    dragging_bar: bool,
     pub status: Status,
     /// When the running command started (OSC 133 C), if one runs.
     ran: Option<Instant>,
@@ -113,14 +161,10 @@ pub struct TermPane {
     pub unread: bool,
     /// The find bar, while it's open.
     find: Option<Find>,
-    _find_events: Option<parallax::gpui::Subscription>,
     /// What gets the keys at the next draw (the find bar, or the grid when it closes).
     hand_keys: Option<FocusHandle>,
-    /// A paste that could run commands, waiting for a yes: (text, from the primary selection).
-    asking: Option<(String, bool)>,
-    /// The link under the pointer, and the one the right-click menu is about.
-    link: Option<Link>,
-    menu_link: Option<String>,
+    mouse: Mouse,
+    popup: Popup,
     /// When output last came: the caret doesn't glide while it streams.
     streamed: Instant,
     /// A resize waiting to settle, and the scrollback squeeze waiting for output to rest.
@@ -135,10 +179,6 @@ pub struct TermPane {
     _animate: Option<Task<()>>,
     /// The caret's half of its blink: shown or not. Output brings it back at once.
     caret_on: bool,
-    /// Where the right-click menu is open, if it is.
-    menu_at: Option<Point<Pixels>>,
-    /// A button went down over this grid and isn't up yet: its moves and its release are ours, wherever they land.
-    pressing: bool,
     /// Scrolls the view while a selection drag is past the top or bottom edge.
     _autoscroll: Option<Task<()>>,
     /// Whether the pane had the keys at its last draw, so a change is told to a program that asked (mode 1004).
@@ -216,8 +256,6 @@ impl TermPane {
         let mut pane = Self {
             term,
             caret_on: true,
-            menu_at: None,
-            pressing: false,
             _autoscroll: None,
             had_focus: false,
             _blink: blink,
@@ -234,7 +272,6 @@ impl TermPane {
             cell_size: (px(1.), px(1.)),
             scroll_rows: 0.0,
             lift: 0.0,
-            dragging_bar: false,
             status: Status::default(),
             life: Life::Running,
             shown: Vec::new(),
@@ -246,11 +283,9 @@ impl TermPane {
             looked: None,
             look_later: None,
             find: None,
-            _find_events: None,
             hand_keys: None,
-            asking: None,
-            link: None,
-            menu_link: None,
+            mouse: Mouse::Idle(None),
+            popup: Popup::None,
             streamed: Instant::now(),
             _settle: None,
             _idle: None,
@@ -476,12 +511,26 @@ impl TermPane {
         cx.notify();
     }
 
-    /// The program in front, by its command (`ui.json` `programs`): what the session says, else the title's.
+    /// The program in front, by its command (`ui.json` `programs`): what the session says when we know it, else what
+    /// the title names when we know that (Rex never shows arguments, so `sh /usr/bin/command claude` is only `sh` to
+    /// it, while the title says Claude Code), else what the session says.
     pub fn program(&self) -> String {
-        if self.command.is_empty() {
-            return (self.look.ui.programs).command(self.term.title().split_whitespace());
+        let programs = &self.look.ui.programs;
+        if programs.knows(&self.command) {
+            return self.command.clone();
         }
-        self.command.clone()
+        // The first plain word of the title that is a program (`✳ Claude Code`); a path (`~/Dev/git`) names a folder.
+        let title = self.term.title();
+        let titled = title
+            .split_whitespace()
+            .filter(|w| !w.contains(['/', '\\', ':']))
+            .map(|w| programs.command([w]))
+            .find(|c| programs.knows(c));
+        match (titled, self.command.is_empty()) {
+            (Some(titled), _) => titled,
+            (None, true) => programs.command(title.split_whitespace()),
+            (None, false) => self.command.clone(),
+        }
     }
 
     /// Asks which program is in front: on output at most every `programs.lookMs`, at once on a prompt mark.
@@ -534,6 +583,10 @@ impl TermPane {
     fn take(&mut self, out: Output, cx: &mut Context<Self>) {
         match out {
             Output::Bytes(b) => {
+                // The text moves under the pointer: the link it underlined is found again at its next move.
+                if let Mouse::Idle(Some(_)) = self.mouse {
+                    self.mouse = Mouse::Idle(None);
+                }
                 self.look(false, cx);
                 self.caret_on = true;
                 self.streamed = Instant::now();
@@ -596,9 +649,9 @@ impl TermPane {
                         News::Copy {
                             text,
                             primary: true,
-                        } => cx.write_to_primary(ClipboardItem::new_string(text)),
+                        } => to_primary(cx, text),
                         News::Copy { text, .. } => {
-                            cx.write_to_clipboard(ClipboardItem::new_string(text))
+                            crate::toast::copy(cx, ClipboardItem::new_string(text))
                         }
                     }
                 }
@@ -628,39 +681,31 @@ impl TermPane {
             }
             Output::Event { .. } => {}
             Output::Link(link) => {
-                // A lost link shows as the tab's state (`ui.json` `programs` rows `reconnecting` and `gone`).
-                let state = match &link {
-                    LinkState::Connected => None,
-                    LinkState::Reconnecting { .. } => Some("reconnecting"),
-                    LinkState::Gone(_) => Some("gone"),
-                };
-                match state {
-                    Some(s) => self.status.state = s.into(),
-                    None if matches!(self.status.state.as_str(), "reconnecting" | "gone") => {
-                        self.status = Status::default()
-                    }
-                    None => {}
-                }
-                self.life = match (link, &self.life) {
-                    (LinkState::Connected, Life::Reconnecting(_)) => Life::Running,
+                // The link's news is the pane's life, which the tab shows (`ui.json` `programs` rows `reconnecting`
+                // and `gone`); a program that has ended stays ended whatever the link does after.
+                self.life = match (link, std::mem::replace(&mut self.life, Life::Running)) {
+                    (_, ended @ (Life::Exited(_) | Life::Closed(_))) => ended,
+                    (LinkState::Connected, Life::Running | Life::Reconnecting(_)) => Life::Running,
                     (
                         LinkState::Reconnecting { attempt },
                         Life::Running | Life::Reconnecting(_),
                     ) => Life::Reconnecting(attempt),
                     (LinkState::Gone(why), Life::Running | Life::Reconnecting(_)) => {
+                        self.rest_hands();
                         Life::Closed(why)
                     }
-                    _ => self.life.clone(),
                 }
             }
             Output::Exited(code) => {
                 self.life = Life::Exited(code);
                 self.pane.pid = None;
+                self.rest_hands();
                 cx.emit(PaneEvent::Ended)
             }
             Output::Closed(why) => {
                 if matches!(self.life, Life::Running | Life::Reconnecting(_)) {
                     self.life = Life::Closed(why);
+                    self.rest_hands();
                 }
             }
         }
@@ -717,7 +762,7 @@ impl TermPane {
                 let _ = self.term.scroll_to_bottom();
                 self.send(Input::Bytes(bytes))
             }
-            Ok(Pasted::Unsafe) => self.asking = Some((text, primary)),
+            Ok(Pasted::Unsafe) => self.popup = Popup::Ask { text, primary },
             Err(e) => log::warn!("paste: {e:?}"),
         }
         cx.notify();
@@ -771,9 +816,14 @@ impl TermPane {
     pub fn reset(&mut self, cx: &mut Context<Self>) {
         self.term.reset();
         self.shown.clear();
-        self.find = None;
         self.frame = None;
-        cx.notify();
+        self.close_find(cx);
+    }
+
+    /// The program is gone: nothing is held, open or owed any more.
+    fn rest_hands(&mut self) {
+        (self.mouse, self.popup) = (Mouse::Idle(None), Popup::None);
+        (self._autoscroll, self._settle, self.look_later) = (None, None, None);
     }
 
     /// Opens the find bar (or gives it the keys again).
@@ -781,15 +831,16 @@ impl TermPane {
         if self.find.is_none() {
             let look = self.look.clone();
             let field = cx.new(|cx| Field::new("", "Find", look, cx));
-            self._find_events = Some(cx.subscribe(&field, |p, field, ev, cx| match ev {
+            let events = cx.subscribe(&field, |p, field, ev, cx| match ev {
                 FieldEvent::Change => {
                     let needle = field.read(cx).text().to_owned();
                     p.search(needle, cx)
                 }
                 FieldEvent::Submit => p.find_step(true, cx),
                 FieldEvent::Cancel => p.close_find(cx),
-            }));
+            });
             self.find = Some(Find {
+                _events: events,
                 field,
                 needle: String::new(),
                 at: None,
@@ -819,17 +870,27 @@ impl TermPane {
     pub fn close_find(&mut self, cx: &mut Context<Self>) {
         self.term.find_clear();
         self.find = None;
-        self._find_events = None;
         self.hand_keys = Some(self.focus.clone());
         cx.notify();
     }
 
-    /// The link the right-click menu is about: open it, as trust's `follow_links` allows.
-    pub fn open_link(&mut self, cx: &mut Context<Self>) {
-        let Some(to) = self.menu_link.take() else {
+    /// The link an action is about: the one under the pointer.
+    fn link_here(&self) -> Option<String> {
+        match &self.mouse {
+            Mouse::Idle(Some(link)) => Some(link.to_url.clone()),
+            Mouse::Idle(None) | Mouse::Pressed(_) | Mouse::Bar => None,
+        }
+    }
+
+    /// One of `LINK_ACTIONS` by name, on `to` (the menu's link) or else on the link under the pointer.
+    pub fn link_act(&mut self, action: &str, to: Option<String>, cx: &mut Context<Self>) {
+        let (Some(to), Some((_, act))) = (
+            to.or_else(|| self.link_here()),
+            LINK_ACTIONS.iter().find(|(n, _)| *n == action),
+        ) else {
             return;
         };
-        self.go(&to, cx);
+        act(self, to, cx)
     }
 
     fn go(&self, to: &str, cx: &mut Context<Self>) {
@@ -861,28 +922,6 @@ impl TermPane {
             Some(rest) => std::path::Path::new(&home).join(rest),
             None => std::path::Path::new(&pwd).join(path),
         })
-    }
-
-    /// Copies the right-click menu's link, whole or (`path_only`) without its `:line:col`.
-    pub fn copy_link(&mut self, path_only: bool, cx: &mut Context<Self>) {
-        let Some(to) = self.menu_link.take() else {
-            return;
-        };
-        let text = if path_only {
-            path_and_place(&to).0.to_owned()
-        } else {
-            to
-        };
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
-    }
-
-    /// Types `see <path>` at the prompt for the right-click menu's link, for the person to run.
-    pub fn show_here(&mut self, cx: &mut Context<Self>) {
-        let Some(to) = self.menu_link.take() else {
-            return;
-        };
-        let line = format!("see {}", path_and_place(&to).0);
-        self.paste_text(Some(line), false, true, cx);
     }
 
     /// The viewport cell under a window point.
@@ -919,9 +958,9 @@ impl TermPane {
     /// The pointer moved with no button down: a link under it underlines (with `links.open` held, or always).
     fn hover(&mut self, at: Point<Pixels>, m: &Modifiers, cx: &mut Context<Self>) {
         let shown = self.look.ui.links.hover == "always" || held(&self.look.ui.links.open, m);
-        let link = shown.then(|| self.link_under(at)).flatten();
-        if link != self.link {
-            self.link = link;
+        let now = Mouse::Idle(shown.then(|| self.link_under(at)).flatten());
+        if matches!(self.mouse, Mouse::Idle(_)) && now != self.mouse {
+            self.mouse = now;
             cx.notify();
         }
     }
@@ -960,7 +999,7 @@ impl TermPane {
     /// Puts the selection on the clipboard.
     pub fn copy(&mut self, cx: &mut Context<Self>) {
         match self.term.selected_text() {
-            Ok(Some(text)) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            Ok(Some(text)) => crate::toast::copy(cx, ClipboardItem::new_string(text)),
             Ok(None) => {}
             Err(e) => log::warn!("copy: {e:?}"),
         }
@@ -986,31 +1025,37 @@ impl TermPane {
         let ours = !self.term.mouse_tracking() || take_back;
         // The terminal's own rule takes Shift back; the setting may name another key, which then counts as Shift.
         mods.shift |= take_back;
-        match what {
-            Pointer::Down(Press::Left) if held(&self.look.ui.links.open, m) => {
+        // Every (what happened, what the mouse was doing) pair, written out: a new state or event must be placed here.
+        match (what, &self.mouse) {
+            (Pointer::Down(Press::Left), Mouse::Idle(_)) if held(&self.look.ui.links.open, m) => {
                 if let Some(link) = self.link_under(at) {
-                    self.go(&link.to_url, cx);
-                    return;
+                    return self.go(&link.to_url, cx);
                 }
             }
-            Pointer::Down(Press::Right) if ours => {
-                self.menu_link = self.link_under(at).map(|l| l.to_url);
-                self.menu_at = Some(at);
-                cx.notify();
-                return;
+            (Pointer::Down(Press::Right), Mouse::Idle(_)) if ours => {
+                self.popup = Popup::Menu {
+                    at,
+                    link: self.link_under(at).map(|l| l.to_url),
+                };
+                return cx.notify();
             }
-            Pointer::Down(Press::Middle) if ours && self.look.ui.mouse.middle_paste => {
+            (Pointer::Down(Press::Middle), Mouse::Idle(_))
+                if ours && self.look.ui.mouse.middle_paste =>
+            {
+                // Only X11 and Wayland have a primary selection; elsewhere a middle press has nothing to paste.
+                #[cfg(any(target_os = "linux", target_os = "freebsd"))]
                 let text = cx.read_from_primary().and_then(|c| c.text());
-                self.paste_text(text, true, false, cx);
-                return;
+                #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+                let text = None::<String>;
+                return self.paste_text(text, true, false, cx);
             }
-            _ => {}
+            (Pointer::Move, Mouse::Bar) => return self.drag_bar(at, cx),
+            (Pointer::Down(_) | Pointer::Up(_) | Pointer::Move, _) => {}
         }
-        match what {
-            Pointer::Down(_) => self.pressing = true,
-            Pointer::Up(_) if !self.pressing => return,
-            Pointer::Up(_) => self.pressing = false,
-            Pointer::Move => {}
+        let (next, heard) = self.mouse.after(what);
+        self.mouse = next;
+        if !heard {
+            return;
         }
         let local = at - self.origin;
         match self.term.pointer(
@@ -1051,7 +1096,7 @@ impl TermPane {
             if self.look.ui.mouse.copy_on_select {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
             }
-            cx.write_to_primary(ClipboardItem::new_string(text));
+            to_primary(cx, text);
         }
         cx.notify();
     }
@@ -1254,17 +1299,15 @@ impl Render for TermPane {
             window.focus(&keys, cx);
         }
         let focused = self.focus.is_focused(window);
-        if focused {
-            self.unread = false;
-        }
         let frame = self.frame.clone();
         let look = self.look.clone();
         let this = cx.entity().downgrade();
         let mouse = this.clone();
-        let tracking = self.term.mouse_tracking();
         // A program that asked (mode 1004) hears when this pane gains or loses the keys.
         if focused != self.had_focus {
             self.had_focus = focused;
+            // Seen, once, as the keys arrive: marking it unread while it has them holds until they come back.
+            self.unread &= !focused;
             match self.term.encode_focus(focused) {
                 Ok(bytes) if !bytes.is_empty() => self.send(Input::Bytes(bytes)),
                 Ok(_) => {}
@@ -1328,8 +1371,10 @@ impl Render for TermPane {
                         MouseButton::Left,
                         cx.listener(|p, ev: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
-                            p.dragging_bar = true;
-                            p.drag_bar(ev.position, cx)
+                            if matches!(p.mouse, Mouse::Idle(_)) {
+                                p.mouse = Mouse::Bar;
+                                p.drag_bar(ev.position, cx)
+                            }
                         }),
                     )
             });
@@ -1415,17 +1460,21 @@ impl Render for TermPane {
             }));
         }
 
-        let is_path = self
-            .menu_link
+        let (menu_at, menu_link, asks) = match &self.popup {
+            Popup::None => (None, None, false),
+            Popup::Menu { at, link } => (Some(*at), link.clone(), false),
+            Popup::Ask { .. } => (None, None, true),
+        };
+        let is_path = menu_link
             .as_deref()
             .is_some_and(|l| self.local_path(l).is_some());
         let link_rows = LINK_MENU
             .iter()
-            .filter(|_| self.menu_link.is_some())
+            .filter(|_| menu_link.is_some())
             .filter(|(.., path)| !path || is_path)
             .map(|(label, action, glyph, _)| (*label, *action, *glyph))
-            .chain(self.menu_link.as_ref().map(|_| ("", "", "")));
-        let menu = self.menu_at.map(|at| {
+            .chain(menu_link.as_ref().map(|_| ("", "", "")));
+        let menu = menu_at.map(|at| {
             let rows = link_rows
                 .chain(MENU.iter().copied())
                 .map(|(label, action, glyph)| match label {
@@ -1448,21 +1497,30 @@ impl Render for TermPane {
                 Place::At(at),
                 move |action, _, cx| {
                     let _ = pick.update(cx, |p, cx| {
-                        p.menu_at = None;
-                        cx.emit(PaneEvent::Action(action));
+                        // A link row acts on the link the menu opened on, which goes with the menu.
+                        match std::mem::replace(&mut p.popup, Popup::None) {
+                            Popup::Menu { link: Some(to), .. }
+                                if LINK_ACTIONS.iter().any(|(n, _)| *n == action) =>
+                            {
+                                p.link_act(action, Some(to), cx)
+                            }
+                            Popup::Menu { .. } | Popup::Ask { .. } | Popup::None => {
+                                cx.emit(PaneEvent::Action(action))
+                            }
+                        }
                         cx.notify()
                     });
                 },
                 move |_, cx| {
                     let _ = close.update(cx, |p, cx| {
-                        p.menu_at = None;
+                        p.popup = Popup::None;
                         cx.notify()
                     });
                 },
             )
         });
         // A paste that could run commands asks first, in place, in the menu's words.
-        let ask = self.asking.as_ref().map(|_| {
+        let ask = asks.then(|| {
             let rows = std::iter::once(Row::Head("This paste can run commands".into()))
                 .chain(ASK.iter().map(|(label, yes)| Row::Item {
                     icon: "".into(),
@@ -1478,20 +1536,21 @@ impl Render for TermPane {
                 "paste-ask",
                 &self.look,
                 rows,
-                Place::At(self.origin + parallax::gpui::point(px(8.), px(8.))),
+                Place::At(self.origin + parallax::gpui::point(self.look.g(2.), self.look.g(2.))),
                 move |yes, _, cx| {
                     let _ = pick.update(cx, |p, cx| {
-                        if let Some((text, primary)) = p.asking.take()
-                            && yes
-                        {
-                            p.paste_text(Some(text), primary, true, cx);
+                        match std::mem::replace(&mut p.popup, Popup::None) {
+                            Popup::Ask { text, primary } if yes => {
+                                p.paste_text(Some(text), primary, true, cx)
+                            }
+                            Popup::Ask { .. } | Popup::Menu { .. } | Popup::None => {}
                         }
                         cx.notify()
                     });
                 },
                 move |_, cx| {
                     let _ = close.update(cx, |p, cx| {
-                        p.asking = None;
+                        p.popup = Popup::None;
                         cx.notify()
                     });
                 },
@@ -1513,11 +1572,15 @@ impl Render for TermPane {
         } else {
             Vec::new()
         };
+        let link = match &self.mouse {
+            Mouse::Idle(link) => link.as_ref(),
+            Mouse::Pressed(_) | Mouse::Bar => None,
+        };
         let marks =
             found
                 .into_iter()
                 .map(|(row, from, to)| mark(row, from, to, 0., ch).bg(wash))
-                .chain(self.link.as_ref().map(|l| {
+                .chain(link.map(|l| {
                     mark(l.row, l.from, l.to, 1., 1.).bg(crate::look::hsla(look.roles.ink))
                 }))
                 .collect::<Vec<_>>();
@@ -1552,7 +1615,7 @@ impl Render for TermPane {
                     .underline()
                     .child(text)
             });
-        let pointer_shape = if self.link.is_some() {
+        let pointer_shape = if link.is_some() {
             Some(CursorStyle::PointingHand)
         } else {
             self.term
@@ -1634,14 +1697,12 @@ impl Render for TermPane {
                                 window.insert_hitbox(bounds, HitboxBehavior::Normal)
                             },
                             move |bounds, hitbox, window, cx| {
-                                // Text under the pointer reads as selectable, unless the program has the mouse.
-                                match pointer_shape {
-                                    Some(shape) => window.set_cursor_style(shape, &hitbox),
-                                    None if !tracking => {
-                                        window.set_cursor_style(CursorStyle::IBeam, &hitbox)
-                                    }
-                                    None => {}
-                                }
+                                // The arrow over the grid (owner, 2026-12-18), unless a link or the program
+                                // asks for another shape.
+                                window.set_cursor_style(
+                                    pointer_shape.unwrap_or(CursorStyle::Arrow),
+                                    &hitbox,
+                                );
                                 if let Some(me) = typing.upgrade() {
                                     window.handle_input(
                                         &keys,
@@ -1667,9 +1728,6 @@ impl Render for TermPane {
                                     if phase.bubble() {
                                         let what = Pointer::Up(press(ev.button));
                                         let _ = up.update(cx, |p, cx| {
-                                            if std::mem::take(&mut p.dragging_bar) {
-                                                return;
-                                            }
                                             p.pointer(what, ev.position, &ev.modifiers, cx)
                                         });
                                     }
@@ -1678,15 +1736,40 @@ impl Render for TermPane {
                                     move |ev: &MouseMoveEvent, phase, window, cx| {
                                         if phase.bubble() {
                                             let _ = moved.update(cx, |p, cx| {
-                                                if p.dragging_bar {
-                                                    return p.drag_bar(ev.position, cx);
+                                                let over = hitbox.is_hovered(window);
+                                                // A release that never reached us (the window lost the pointer
+                                                // mid-drag): the first move with no button down is that release.
+                                                let lost = match (&p.mouse, ev.pressed_button) {
+                                                    (Mouse::Pressed(q), None) => Some(*q),
+                                                    (Mouse::Bar, None) => Some(Press::Left),
+                                                    (
+                                                        Mouse::Idle(_)
+                                                        | Mouse::Pressed(_)
+                                                        | Mouse::Bar,
+                                                        _,
+                                                    ) => None,
+                                                };
+                                                if let Some(q) = lost {
+                                                    p.pointer(
+                                                        Pointer::Up(q),
+                                                        ev.position,
+                                                        &ev.modifiers,
+                                                        cx,
+                                                    );
                                                 }
-                                                if !p.pressing && hitbox.is_hovered(window) {
-                                                    p.hover(ev.position, &ev.modifiers, cx);
+                                                match (&p.mouse, over) {
+                                                    (Mouse::Idle(_), true) => {
+                                                        p.hover(ev.position, &ev.modifiers, cx)
+                                                    }
+                                                    (Mouse::Idle(Some(_)), false) => {
+                                                        p.mouse = Mouse::Idle(None);
+                                                        cx.notify()
+                                                    }
+                                                    (Mouse::Idle(None), false)
+                                                    | (Mouse::Pressed(_) | Mouse::Bar, _) => {}
                                                 }
-                                                if p.pressing
-                                                    || (p.term.mouse_tracking()
-                                                        && hitbox.is_hovered(window))
+                                                if !matches!(p.mouse, Mouse::Idle(_))
+                                                    || (p.term.mouse_tracking() && over)
                                                 {
                                                     p.pointer(
                                                         Pointer::Move,
@@ -1765,9 +1848,10 @@ impl EntityInputHandler for TermPane {
             .unwrap_or("")
             .encode_utf16()
             .collect();
-        let r = range.start.min(units.len())..range.end.min(units.len());
+        let end = range.end.min(units.len());
+        let r = range.start.min(end)..end;
         actual.replace(r.clone());
-        Some(String::from_utf16_lossy(&units[r]))
+        Some(String::from_utf16_lossy(units.get(r)?))
     }
 
     fn selected_text_range(
@@ -1863,6 +1947,34 @@ impl EntityInputHandler for TermPane {
     }
 }
 
+/// Makes `text` the primary selection, which only X11 and Wayland have: elsewhere there is none to write.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn to_primary(cx: &mut parallax::gpui::App, text: String) {
+    cx.write_to_primary(ClipboardItem::new_string(text))
+}
+#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+fn to_primary(_: &mut parallax::gpui::App, _: String) {}
+
+/// What each link action does with its link. Open: as trust's `follow_links` allows. Copy: whole, or the path without
+/// its `:line:col`. Show here: types `see <path>` at the prompt, for the person to run.
+type LinkAct = fn(&mut TermPane, String, &mut Context<TermPane>);
+const LINK_ACTIONS: &[(&str, LinkAct)] = &[
+    ("openLink", |p, to, cx| p.go(&to, cx)),
+    ("copyLink", |_, to, cx| {
+        crate::toast::copy(cx, ClipboardItem::new_string(to))
+    }),
+    ("copyPath", |_, to, cx| {
+        crate::toast::copy(
+            cx,
+            ClipboardItem::new_string(path_and_place(&to).0.to_owned()),
+        )
+    }),
+    ("showHere", |p, to, cx| {
+        let line = format!("see {}", path_and_place(&to).0);
+        p.paste_text(Some(line), false, true, cx)
+    }),
+];
+
 /// The menu's rows over a link: (label, action, icon, only for a path). Above `MENU`.
 const LINK_MENU: &[(&str, &str, &str, bool)] = &[
     ("Open link", "openLink", "globe", false),
@@ -1895,7 +2007,9 @@ fn held(spec: &str, m: &Modifiers) -> bool {
 /// The pointer shape a program asked for (OSC 22), as GPUI's.
 const SHAPES: &[(seesaw_vt::Shape, CursorStyle)] = &[
     (seesaw_vt::Shape::Pointer, CursorStyle::PointingHand),
-    (seesaw_vt::Shape::Text, CursorStyle::IBeam),
+    // libghostty starts every terminal on `Text`, so this row is what the pointer is over a plain shell: the arrow
+    // (owner, 2026-12-18), never the I-beam.
+    (seesaw_vt::Shape::Text, CursorStyle::Arrow),
     (seesaw_vt::Shape::Crosshair, CursorStyle::Crosshair),
     (seesaw_vt::Shape::Grab, CursorStyle::OpenHand),
     (seesaw_vt::Shape::Grabbing, CursorStyle::ClosedHand),
@@ -1942,5 +2056,158 @@ fn press(b: MouseButton) -> Press {
         MouseButton::Left => Press::Left,
         MouseButton::Right => Press::Right,
         _ => Press::Middle,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_mouse_state_meets_every_event() {
+        use Pointer::{Down, Move, Up};
+        use Press::{Left, Middle, Right};
+        let link = || {
+            Some(Link {
+                row: 1,
+                from: 2,
+                to: 5,
+                to_url: "https://example.org".into(),
+            })
+        };
+        let idle = || Mouse::Idle(None);
+        // (name, state, event, state after, the terminal hears it)
+        let rows = [
+            (
+                "press from rest",
+                idle(),
+                Down(Left),
+                Mouse::Pressed(Left),
+                true,
+            ),
+            (
+                "press over a link drops its underline",
+                Mouse::Idle(link()),
+                Down(Right),
+                Mouse::Pressed(Right),
+                true,
+            ),
+            (
+                "release at rest is nobody's",
+                idle(),
+                Up(Left),
+                idle(),
+                false,
+            ),
+            (
+                "release at rest keeps the link",
+                Mouse::Idle(link()),
+                Up(Middle),
+                Mouse::Idle(link()),
+                false,
+            ),
+            ("move at rest is heard", idle(), Move, idle(), true),
+            (
+                "move at rest keeps the link",
+                Mouse::Idle(link()),
+                Move,
+                Mouse::Idle(link()),
+                true,
+            ),
+            (
+                "second button while one is held",
+                Mouse::Pressed(Left),
+                Down(Middle),
+                Mouse::Pressed(Left),
+                false,
+            ),
+            (
+                "same button again while held",
+                Mouse::Pressed(Left),
+                Down(Left),
+                Mouse::Pressed(Left),
+                false,
+            ),
+            (
+                "its own release lets go",
+                Mouse::Pressed(Left),
+                Up(Left),
+                idle(),
+                true,
+            ),
+            (
+                "right's own release lets go",
+                Mouse::Pressed(Right),
+                Up(Right),
+                idle(),
+                true,
+            ),
+            (
+                "another button's release holds on",
+                Mouse::Pressed(Left),
+                Up(Middle),
+                Mouse::Pressed(Left),
+                false,
+            ),
+            (
+                "another button's release holds on (right)",
+                Mouse::Pressed(Middle),
+                Up(Right),
+                Mouse::Pressed(Middle),
+                false,
+            ),
+            (
+                "drag is heard",
+                Mouse::Pressed(Left),
+                Move,
+                Mouse::Pressed(Left),
+                true,
+            ),
+            (
+                "press while the bar is held",
+                Mouse::Bar,
+                Down(Left),
+                Mouse::Bar,
+                false,
+            ),
+            (
+                "other press while the bar is held",
+                Mouse::Bar,
+                Down(Right),
+                Mouse::Bar,
+                false,
+            ),
+            (
+                "left release lets the bar go",
+                Mouse::Bar,
+                Up(Left),
+                idle(),
+                false,
+            ),
+            (
+                "middle release keeps the bar",
+                Mouse::Bar,
+                Up(Middle),
+                Mouse::Bar,
+                false,
+            ),
+            (
+                "right release keeps the bar",
+                Mouse::Bar,
+                Up(Right),
+                Mouse::Bar,
+                false,
+            ),
+            (
+                "bar drag is ours, not the terminal's",
+                Mouse::Bar,
+                Move,
+                Mouse::Bar,
+                false,
+            ),
+        ];
+        for (name, from, what, to, heard) in rows {
+            assert_eq!(from.after(what), (to, heard), "{name}");
+        }
     }
 }

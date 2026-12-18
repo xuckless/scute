@@ -5,34 +5,77 @@
 //! `shell.json` `offer` is off.
 
 use crate::live::{self, Live};
-use crate::look::{Look, hsla};
+use crate::look::{Look, Screen, hsla};
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
-    AnyElement, AnyView, App, BorrowAppContext as _, CornerShape, FontWeight, Global,
-    InteractiveElement, IntoElement, ObjectFit, ParentElement, Role, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage as _, div, img, px,
+    AnyElement, AnyView, App, BorrowAppContext as _, CornerShape, Global, InteractiveElement,
+    IntoElement, ObjectFit, ParentElement, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage as _, div, img,
 };
 use parallax::icons::icon;
 use seesaw_kit::{self as kit, Answer};
 use std::collections::HashMap;
-use std::path::PathBuf;
 
-/// What the row is doing; one for the whole app.
-#[derive(Clone)]
+/// What the row is doing; one for the whole app. Every change goes through `Card::next`.
+#[derive(Clone, Debug, PartialEq)]
 enum Card {
-    /// Offers the kit where it hasn't been answered.
+    /// Offers the kit where it hasn't been answered; the only state a job starts from.
     Quiet,
-    Working,
+    /// A job runs off the main thread; every button that starts one is inert until it ends.
+    Working(Job),
+    /// The last job failed, and why; it stays until dismissed.
     Failed(String),
 }
 
 /// What the card runs.
-#[derive(Clone, Copy)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Job {
     /// Every recommendation, and the shell setup's files.
     Kit,
+    /// The kit taken away: shells started from now on are as they were.
+    RemoveKit,
     Agents,
     RemoveAgents,
+    /// One recommended tool, by its name in `shell.json` `tools`.
+    Install(String),
+    RemoveTool(String),
+}
+
+/// What happens to the card.
+#[derive(Clone, Debug, PartialEq)]
+enum Event {
+    Start(Job),
+    Finished(Result<(), String>),
+    Dismiss,
+}
+
+/// What the card's change asks for, beside the new state.
+#[derive(Debug, PartialEq)]
+enum Step {
+    Nothing,
+    Run(Job),
+    /// A job ended: what was found on each host may be different now.
+    Forget,
+}
+
+impl Card {
+    /// Every (state, event) is written out here; add behaviour as a state or a row, never as a check around a call.
+    fn next(self, ev: Event) -> (Card, Step) {
+        match (self, ev) {
+            // A press always does what it says: trying again is how a failure is left, too.
+            (Card::Quiet | Card::Failed(_), Event::Start(job)) => {
+                (Card::Working(job.clone()), Step::Run(job))
+            }
+            // One job at a time.
+            (c @ Card::Working(_), Event::Start(_)) => (c, Step::Nothing),
+            (Card::Working(_), Event::Finished(Ok(()))) => (Card::Quiet, Step::Forget),
+            (Card::Working(_), Event::Finished(Err(why))) => (Card::Failed(why), Step::Forget),
+            // Only a running job finishes.
+            (c @ (Card::Quiet | Card::Failed(_)), Event::Finished(_)) => (c, Step::Nothing),
+            (Card::Failed(_) | Card::Quiet, Event::Dismiss) => (Card::Quiet, Step::Nothing),
+            (c @ Card::Working(_), Event::Dismiss) => (c, Step::Nothing),
+        }
+    }
 }
 
 /// The card and, per host, what was found there (`None` once nothing is to be offered).
@@ -52,9 +95,13 @@ pub fn follow(cx: &mut App) {
     repaint(cx);
 }
 
+/// The design changed: the palette follows, and what each host was offered is worked out again.
 fn repaint(cx: &mut App) {
+    if cx.has_global::<Offers>() {
+        cx.update_global::<Offers, _>(|o, _| o.found.clear());
+    }
     let design = live::design(cx);
-    let roles = Look::new(design, 1.).roles;
+    let roles = Look::new(design, Screen::PLAIN).roles;
     if let Some(data) = kit::data_dir()
         && let Err(e) = kit::repaint(&design.shell, &roles, &data)
     {
@@ -62,11 +109,22 @@ fn repaint(cx: &mut App) {
     }
 }
 
-fn set(card: Card, cx: &mut App) {
+/// The one place the card changes: the new state, then what it asks for, then a redraw.
+fn go(ev: Event, cx: &mut App) {
     if !cx.has_global::<Offers>() {
         return;
     }
-    cx.update_global::<Offers, _>(|o, _| o.card = card);
+    let step = cx.update_global::<Offers, _>(|o, _| {
+        let (card, step) = std::mem::replace(&mut o.card, Card::Quiet).next(ev);
+        o.card = card;
+        if step == Step::Forget {
+            o.found.clear();
+        }
+        step
+    });
+    if let Step::Run(job) = step {
+        work(job, cx)
+    }
     cx.refresh_windows();
 }
 
@@ -98,58 +156,61 @@ fn answer(host: &str, answer: Answer, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// Installs the kit (or turns an installed one back on). The click that calls this is the person's consent.
-pub fn set_up(cx: &mut App) {
+/// Runs `job` off the main thread, then tells the card how it went. Called only by `go`, as the card enters
+/// `Working`.
+fn work(job: Job, cx: &mut App) {
     let design = live::design(cx);
-    let (shell, roles) = (design.shell.clone(), Look::new(design, 1.).roles);
-    let Some(data) = kit::data_dir() else { return };
-    work(
-        move || match kit::state(&data) {
-            kit::State::Off => kit::switch(&data, true),
-            _ => kit::install(&shell, &roles, &data),
-        },
-        cx,
-    )
-}
-
-/// Runs a download or install off the main thread, with the card saying so, then says how it went.
-fn work(job: impl FnOnce() -> std::io::Result<()> + Send + 'static, cx: &mut App) {
-    set(Card::Working, cx);
-    let job = cx.background_executor().spawn(async move { job() });
+    let (shell, roles) = (design.shell.clone(), Look::new(design, Screen::PLAIN).roles);
+    let (home, data) = (seesaw_config::store::home_dir(), kit::data_dir());
+    let task = cx.background_executor().spawn(async move {
+        let Some(data) = data else {
+            return Err("no data folder".to_owned());
+        };
+        // Only the agents' setup writes in the home folder.
+        let home = || {
+            home.clone()
+                .ok_or_else(|| std::io::Error::other("no home folder"))
+        };
+        let tool = |name: &str| {
+            shell
+                .tools
+                .iter()
+                .find(|t| t.name == name)
+                .ok_or_else(|| std::io::Error::other(format!("no tool named {name}")))
+        };
+        match &job {
+            Job::Kit => match kit::state(&data) {
+                kit::State::Off => kit::switch(&data, true),
+                kit::State::On | kit::State::Missing => kit::install(&shell, &roles, &data),
+            },
+            Job::RemoveKit => kit::uninstall(&data),
+            Job::Agents => home().and_then(|h| kit::setup_agents(&h, &data)),
+            Job::RemoveAgents => home().and_then(|h| kit::remove_agents(&h, &data)),
+            Job::Install(name) => tool(name).and_then(|t| kit::install_tool(t, &data)),
+            Job::RemoveTool(name) => tool(name).and_then(|t| kit::remove_tool(t, &data)),
+        }
+        .map_err(|e| e.to_string())
+    });
     cx.spawn(async move |cx| {
-        let done = job.await;
-        cx.update(|cx| match done {
-            Ok(()) => set(Card::Quiet, cx),
-            Err(e) => set(Card::Failed(e.to_string()), cx),
-        })
+        let done = task.await;
+        cx.update(|cx| go(Event::Finished(done), cx))
     })
     .detach();
 }
 
-/// Removes the kit; shells started from now on are as they were.
-pub fn remove(cx: &mut App) {
-    if let Some(data) = kit::data_dir()
-        && let Err(e) = kit::uninstall(&data)
-    {
-        set(Card::Failed(e.to_string()), cx);
-    }
+/// Installs the kit (or turns an installed one back on). The click that calls this is the person's consent.
+pub fn set_up(cx: &mut App) {
+    run(Job::Kit, cx)
 }
 
-/// Does it, at once; the card says how it goes.
+/// Removes the kit; shells started from now on are as they were.
+pub fn remove(cx: &mut App) {
+    run(Job::RemoveKit, cx)
+}
+
+/// Starts `job` when nothing else runs; the card says how it goes.
 pub fn run(job: Job, cx: &mut App) {
-    let (Some(home), Some(data)) = (std::env::var_os("HOME").map(PathBuf::from), kit::data_dir())
-    else {
-        return;
-    };
-    let done = match job {
-        Job::Kit => return set_up(cx),
-        Job::Agents => kit::setup_agents(&home, &data),
-        Job::RemoveAgents => kit::remove_agents(&home, &data),
-    };
-    match done {
-        Ok(()) => set(Card::Quiet, cx),
-        Err(e) => set(Card::Failed(e.to_string()), cx),
-    }
+    go(Event::Start(job), cx)
 }
 
 /// The row for this pane, if it has one. `full_screen` is a program holding the alternate screen.
@@ -167,8 +228,7 @@ pub fn row(
     let r = &look.roles;
     let m = &look.ui.menu;
     let g = |n: f32| look.g(n);
-    let size = px(look.ui.kind.size);
-    let wash = |a: f32| look.wash(a);
+    let size = look.text();
     let squircle = CornerShape::Continuous;
     let line = |glyph: &'static str, text: SharedString| {
         div()
@@ -198,38 +258,21 @@ pub fn row(
             )
     };
     let button = |id: &'static str, label: String, main: bool, press: Box<dyn Fn(&mut App)>| {
-        div()
-            .id(id)
-            .flex_none()
-            .h(g(m.row))
-            .px(g(m.pad_x))
-            .flex()
-            .items_center()
-            .rounded(g(m.radius))
-            .corner_shape(squircle)
-            .cursor_pointer()
-            .hover(|d| d.bg(wash(m.hover)))
-            .active(|d| d.bg(wash(m.press)))
-            .role(Role::Button)
-            .aria_label(SharedString::from(label.clone()))
-            .text_color(hsla(if main { r.accent } else { r.ink2 }))
-            .when(main, |d| d.font_weight(FontWeight::MEDIUM))
-            .on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                press(cx)
-            })
-            .child(label)
+        crate::controls::plain(id, look, label, main).on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            press(cx)
+        })
     };
     let card = cx.global::<Offers>().card.clone();
     let rows: Vec<AnyElement> = match card {
-        Card::Working => vec![line("package", words.working.into()).into_any_element()],
+        Card::Working(_) => vec![line("package", words.working.into()).into_any_element()],
         Card::Failed(why) => vec![
             line("package", words.failed.replace("{why}", &why).into())
                 .child(button(
                     "card-ok",
                     words.later,
                     false,
-                    Box::new(|cx| set(Card::Quiet, cx)),
+                    Box::new(|cx| go(Event::Dismiss, cx)),
                 ))
                 .into_any_element(),
         ],
@@ -282,11 +325,23 @@ pub fn row(
 /// `shell/recommend` list stays in "Shell and sessions").
 pub const RECOMMEND: &str = "recommend";
 
-/// Recommendations' rows: each tool with its icon, name, state and its one button; then "Set up all", or what it
-/// will download and write while it waits for Go ahead. Help shows on hover.
+/// Which of Recommendations' rows to draw.
+#[derive(Clone, Copy, Debug)]
+pub enum Cards<'a> {
+    /// The tools named (`shell.json` `recommend`), with "Set up all" under them.
+    Tools(&'a [String]),
+    /// The agents' row alone (the welcome's agents step).
+    Agents,
+}
+
+/// Recommendations' rows: each tool (or agents) with its icon, name, state and its one button; then "Set up all"
+/// under the tools, or how the job under way is going. Help shows on hover. `label` is the settings' names column
+/// for the window's room (`Settings::label`, grid).
 pub fn recommendations(
     look: &Look,
+    label: f32,
     tip: impl Fn(String, &mut App) -> AnyView + Clone + 'static,
+    cards: Cards,
     cx: &mut App,
 ) -> Vec<AnyElement> {
     let Some(data) = kit::data_dir() else {
@@ -296,18 +351,26 @@ pub fn recommendations(
     let words = &shell.card;
     let r = &look.roles;
     // The settings pane's own row (`Settings::row`) and value ground (`controls::well`): these sit among its rows.
-    let g = crate::controls::g;
+    let g = |n: f32| look.g(n);
+    let card = cx
+        .try_global::<Offers>()
+        .map_or(Card::Quiet, |o| o.card.clone());
+    // A job starts only from a quiet card: while one runs or a failure waits, the buttons that start one are inert.
+    let ready = card == Card::Quiet;
     let button = |id: SharedString, label: String, main: bool, press: Box<dyn Fn(&mut App)>| {
-        crate::controls::well(id, look)
-            .role(Role::Button)
-            .aria_label(SharedString::from(label.clone()))
-            .text_color(hsla(if main { r.accent } else { r.ink2 }))
-            .when(main, |d| d.font_weight(FontWeight::MEDIUM))
+        crate::controls::button(id, look, label, main)
+            .when(!ready, |d| d.text_color(hsla(r.ink3)).cursor_default())
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 press(cx)
             })
-            .child(label)
+    };
+    // The dismiss button stays live in every state: `Card::next` decides what a press does.
+    let dismiss = |id: SharedString| {
+        crate::controls::button(id, look, words.later.clone(), false).on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            go(Event::Dismiss, cx)
+        })
     };
     let line = |id: SharedString, glyph: AnyElement, text: SharedString| {
         div()
@@ -320,7 +383,7 @@ pub fn recommendations(
             .gap(g(2.))
             .rounded(g(2.))
             .corner_shape(CornerShape::Continuous)
-            .hover(|d| d.bg(crate::controls::wash(look, 0.04)))
+            .hover(|d| d.bg(look.wash(0.04)))
             .child(
                 div()
                     .flex_none()
@@ -332,78 +395,111 @@ pub fn recommendations(
             )
             .child(
                 div()
-                    .w(g(look.ui.settings.label))
+                    .w(g(label))
                     .flex_none()
                     .truncate()
                     .text_color(hsla(r.ink))
                     .child(text),
             )
     };
-    let rows = shell.recommend.iter().filter_map(|rec| {
-        let tool = shell.tools.iter().find(|t| t.name == rec.tool)?.clone();
-        let glyph = match rec.icon.strip_prefix("app:") {
-            Some(app) => crate::programs::app_icon(app).map_or_else(
-                || div().into_any_element(),
-                |image| {
-                    img(image)
-                        .size_full()
-                        .object_fit(ObjectFit::Contain)
-                        .into_any_element()
-                },
-            ),
-            None => icon(rec.icon.clone())
-                .color(hsla(r.ink2))
-                .into_any_element(),
-        };
-        let have = kit::have(&tool, &data);
-        let (state, act) = match &have {
-            kit::Have::Missing => (words.missing.clone(), Some((words.install.clone(), true))),
-            kit::Have::Ours { version } if *version != tool.version => (
-                words.update.replace("{version}", &tool.version),
-                Some((words.install.clone(), true)),
-            ),
-            kit::Have::Ours { version } => (
-                words.installed.replace("{version}", version),
-                Some((words.remove.clone(), false)),
-            ),
-            kit::Have::Theirs { .. } => (words.theirs.clone(), None),
-        };
-        let (help, tip) = (rec.help.clone(), tip.clone());
-        let press = act.map(|(label, install)| {
-            let (tool, data) = (tool.clone(), data.clone());
-            button(
-                SharedString::from(format!("rec-act-{}", tool.name)),
-                label,
-                install,
-                Box::new(move |cx: &mut App| {
-                    let (tool, data) = (tool.clone(), data.clone());
-                    work(
-                        move || match install {
-                            true => kit::install_tool(&tool, &data),
-                            false => kit::remove_tool(&tool, &data),
-                        },
-                        cx,
-                    )
-                }),
-            )
+    // Each row as (id, icon, name, help, state, its button: words, whether it is the main one, the job it runs).
+    type Facts = (
+        String,
+        String,
+        String,
+        String,
+        String,
+        Option<(String, bool, Job)>,
+    );
+    let facts: Vec<Facts> = match cards {
+        Cards::Tools(names) => names
+            .iter()
+            .filter_map(|name| {
+                let rec = shell.recommend.iter().find(|r| r.tool == *name)?;
+                let tool = shell.tools.iter().find(|t| t.name == *name)?;
+                let install = |state: String| {
+                    let job = Job::Install(tool.name.clone());
+                    (state, Some((words.install.clone(), true, job)))
+                };
+                let (state, act) = match kit::have(tool, &data) {
+                    kit::Have::Missing => install(words.missing.clone()),
+                    kit::Have::Ours { version } if version != tool.version => {
+                        install(words.update.replace("{version}", &tool.version))
+                    }
+                    kit::Have::Ours { version } => (
+                        words.installed.replace("{version}", &version),
+                        Some((
+                            words.remove.clone(),
+                            false,
+                            Job::RemoveTool(tool.name.clone()),
+                        )),
+                    ),
+                    kit::Have::Theirs { .. } => (words.theirs.clone(), None),
+                };
+                Some((
+                    tool.name.clone(),
+                    rec.icon.clone(),
+                    rec.name.clone(),
+                    rec.help.clone(),
+                    state,
+                    act,
+                ))
+            })
+            .collect(),
+        Cards::Agents => {
+            let a = &shell.agents;
+            // Set up while its status hook is there.
+            let (state, act) = match data.join(kit::HOOK_FILE).exists() {
+                true => (
+                    a.on.clone(),
+                    (words.remove.clone(), false, Job::RemoveAgents),
+                ),
+                false => (a.off.clone(), (words.set_up.clone(), true, Job::Agents)),
+            };
+            vec![(
+                "agents".into(),
+                a.icon.clone(),
+                a.name.clone(),
+                a.help.clone(),
+                state,
+                Some(act),
+            )]
+        }
+    };
+    let rows = facts
+        .into_iter()
+        .map(|(id, glyph, name, help, state, act)| {
+            let glyph = match glyph.strip_prefix("app:") {
+                Some(app) => crate::programs::app_icon(app).map_or_else(
+                    || div().into_any_element(),
+                    |image| {
+                        img(image)
+                            .size_full()
+                            .object_fit(ObjectFit::Contain)
+                            .into_any_element()
+                    },
+                ),
+                None => icon(SharedString::from(glyph))
+                    .color(hsla(r.ink2))
+                    .into_any_element(),
+            };
+            let tip = tip.clone();
+            let press = act.map(|(label, main, job)| {
+                button(
+                    SharedString::from(format!("rec-act-{id}")),
+                    label,
+                    main,
+                    Box::new(move |cx: &mut App| run(job.clone(), cx)),
+                )
+            });
+            line(SharedString::from(format!("rec-{id}")), glyph, name.into())
+                .tooltip(move |_, cx| tip(help.clone(), cx))
+                .child(div().flex_none().text_color(hsla(r.ink3)).child(state))
+                .children(press)
+                .into_any_element()
         });
-        Some(
-            line(
-                SharedString::from(format!("rec-{}", tool.name)),
-                glyph,
-                rec.name.clone().into(),
-            )
-            .tooltip(move |_, cx| tip(help.clone(), cx))
-            .child(div().flex_none().text_color(hsla(r.ink3)).child(state))
-            .children(press)
-            .into_any_element(),
-        )
-    });
-    let card = cx
-        .try_global::<Offers>()
-        .map_or(Card::Quiet, |o| o.card.clone());
-    let foot: Vec<AnyElement> = match card {
-        Card::Working => vec![
+    let foot: Vec<AnyElement> = match (card, cards) {
+        (Card::Working(_), Cards::Tools(_) | Cards::Agents) => vec![
             line(
                 "rec-working".into(),
                 div().into_any_element(),
@@ -411,15 +507,16 @@ pub fn recommendations(
             )
             .into_any_element(),
         ],
-        Card::Failed(why) => vec![
+        (Card::Failed(why), Cards::Tools(_) | Cards::Agents) => vec![
             line(
                 "rec-failed".into(),
                 div().into_any_element(),
                 words.failed.replace("{why}", &why).into(),
             )
+            .child(dismiss("rec-failed-dismiss".into()))
             .into_any_element(),
         ],
-        _ => vec![
+        (Card::Quiet, Cards::Tools(_)) => vec![
             line("rec-all".into(), div().into_any_element(), "".into())
                 .child(button(
                     "rec-all-button".into(),
@@ -429,6 +526,125 @@ pub fn recommendations(
                 ))
                 .into_any_element(),
         ],
+        (Card::Quiet, Cards::Agents) => Vec::new(),
     };
     rows.chain(foot).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn card_life() {
+        let (quiet, failed) = (Card::Quiet, Card::Failed("disk full".into()));
+        let busy = |job: Job| Card::Working(job);
+        let ok = Event::Finished(Ok(()));
+        let err = Event::Finished(Err("no network".into()));
+        let start = |job: Job| Event::Start(job);
+        // One row per (state, event): (name, state, event, next state, step).
+        let table = [
+            (
+                "quiet starts a job",
+                quiet.clone(),
+                start(Job::Kit),
+                busy(Job::Kit),
+                Step::Run(Job::Kit),
+            ),
+            (
+                "quiet starts a tool",
+                quiet.clone(),
+                start(Job::Install("starship".into())),
+                busy(Job::Install("starship".into())),
+                Step::Run(Job::Install("starship".into())),
+            ),
+            (
+                "working refuses a second job",
+                busy(Job::Kit),
+                start(Job::RemoveTool("sheldon".into())),
+                busy(Job::Kit),
+                Step::Nothing,
+            ),
+            (
+                "working refuses the same job",
+                busy(Job::Agents),
+                start(Job::Agents),
+                busy(Job::Agents),
+                Step::Nothing,
+            ),
+            (
+                "failed starts the next job",
+                failed.clone(),
+                start(Job::Kit),
+                busy(Job::Kit),
+                Step::Run(Job::Kit),
+            ),
+            (
+                "working ends well",
+                busy(Job::RemoveKit),
+                ok.clone(),
+                quiet.clone(),
+                Step::Forget,
+            ),
+            (
+                "working ends badly",
+                busy(Job::Kit),
+                err.clone(),
+                Card::Failed("no network".into()),
+                Step::Forget,
+            ),
+            (
+                "quiet ignores a stray end",
+                quiet.clone(),
+                ok.clone(),
+                quiet.clone(),
+                Step::Nothing,
+            ),
+            (
+                "quiet ignores a stray failure",
+                quiet.clone(),
+                err.clone(),
+                quiet.clone(),
+                Step::Nothing,
+            ),
+            (
+                "failed ignores a stray end",
+                failed.clone(),
+                ok.clone(),
+                failed.clone(),
+                Step::Nothing,
+            ),
+            (
+                "failed ignores a stray failure",
+                failed.clone(),
+                err.clone(),
+                failed.clone(),
+                Step::Nothing,
+            ),
+            (
+                "failed is dismissed",
+                failed.clone(),
+                Event::Dismiss,
+                quiet.clone(),
+                Step::Nothing,
+            ),
+            (
+                "quiet stays on dismiss",
+                quiet.clone(),
+                Event::Dismiss,
+                quiet.clone(),
+                Step::Nothing,
+            ),
+            (
+                "working can't be dismissed",
+                busy(Job::RemoveAgents),
+                Event::Dismiss,
+                busy(Job::RemoveAgents),
+                Step::Nothing,
+            ),
+        ];
+        for (name, state, ev, want, step) in table {
+            assert_eq!(state.next(ev), (want, step), "{name}");
+        }
+    }
 }

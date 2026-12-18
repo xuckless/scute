@@ -30,9 +30,23 @@ fn settings_change_save_and_reset() {
     let (mut s, bad) = open();
     assert!(bad.is_empty());
     // (path, value, taken?)
-    let rows: [(&str, Value, bool); 8] = [
+    let rows: [(&str, Value, bool); 22] = [
         ("ui/type/size", json!(15.5), true),
         ("ui/type/size", json!("big"), false),
+        ("ui/type/size", json!(1e300), false),
+        ("themes", json!([]), false),
+        ("ui/grid", json!(0), false),
+        ("ui/grid", json!(-4), false),
+        ("ui/grid", json!(1e39), false),
+        ("ui/grid", json!(4), true),
+        ("ui/fit/steps", json!([[0, 0]]), false),
+        ("ui/fit/steps", json!([[0, -1]]), false),
+        ("ui/fit/steps", json!([[0, 1], [900, 1.25]]), true),
+        ("ui/fit/least", json!(0), false),
+        ("ui/fit/least", json!(2), false),
+        ("ui/fit/least", json!(0.5), true),
+        ("ui/fit/most", json!(0.25), false),
+        ("ui/fit/most", json!(2), true),
         ("ui/keys/theme", Value::Null, true),
         ("ui/keys/mine", json!("mod+m"), true),
         ("themes/0/accent", json!("#ff0000"), true),

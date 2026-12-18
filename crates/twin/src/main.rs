@@ -58,7 +58,7 @@ fn main() -> anyhow::Result<()> {
             Some(theme) => {
                 let mut design = Design::defaults().unwrap_or_else(|e| panic!("{e}"));
                 design.ui.theme = theme;
-                let look = Look::new(&design, scale);
+                let look = Look::new(&design, seesaw::look::Screen::of(window, cx));
                 look.apply(cx);
                 let sheet = cx.new(|_| Sheet(look));
                 cx.new(|cx| Root::new(sheet, window, cx))

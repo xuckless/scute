@@ -6,8 +6,8 @@
 use crate::look::{Look, hsla, vt};
 use crate::metrics::Metrics;
 use parallax::gpui::{
-    App, Bounds, CornerShape, Corners, DecorationRun, Hsla, LineLayout, PathBuilder, Pixels, Rgba,
-    ShapedGlyph, ShapedRun, TextAlign, TextRun, Window, fill, point, px, size,
+    App, Bounds, ContentMask, CornerShape, Corners, DecorationRun, Hsla, LineLayout, PathBuilder,
+    Pixels, Rgba, ShapedGlyph, ShapedRun, TextAlign, TextRun, Window, fill, point, px, size,
 };
 use seesaw_vt::{CursorShape, Frame, Line, Run};
 
@@ -116,26 +116,29 @@ pub fn paint(
     // The sheet's round corners are the terminal's too (ui.json `pane.radius`); under the pane header only the bottom two.
     let r = px(look.ui.pane.radius);
     let top = if look.ui.pane.header { px(0.) } else { r };
-    let round = |cell: Bounds<Pixels>, colour: Hsla| {
-        let edge = |a: Pixels, b: Pixels| (a - b).abs() < px(0.5);
-        let (left, right) = (
-            edge(cell.left(), bounds.left()),
-            edge(cell.right(), bounds.right()),
-        );
-        let (up, down) = (
-            edge(cell.top(), bounds.top()),
-            edge(cell.bottom(), bounds.bottom()),
-        );
-        let pick = |on: bool, radius: Pixels| if on { radius } else { px(0.) };
-        let mut q = fill(cell, colour);
-        q.corner_radii = Corners {
-            top_left: pick(left && up, top),
-            top_right: pick(right && up, top),
-            bottom_left: pick(left && down, r),
-            bottom_right: pick(right && down, r),
+    // The whole sheet's shape in one colour, shown only inside `cell`: a cell at a corner is cut by the sheet's own
+    // curve. Rounding the cell's own quad can't do it: a quad narrower than the radius (one cell of its own colour in
+    // the corner) rounds by half its width at most, and the corner came out square.
+    let ground = |window: &mut Window, cell: Bounds<Pixels>, colour: Hsla| {
+        let mut sheet = fill(bounds, colour);
+        sheet.corner_radii = Corners {
+            top_left: top,
+            top_right: top,
+            bottom_left: r,
+            bottom_right: r,
         };
-        q.corner_shape = CornerShape::Continuous;
-        q
+        sheet.corner_shape = CornerShape::Continuous;
+        // Only a cell that reaches into a corner needs the cut; the rest are plain boxes.
+        let side = cell.left() < bounds.left() + r || cell.right() > bounds.right() - r;
+        let low = cell.bottom() > bounds.bottom() - r;
+        let high = cell.top() < bounds.top() + top;
+        match side && (low || high) {
+            true => {
+                let mask = ContentMask { bounds: cell };
+                window.with_content_mask(Some(mask), |window| window.paint_quad(sheet));
+            }
+            false => window.paint_quad(fill(cell, colour)),
+        }
     };
     // What a run looks like: its ink, and its ground if it has its own.
     let colours = |run: &Run| {
@@ -159,21 +162,22 @@ pub fn paint(
 
     // The whole sheet in the terminal's own ground first (a program may change it, OSC 11), as see-through as
     // `pane.opacity` (the sheet under it is frost then, shell.rs); cells with a colour of their own stay solid.
-    window.paint_quad(round(bounds, default_bg.opacity(look.ui.pane.opacity)));
+    ground(window, bounds, default_bg.opacity(look.ui.pane.opacity));
     for (y, runs) in frame.rows.iter().enumerate() {
         for run in runs {
             if let (_, Some(bg)) = colours(run) {
-                window.paint_quad(round(cells(run.col, run.cols, y), bg));
+                ground(window, cells(run.col, run.cols, y), bg);
             }
         }
     }
     // The selection, over the cell colours and under the text.
     for (y, cols) in frame.selected.iter().enumerate() {
         if let Some((from, to)) = cols {
-            window.paint_quad(fill(
+            ground(
+                window,
                 cells(*from, to.saturating_sub(*from) + 1, y),
                 hsla(look.roles.select),
-            ));
+            );
         }
     }
 

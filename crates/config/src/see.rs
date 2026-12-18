@@ -47,6 +47,22 @@ impl Kind {
     }
 }
 
+/// A shown thing's width and height in cells, at least and at most: where the escape says them and where a drag
+/// sets them. The sequence is untrusted, so a size outside this never reaches the layout.
+pub const CELLS: std::ops::RangeInclusive<u16> = 1..=1000;
+
+/// A size in cells as the escape writes it, kept inside `CELLS`; any whole number is taken, so `0` and `70000`
+/// still show (at the nearest size) instead of dropping the whole thing.
+fn cells(v: &str) -> Option<u16> {
+    let n = v.parse::<u64>().ok()?;
+    let most = u64::from(*CELLS.end());
+    Some(
+        u16::try_from(n.min(most))
+            .unwrap_or(*CELLS.end())
+            .max(*CELLS.start()),
+    )
+}
+
 /// One thing to show, and the command that asked for it (so moving it can rewrite that command).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Show {
@@ -89,8 +105,8 @@ impl Show {
         Some(Show {
             kind: Kind::named(get("kind")?)?,
             src: text("src")?,
-            cols: get("cols")?.parse().ok()?,
-            rows: get("rows")?.parse().ok()?,
+            cols: cells(get("cols")?)?,
+            rows: cells(get("rows")?)?,
             argv: text("argv")
                 .map(|a| a.split('\0').map(str::to_owned).collect())
                 .unwrap_or_default(),
@@ -100,6 +116,14 @@ impl Show {
     /// The value of `--flag v` or `--flag=v` on the command line, the last one winning, as the shell would.
     pub fn flag(&self, flag: &str) -> Option<&str> {
         flag_in(&self.argv, flag)
+    }
+
+    /// The page `--page` names, counted from 1: anything that isn't a whole number from 1 up reads as the first.
+    pub fn page(&self) -> u32 {
+        self.flag("page")
+            .and_then(|p| p.parse::<u32>().ok())
+            .unwrap_or(1)
+            .max(1)
     }
 
     /// The command with `--flag value` set (or removed with `None`): what moving the inlay writes back.
@@ -170,11 +194,14 @@ pub fn quote(argv: &[String]) -> String {
         .join(" ")
 }
 
-/// Seconds written as `90`, `1:30` or `1:02:03`.
+/// Seconds written as `90`, `1:30` or `1:02:03`. Only a finite time is one, and none is before the start.
 pub fn seconds(s: &str) -> Option<f64> {
-    s.split(':').try_fold(0.0, |acc, part| {
-        Some(acc * 60.0 + part.parse::<f64>().ok()?)
-    })
+    s.split(':')
+        .try_fold(0.0, |acc, part| {
+            Some(acc * 60.0 + part.parse::<f64>().ok()?)
+        })
+        .filter(|t: &f64| t.is_finite())
+        .map(|t| t.max(0.0))
 }
 
 /// Seconds as `m:ss`, or `h:mm:ss` from an hour on.
@@ -467,12 +494,68 @@ mod tests {
             ("1:02:03", Some(3723.0), "1:02:03"),
             ("0:05", Some(5.0), "0:05"),
             ("x", None, ""),
+            ("-5", Some(0.0), "0:00"),
+            ("0", Some(0.0), "0:00"),
+            ("nan", None, ""),
+            ("inf", None, ""),
+            ("-inf", None, ""),
+            ("1:nan", None, ""),
+            ("1e400", None, ""),
         ];
         for (text, secs, back) in times {
             assert_eq!(seconds(text), *secs, "{text}");
             if let Some(s) = secs {
                 assert_eq!(clock(*s), *back);
             }
+        }
+    }
+
+    #[test]
+    fn sizes_and_pages_from_the_escape() {
+        let sizes: &[(&str, &str, &str, Option<(u16, u16)>)] = &[
+            // name, cols, rows, read as
+            ("plain", "40", "12", Some((40, 12))),
+            ("zero is the least", "0", "0", Some((1, 1))),
+            ("u16 max is the most", "65535", "1", Some((1000, 1))),
+            ("past u16 is the most", "70000", "5", Some((1000, 5))),
+            ("the edge itself", "1000", "1001", Some((1000, 1000))),
+            ("negative drops it", "-1", "5", None),
+            ("nan drops it", "nan", "5", None),
+            ("inf drops it", "40", "inf", None),
+            ("empty drops it", "", "1", None),
+        ];
+        for (name, cols, rows, want) in sizes {
+            let fields: Vec<(String, String)> = [
+                ("kind", "image"),
+                ("src", "YQ=="),
+                ("cols", cols),
+                ("rows", rows),
+            ]
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+            let got = Show::decode(&fields).map(|s| (s.cols, s.rows));
+            assert_eq!(got, *want, "{name}");
+        }
+        let pages: &[(&str, u32)] = &[
+            ("see p.pdf", 1),
+            ("see p.pdf --page 7", 7),
+            ("see p.pdf --page 0", 1),
+            ("see p.pdf --page -3", 1),
+            ("see p.pdf --page 4294967295", u32::MAX),
+            ("see p.pdf --page 4294967296", 1),
+            ("see p.pdf --page x", 1),
+            ("see p.pdf --page=2 --page 5", 5),
+        ];
+        for (argv, want) in pages {
+            let show = Show {
+                kind: Kind::Pdf,
+                src: String::new(),
+                cols: 1,
+                rows: 1,
+                argv: words(argv),
+            };
+            assert_eq!(show.page(), *want, "{argv}");
         }
     }
 

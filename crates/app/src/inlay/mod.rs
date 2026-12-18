@@ -16,11 +16,11 @@ use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, CornerShape, CursorStyle, Image, ImageFormat,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled, WeakEntity,
-    Window, anchored, deferred, div, point, px,
+    ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled, Task,
+    WeakEntity, Window, anchored, deferred, div, point, px,
 };
 use parallax::icons::icon;
-use seesaw_config::see::{Kind, Show, Table, quote};
+use seesaw_config::see::{CELLS, Kind, Show, Table, quote};
 use seesaw_config::{Allow, InlayUi, TrustRules};
 use seesaw_session::Remote;
 use std::path::{Path, PathBuf};
@@ -42,20 +42,119 @@ pub struct Shown {
     pub anchor: Option<seesaw_vt::Anchor>,
 }
 
-/// What a shown thing holds once read.
+/// Where a shown thing is in its life: one value, with what each state holds. Every move is a row in `Body::next`.
 pub enum Body {
-    /// Waiting for its click (or for its first draw, which reads the trust rules).
-    Waiting,
-    /// Coming over from the Rex host it is on.
-    Fetching,
+    /// Just arrived: its trust rule is read at its first draw.
+    Unread,
+    /// Its trust rule says to ask: waiting for the click.
+    Asking,
+    /// The named trust rule keeps it out. Read again at each draw, so "Always for this host" lets it in.
+    KeptOut(&'static str),
+    /// Let in by a click: read, or fetched from the Rex host, at its next draw (which has the Rex link).
+    Allowed,
+    /// Coming over from the Rex host it is on. Dropping the task (removed, or the pane gone) stops the download.
+    Fetching(Task<()>),
+    /// It can't show, and why, in a few plain words.
+    Broken(String),
+    /// The person took it out: it draws nothing and nothing brings it back.
+    Removed,
     Picture,
     Media(media::Media),
     Web(web::Web),
-    Pdf(web::Web),
+    Pdf(web::Pdf),
     Table(Table),
     Lines(Vec<String>),
-    /// It can't show, and why, in a few plain words.
-    Broken(String),
+}
+
+/// What happens in a body's life.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Life {
+    /// A draw read its trust rule (its `trust.json` name, and what it allows).
+    Trust(&'static str, Allow),
+    /// The person clicked the placeholder.
+    Click,
+    /// A file from the Rex host arrived in the cache (its path), or didn't (why).
+    Fetched(Result<PathBuf, String>),
+    /// The person picked Remove.
+    Remove,
+}
+
+/// Where a body goes next: decided by `Body::next`, done by `Shown::enter`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Next {
+    Ask,
+    KeepOut(&'static str),
+    Allow,
+    /// Read it here, or fetch it first when it is a file on the Rex host.
+    Open,
+    /// The fetched file, to read from the cache.
+    Arrive(PathBuf),
+    Break(String),
+    Remove,
+}
+
+impl Body {
+    /// Every (state, happening) pair, written out: `None` stays. A new behaviour is a new arm here, never a branch
+    /// at a call site. Only a fetch's own result moves `Fetching`, so a late result can't bring back a removed
+    /// thing, and nothing is fetched before its trust rule says so.
+    pub fn next(&self, life: Life) -> Option<Next> {
+        use Allow::{Click as Ask, Never, Show as Let};
+        match (self, life) {
+            (Body::Unread, Life::Trust(_, Let)) => Some(Next::Open),
+            (Body::Unread, Life::Trust(_, Ask)) => Some(Next::Ask),
+            (Body::Unread, Life::Trust(rule, Never)) => Some(Next::KeepOut(rule)),
+            (Body::Unread, Life::Click | Life::Fetched(_)) => None,
+
+            (Body::Asking, Life::Trust(_, Let)) => Some(Next::Open),
+            (Body::Asking, Life::Trust(_, Ask)) => None,
+            (Body::Asking, Life::Trust(rule, Never)) => Some(Next::KeepOut(rule)),
+            (Body::Asking, Life::Click) => Some(Next::Allow),
+            (Body::Asking, Life::Fetched(_)) => None,
+
+            (Body::KeptOut(_), Life::Trust(_, Let)) => Some(Next::Open),
+            (Body::KeptOut(_), Life::Trust(_, Ask)) => Some(Next::Ask),
+            (Body::KeptOut(_), Life::Trust(_, Never) | Life::Click | Life::Fetched(_)) => None,
+
+            // The click let it in: whatever the rule says now, it opens.
+            (Body::Allowed, Life::Trust(..)) => Some(Next::Open),
+            (Body::Allowed, Life::Click | Life::Fetched(_)) => None,
+
+            (Body::Fetching(_), Life::Fetched(Ok(path))) => Some(Next::Arrive(path)),
+            (Body::Fetching(_), Life::Fetched(Err(why))) => Some(Next::Break(why)),
+            (Body::Fetching(_), Life::Trust(..) | Life::Click) => None,
+
+            (
+                Body::Unread
+                | Body::Asking
+                | Body::KeptOut(_)
+                | Body::Allowed
+                | Body::Fetching(_)
+                | Body::Broken(_)
+                | Body::Picture
+                | Body::Media(_)
+                | Body::Web(_)
+                | Body::Pdf(_)
+                | Body::Table(_)
+                | Body::Lines(_),
+                Life::Remove,
+            ) => Some(Next::Remove),
+
+            (
+                Body::Broken(_)
+                | Body::Picture
+                | Body::Media(_)
+                | Body::Web(_)
+                | Body::Pdf(_)
+                | Body::Table(_)
+                | Body::Lines(_),
+                Life::Trust(..) | Life::Click | Life::Fetched(_),
+            ) => None,
+
+            (Body::Removed, Life::Trust(..) | Life::Click | Life::Fetched(_) | Life::Remove) => {
+                None
+            }
+        }
+    }
 }
 
 /// The pointer's business with a shown thing.
@@ -64,30 +163,99 @@ pub enum Hand {
     Idle,
     /// Its right-click menu is open here.
     Menu(Point<Pixels>),
-    /// Its corner is being dragged: from where, at what size.
+    /// Its corner is being dragged: from where, and its size in cells when the drag began.
     Sizing(Point<Pixels>, u16, u16),
+}
+
+/// What the pointer does, as the hand sees it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Grip {
+    Menu(Point<Pixels>),
+    Close,
+    /// The edge was pressed here.
+    From(Point<Pixels>),
+    /// The pointer moved here while pressed, over cells this big.
+    To(Point<Pixels>, (Pixels, Pixels)),
+    /// The press ended.
+    Done,
+    /// It went off screen.
+    Rest,
+}
+
+/// What a grip does to the size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sizes {
+    Same,
+    /// Show it at this many cells now.
+    Set(u16, u16),
+    /// A drag that changed the size ended: the command says the new size.
+    Write,
+}
+
+impl Hand {
+    /// Every (hand, grip) pair, written out. `now` is its size in cells. A new behaviour is a new arm here.
+    pub fn next(self, grip: Grip, now: (u16, u16)) -> (Hand, Sizes) {
+        // A drag that ends (or is begun again) writes the command only if it changed the size.
+        let ended = |c: u16, r: u16| match now == (c, r) {
+            true => Sizes::Same,
+            false => Sizes::Write,
+        };
+        match (self, grip) {
+            (Hand::Idle, Grip::Menu(at)) => (Hand::Menu(at), Sizes::Same),
+            (Hand::Idle, Grip::From(at)) => (Hand::Sizing(at, now.0, now.1), Sizes::Same),
+            (Hand::Idle, Grip::Close | Grip::To(..) | Grip::Done | Grip::Rest) => {
+                (Hand::Idle, Sizes::Same)
+            }
+
+            (Hand::Menu(_), Grip::Menu(at)) => (Hand::Menu(at), Sizes::Same),
+            (Hand::Menu(_), Grip::Close | Grip::Rest) => (Hand::Idle, Sizes::Same),
+            (Hand::Menu(_), Grip::From(at)) => (Hand::Sizing(at, now.0, now.1), Sizes::Same),
+            (Hand::Menu(m), Grip::To(..) | Grip::Done) => (Hand::Menu(m), Sizes::Same),
+
+            (Hand::Sizing(..), Grip::Menu(_) | Grip::Close) => (self, Sizes::Same),
+            // A press while dragging means the release was lost: that drag ends, a new one begins.
+            (Hand::Sizing(_, c, r), Grip::From(at)) => {
+                (Hand::Sizing(at, now.0, now.1), ended(c, r))
+            }
+            (Hand::Sizing(from, c, r), Grip::To(at, (cw, ch))) => {
+                // Cells moved, as a whole number; a zero cell (no layout yet) moves nothing.
+                let by = |d: Pixels, cell: Pixels, was: u16| {
+                    let n = (d / cell).round();
+                    let n = if n.is_finite() { n as i32 } else { 0 };
+                    let lo = i32::from(*CELLS.start());
+                    let hi = i32::from(*CELLS.end());
+                    let v = i32::from(was).saturating_add(n).clamp(lo, hi);
+                    u16::try_from(v).unwrap_or(*CELLS.end())
+                };
+                let size = Sizes::Set(by(at.x - from.x, cw, c), by(at.y - from.y, ch, r));
+                (self, size)
+            }
+            (Hand::Sizing(_, c, r), Grip::Done | Grip::Rest) => (Hand::Idle, ended(c, r)),
+        }
+    }
 }
 
 /// What the person did to a shown thing.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Do {
+    /// The placeholder that asks was clicked.
     Load,
     Sort(usize),
-    Play,
-    Seek(f64),
-    Sound,
+    /// A film's or song's bar, or its player.
+    Media(media::Act),
     Page(i32),
+    /// The edge was pressed here: a drag begins.
+    SizeFrom(Point<Pixels>),
     Size(Point<Pixels>),
     SizeDone,
     Menu(Point<Pixels>),
     Pick(Pick),
     Close,
-    /// From a film: where it is, how long it is.
-    Time(f64, f64),
+    /// A page or document failed to load.
     Fail(String),
     /// The corner film was clicked: back to where it is in the scrollback.
     Return,
-    /// A page went to another address (a link was followed).
+    /// A page finished loading this address (its first, or a followed link).
     Went(String),
     /// A file from the Rex host arrived in the cache (its path), or didn't (why).
     Fetched(Result<PathBuf, String>),
@@ -138,6 +306,40 @@ const FORMATS: &[(&str, ImageFormat)] = &[
     ("bmp", ImageFormat::Bmp),
 ];
 
+/// The only URL schemes a shown thing comes from over the network. Everything a program writes is untrusted: any
+/// other `scheme://` (`file://`, `smb://`, ...) is refused, and a plain path is a file on this computer.
+const SCHEMES: &[&str] = &["http", "https"];
+
+/// What a refused address says.
+const REFUSED: &str = "Only http and https addresses show here";
+
+/// What a shown thing's source is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// A file on this computer, or on the Rex host the command ran on.
+    Path,
+    /// An address on one of `SCHEMES`.
+    Url,
+    /// An address on any other scheme.
+    Refused,
+}
+
+pub fn source(src: &str) -> Source {
+    match src.split_once("://") {
+        None => Source::Path,
+        Some((scheme, _)) if SCHEMES.iter().any(|s| scheme.eq_ignore_ascii_case(s)) => Source::Url,
+        Some(_) => Source::Refused,
+    }
+}
+
+/// Whether a page that now shows `url` was moved there by the person (a followed link), not by its own loading:
+/// an allowed address that differs from `src` by more than a trailing slash or the `file://` a path is opened as.
+pub fn followed(src: &str, url: &str) -> bool {
+    let bare = |a: &str| a.trim_end_matches('/').to_owned();
+    let here = format!("file://{src}");
+    source(url) == Source::Url && bare(url) != bare(src) && bare(url) != bare(&here)
+}
+
 impl Shown {
     pub fn new(
         id: u64,
@@ -146,6 +348,10 @@ impl Shown {
         show: Show,
         host: String,
     ) -> Shown {
+        let body = match source(&show.src) {
+            Source::Refused => Body::Broken(REFUSED.into()),
+            Source::Path | Source::Url => Body::Unread,
+        };
         Shown {
             id,
             row,
@@ -153,38 +359,50 @@ impl Shown {
             first: show.argv.clone(),
             show,
             host,
-            body: Body::Waiting,
+            body,
             hand: Hand::Idle,
             anchor,
         }
     }
 
-    fn remote(&self) -> bool {
-        self.show.src.contains("://")
-    }
-
     /// The host its trust rules are kept under: a page's own, else the one the command ran on.
     fn trust_host(&self) -> String {
-        let after = self.show.src.split_once("://").map(|(_, r)| r);
-        after
-            .and_then(|r| r.split(['/', ':', '?']).next())
-            .map_or_else(|| self.host.clone(), str::to_owned)
+        match source(&self.show.src) {
+            Source::Url => self
+                .show
+                .src
+                .split_once("://")
+                .and_then(|(_, r)| r.split(['/', ':', '?']).next())
+                .map_or_else(|| self.host.clone(), str::to_owned),
+            Source::Path | Source::Refused => self.host.clone(),
+        }
     }
 
     /// The trust rule this kind of thing is held by: (its `trust.json` name, what it allows).
     fn rule(&self, rules: &TrustRules) -> (&'static str, Allow) {
-        match (self.show.kind, self.remote()) {
-            (Kind::Web, true) => ("web_pages", rules.web_pages),
-            (Kind::Film | Kind::Audio, true) => ("video", rules.video),
-            (_, true) => ("remote_images", rules.remote_images),
-            (_, false) => ("local_files", rules.local_files),
+        match (self.show.kind, source(&self.show.src)) {
+            (Kind::Web, Source::Url) => ("web_pages", rules.web_pages),
+            (Kind::Film | Kind::Audio, Source::Url) => ("video", rules.video),
+            (_, Source::Url) => ("remote_images", rules.remote_images),
+            (_, Source::Path | Source::Refused) => ("local_files", rules.local_files),
         }
     }
 
-    /// Reads what it shows. Native views (films, pages) are made at their first draw, which has the window.
-    fn load(&mut self, ui: &InlayUi) {
-        let local = !self.remote();
-        let read = |src: &str| -> Result<String, String> {
+    /// Reads what it shows. Native views (films, pages) are made at their first draw, which has the window. A path
+    /// must be a plain file (a folder for `see .`): a FIFO or a device would block the window forever.
+    fn load(&self, ui: &InlayUi) -> Body {
+        let src = self.show.src.as_str();
+        let at = source(src);
+        if at == Source::Path {
+            let folder = self.show.kind == Kind::Files;
+            match std::fs::metadata(src) {
+                Err(e) => return Body::Broken(e.to_string()),
+                Ok(m) if folder && !m.is_dir() => return Body::Broken("Not a folder".into()),
+                Ok(m) if !folder && !m.is_file() => return Body::Broken("Not a file".into()),
+                Ok(_) => {}
+            }
+        }
+        let read = || -> Result<String, String> {
             use std::io::Read as _;
             let mut text = String::new();
             std::fs::File::open(src)
@@ -192,14 +410,19 @@ impl Shown {
                 .map_err(|e| e.to_string())?;
             Ok(text)
         };
-        self.body = match (self.show.kind, local) {
-            (Kind::Image, _) => Body::Picture,
-            (Kind::Pdf, _) => Body::Pdf(web::Web::default()),
-            (Kind::Film | Kind::Audio, _) => Body::Media(media::Media::new(&self.show)),
-            (Kind::Web, _) => Body::Web(web::Web::default()),
-            (_, false) => Body::Broken("Only files on this computer show here for now".into()),
-            (Kind::Files, true) => table::files(Path::new(&self.show.src), &self.show),
-            (Kind::Table | Kind::Plot, true) => match read(&self.show.src) {
+        match (self.show.kind, at) {
+            (_, Source::Refused) => Body::Broken(REFUSED.into()),
+            (Kind::Image, Source::Path | Source::Url) => Body::Picture,
+            (Kind::Pdf, Source::Path | Source::Url) => Body::Pdf(web::Pdf::Showing),
+            (Kind::Film | Kind::Audio, Source::Path | Source::Url) => {
+                Body::Media(media::Media::new(&self.show))
+            }
+            (Kind::Web, Source::Path | Source::Url) => Body::Web(web::Web::Unmade),
+            (Kind::Files | Kind::Table | Kind::Plot | Kind::Page | Kind::Diff, Source::Url) => {
+                Body::Broken("Only files on this computer show here for now".into())
+            }
+            (Kind::Files, Source::Path) => table::files(Path::new(src), &self.show),
+            (Kind::Table | Kind::Plot, Source::Path) => match read() {
                 Ok(text) => {
                     let mut t = Table::parse(&text);
                     if let Some(by) = self.show.flag("sort") {
@@ -209,79 +432,134 @@ impl Shown {
                 }
                 Err(e) => Body::Broken(e),
             },
-            (Kind::Page | Kind::Diff, true) => match read(&self.show.src) {
+            (Kind::Page | Kind::Diff, Source::Path) => match read() {
                 Ok(text) => {
                     Body::Lines(text.lines().take(ui.max_rows).map(str::to_owned).collect())
                 }
                 Err(e) => Body::Broken(e),
             },
+        }
+    }
+
+    /// Moves its life on: `Body::next` decides, this does. `fetch` is the Rex link and the pane, at a draw.
+    fn live(
+        &mut self,
+        life: Life,
+        ui: &InlayUi,
+        fetch: Option<(&Remote, &WeakEntity<TermPane>)>,
+        cx: &mut App,
+    ) {
+        let Some(next) = self.body.next(life) else {
+            return;
         };
+        self.body = match next {
+            Next::Ask => Body::Asking,
+            Next::KeepOut(rule) => Body::KeptOut(rule),
+            Next::Allow => Body::Allowed,
+            Next::Break(why) => Body::Broken(why),
+            Next::Remove => {
+                self.hand = Hand::Idle;
+                Body::Removed
+            }
+            Next::Arrive(path) => {
+                self.show.src = path.display().to_string();
+                self.load(ui)
+            }
+            Next::Open => match fetch {
+                // A file that isn't on this computer comes over from the Rex host, once, into the cache.
+                Some((remote, pane))
+                    if source(&self.show.src) == Source::Path
+                        && !Path::new(&self.show.src).exists() =>
+                {
+                    let (remote, src, pane, id) =
+                        (remote.clone(), self.show.src.clone(), pane.clone(), self.id);
+                    // A fetched file is kept in the cache, so the cache's size is the most one may be (`maxBytes` is
+                    // for text read into a page or table, and far too small for a picture or a film).
+                    let limit = ui.cache_bytes;
+                    Body::Fetching(cx.spawn(async move |cx| {
+                        let got = match remote.download(&src, limit).await {
+                            Err(e) => Err(format!("{e:?}")),
+                            Ok(bytes) => {
+                                let ending = Path::new(&src)
+                                    .extension()
+                                    .map_or(String::new(), |e| e.to_string_lossy().into_owned());
+                                cx.background_executor()
+                                    .spawn(async move { keep(&bytes, &ending, limit) })
+                                    .await
+                                    .map_err(|e| e.to_string())
+                            }
+                        };
+                        let _ = pane.update(cx, |p, cx| p.inlay(id, Do::Fetched(got), cx));
+                    }))
+                }
+                Some(_) | None => self.load(ui),
+            },
+        };
+    }
+
+    /// Moves the hand on: `Hand::next` decides, this does.
+    fn hold(&mut self, grip: Grip) {
+        let (hand, sizes) = self.hand.next(grip, (self.show.cols, self.show.rows));
+        self.hand = hand;
+        match sizes {
+            Sizes::Same => {}
+            Sizes::Set(cols, rows) => (self.show.cols, self.show.rows) = (cols, rows),
+            Sizes::Write => {
+                self.show.argv = self.show.rewrite("cols", Some(&self.show.cols.to_string()));
+                // A picture or film keeps its shape from its width alone, unless the command named its height.
+                if self.show.flag("rows").is_some()
+                    || !matches!(self.show.kind, Kind::Image | Kind::Film)
+                {
+                    self.show.argv = self.show.rewrite("rows", Some(&self.show.rows.to_string()));
+                }
+            }
+        }
     }
 
     /// Whether it may hold a live picture now: films off screen stop unless they follow.
     pub fn visible(&self, top: u32, rows: u32) -> bool {
-        self.row + u32::from(self.show.rows) > top && self.row < top + rows
+        self.row.saturating_add(u32::from(self.show.rows)) > top
+            && self.row < top.saturating_add(rows)
     }
 
     pub fn playing(&self) -> bool {
-        matches!(&self.body, Body::Media(m) if m.playing)
+        matches!(&self.body, Body::Media(m) if m.playing())
     }
 
-    /// Stops a film that went off screen and doesn't follow.
+    /// It went off screen: a film stops where it is (unless it follows), and a drag or menu ends.
     pub fn rest(&mut self, cx: &mut App) {
         if let Body::Media(m) = &mut self.body {
             m.rest(cx)
         }
+        self.hold(Grip::Rest);
     }
 
     /// Takes in what the person (or a film) did; says what the pane should type.
-    pub fn act(
-        &mut self,
-        what: Do,
-        look: &Look,
-        (cw, ch): (Pixels, Pixels),
-        cx: &mut App,
-    ) -> Effect {
+    pub fn act(&mut self, what: Do, look: &Look, cell: (Pixels, Pixels), cx: &mut App) -> Effect {
+        let ui = &look.ui.inlay;
         let line = quote(&self.show.argv);
-        let rewrite = |s: &mut Shown, flag: &str, value: Option<String>| {
-            s.show.argv = s.show.rewrite(flag, value.as_deref());
-        };
         match what {
-            Do::Load => self.load(&look.ui.inlay),
+            Do::Load => self.live(Life::Click, ui, None, cx),
+            Do::Fetched(got) => self.live(Life::Fetched(got), ui, None, cx),
             Do::Return => return Effect::Reveal(self.row),
-            Do::Fetched(Ok(path)) => {
-                self.show.src = path.display().to_string();
-                self.body = Body::Waiting;
-            }
-            Do::Fetched(Err(why)) => self.body = Body::Broken(why),
             Do::Went(url) => {
-                let here = format!("file://{}", self.show.src);
-                if url != self.show.src && url != here {
-                    self.show.argv = seesaw_config::see::with_source(&self.show.argv, &url);
-                    self.show.src = url;
+                if let Body::Web(page) = &mut self.body {
+                    match page {
+                        // Where its first load ends is the page's doing (a redirect, a slash), not the person's.
+                        web::Web::Opening(s) => *page = web::Web::Open(s.clone()),
+                        web::Web::Open(_) if followed(&self.show.src, &url) => {
+                            self.show.argv = seesaw_config::see::with_source(&self.show.argv, &url);
+                            self.show.src = url;
+                        }
+                        web::Web::Open(_) | web::Web::Unmade | web::Web::Failed(_) => {}
+                    }
                 }
             }
-            Do::Close => self.hand = Hand::Idle,
-            Do::Menu(at) => self.hand = Hand::Menu(at),
-            Do::Size(at) => {
-                if let Hand::Sizing(from, cols, rows) = self.hand {
-                    let dc = ((at.x - from.x) / cw).round() as i32;
-                    let dr = ((at.y - from.y) / ch).round() as i32;
-                    self.show.cols = (i32::from(cols) + dc).clamp(1, 1000) as u16;
-                    self.show.rows = (i32::from(rows) + dr).clamp(1, 1000) as u16;
-                } else {
-                    self.hand = Hand::Sizing(at, self.show.cols, self.show.rows);
-                }
-            }
-            Do::SizeDone => {
-                self.hand = Hand::Idle;
-                rewrite(self, "cols", Some(self.show.cols.to_string()));
-                if self.show.flag("rows").is_some()
-                    || !matches!(self.show.kind, Kind::Image | Kind::Film)
-                {
-                    rewrite(self, "rows", Some(self.show.rows.to_string()));
-                }
-            }
+            Do::Close => self.hold(Grip::Close),
+            Do::Menu(at) => self.hold(Grip::Menu(at)),
+            Do::SizeFrom(at) => self.hold(Grip::From(at)),
+            Do::Size(at) => self.hold(Grip::To(at, cell)),
+            Do::SizeDone => self.hold(Grip::Done),
             Do::Sort(i) => {
                 if let Body::Table(t) = &mut self.body {
                     let name = t.head.get(i).cloned().unwrap_or_default();
@@ -290,49 +568,58 @@ impl Shown {
                         false => name,
                     };
                     t.sort(&by);
-                    rewrite(self, "sort", Some(by));
+                    self.show.argv = self.show.rewrite("sort", Some(&by));
                 }
             }
             Do::Page(by) => {
-                let page = self
-                    .show
-                    .flag("page")
-                    .and_then(|p| p.parse::<i32>().ok())
-                    .unwrap_or(1);
-                rewrite(self, "page", Some((page + by).max(1).to_string()));
+                let page = self.show.page().saturating_add_signed(by).max(1);
+                self.show.argv = self.show.rewrite("page", Some(&page.to_string()));
             }
-            Do::Fail(why) if !matches!(self.body, Body::Media(_)) => {
-                if let Body::Web(page) | Body::Pdf(page) = &mut self.body {
-                    let kind = self.show.kind.name();
-                    page.failed = Some(match why.to_lowercase().contains("pdfium") {
-                        true => look.ui.inlay.missing.get(kind).cloned().unwrap_or(why),
-                        false => why,
-                    });
+            Do::Fail(said) => {
+                let kind = self.show.kind.name();
+                match &mut self.body {
+                    Body::Web(page) => *page = web::Web::Failed(web::why(kind, &said, look)),
+                    Body::Pdf(page) => *page = web::Pdf::Failed(web::why(kind, &said, look)),
+                    // Only a page or a document says this; anything else has nothing to fail.
+                    Body::Unread
+                    | Body::Asking
+                    | Body::KeptOut(_)
+                    | Body::Allowed
+                    | Body::Fetching(_)
+                    | Body::Broken(_)
+                    | Body::Removed
+                    | Body::Picture
+                    | Body::Media(_)
+                    | Body::Table(_)
+                    | Body::Lines(_) => {}
                 }
             }
-            Do::Play | Do::Seek(_) | Do::Sound | Do::Time(..) | Do::Fail(_) => {
+            Do::Media(act) => {
                 if let Body::Media(m) = &mut self.body
-                    && let Some(at) = m.act(&what, &look.ui.inlay, cx)
+                    && let Some(at) = m.act(act, cx)
                 {
-                    rewrite(self, "at", Some(at));
+                    self.show.argv = self.show.rewrite("at", Some(&at));
                 }
             }
             Do::Pick(pick) => {
-                self.hand = Hand::Idle;
-                return self.pick(pick, line, cx);
+                self.hold(Grip::Close);
+                return self.pick(pick, line, ui, cx);
             }
         }
         Effect::None
     }
 
-    fn pick(&mut self, pick: Pick, line: String, cx: &mut App) -> Effect {
+    fn pick(&mut self, pick: Pick, line: String, ui: &InlayUi, cx: &mut App) -> Effect {
         let path = PathBuf::from(&self.show.src);
         match pick {
-            Pick::CopyCommand => cx.write_to_clipboard(ClipboardItem::new_string(line)),
+            Pick::CopyCommand => crate::toast::copy(cx, ClipboardItem::new_string(line)),
             Pick::RunAgain => return Effect::Run(line),
             Pick::PutAtPrompt => return Effect::Type(line),
-            Pick::OpenWithSystem if self.remote() => cx.open_url(&self.show.src),
-            Pick::OpenWithSystem => cx.open_with_system(&path),
+            Pick::OpenWithSystem => match source(&self.show.src) {
+                Source::Url => cx.open_url(&self.show.src),
+                Source::Path => cx.open_with_system(&path),
+                Source::Refused => {}
+            },
             Pick::CopyPicture => {
                 let ext = path
                     .extension()
@@ -341,8 +628,10 @@ impl Shown {
                     .to_lowercase();
                 let format = FORMATS.iter().find(|(e, _)| *e == ext).map(|(_, f)| *f);
                 match (format, std::fs::read(&path)) {
-                    (Some(f), Ok(bytes)) => cx
-                        .write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(f, bytes))),
+                    (Some(f), Ok(bytes)) => crate::toast::copy(
+                        cx,
+                        ClipboardItem::new_image(&Image::from_bytes(f, bytes)),
+                    ),
                     _ => log::warn!("inlay: can't copy {} as a picture", self.show.src),
                 }
             }
@@ -367,16 +656,21 @@ impl Shown {
                     log::warn!("inlay: {e}");
                 }
             }
-            Pick::Remove => self.body = Body::Broken(String::new()),
+            Pick::Remove => self.live(Life::Remove, ui, None, cx),
         }
         Effect::None
     }
 }
 
 /// Keeps `bytes` in the cache folder (`inlay` in `store::cache_dir`) under their content hash and `ending`, first
-/// dropping the oldest files there until the folder stays under `limit` bytes. Gives the path.
+/// dropping the oldest files there until the folder stays under `limit` bytes. Gives the path. A file bigger than
+/// the whole cache is refused before anything is dropped, so it can't empty the cache other things show from.
 fn keep(bytes: &[u8], ending: &str, limit: u64) -> std::io::Result<PathBuf> {
     use std::hash::{Hash as _, Hasher as _};
+    let size = bytes.len() as u64;
+    if size > limit {
+        return Err(std::io::Error::other("bigger than the whole cache"));
+    }
     let dir = seesaw_config::store::cache_dir()
         .ok_or_else(|| std::io::Error::other("no cache folder"))?
         .join("inlay");
@@ -395,13 +689,13 @@ fn keep(bytes: &[u8], ending: &str, limit: u64) -> std::io::Result<PathBuf> {
         })
         .collect();
     files.sort();
-    let mut total: u64 = files.iter().map(|f| f.1).sum::<u64>() + bytes.len() as u64;
+    let mut total = files.iter().fold(size, |sum, f| sum.saturating_add(f.1));
     for (_, len, old) in files {
         if total <= limit {
             break;
         }
         if std::fs::remove_file(&old).is_ok() {
-            total -= len;
+            total = total.saturating_sub(len);
         }
     }
     std::fs::write(&path, bytes)?;
@@ -466,40 +760,10 @@ pub fn draw(
     let r = &look.roles;
     let ui = &look.ui.inlay;
     let id = s.id;
-    // A file that isn't on this computer comes over from the Rex host, once, into the cache.
-    if let (Body::Waiting, Some(remote), false) = (&s.body, remote, s.remote())
-        && !Path::new(&s.show.src).exists()
-    {
-        s.body = Body::Fetching;
-        let (remote, src, limit, pane) = (
-            remote.clone(),
-            s.show.src.clone(),
-            ui.cache_bytes,
-            pane.clone(),
-        );
-        cx.spawn(async move |cx| {
-            let got = remote
-                .download(&src)
-                .await
-                .map_err(|e| format!("{e:?}"))
-                .and_then(|bytes| {
-                    let ending = Path::new(&src)
-                        .extension()
-                        .map_or(String::new(), |e| e.to_string_lossy().into_owned());
-                    keep(&bytes, &ending, limit).map_err(|e| e.to_string())
-                });
-            let _ = pane.update(cx, |p, cx| p.inlay(id, Do::Fetched(got), cx));
-        })
-        .detach();
-    }
-    if matches!(s.body, Body::Waiting) {
-        let (rule, allow) = s.rule(&live::design(cx).trust.rules_for(&s.trust_host()));
-        match allow {
-            Allow::Show => s.load(ui),
-            Allow::Never => s.body = Body::Broken(format!("Trust rules keep {rule} out")),
-            Allow::Click => {}
-        }
-    }
+    // Its trust rule, read at every draw so a changed rule (or "Always for this host") takes effect at once.
+    let rules = live::design(cx).trust.rules_for(&s.trust_host());
+    let (rule, allow) = s.rule(&rules);
+    s.live(Life::Trust(rule, allow), ui, remote.map(|r| (r, pane)), cx);
     let (w, h) = (
         f32::from(cw) * f32::from(s.show.cols),
         f32::from(ch) * f32::from(s.show.rows),
@@ -518,13 +782,19 @@ pub fn draw(
         ),
     };
     let size = (px(w), px(h));
+    // A placeholder's words, its icon and its click come from the state alone.
     let body = match &mut s.body {
-        Body::Waiting => placeholder(s, look, pane, &ui.load, true),
-        Body::Fetching => placeholder(s, look, pane, &ui.fetching, false),
-        Body::Broken(why) if why.is_empty() => return div().into_any_element(),
+        Body::Removed => return div().into_any_element(),
+        Body::Asking => placeholder(s, look, &ui.load, Some((pane, Do::Load))),
+        Body::Unread | Body::Allowed => placeholder(s, look, &ui.loading, None),
+        Body::Fetching(_) => placeholder(s, look, &ui.fetching, None),
+        Body::KeptOut(rule) => {
+            let why = format!("Trust rules keep {rule} out");
+            placeholder(s, look, &why, None)
+        }
         Body::Broken(why) => {
             let why = why.clone();
-            placeholder(s, look, pane, &why, false)
+            placeholder(s, look, &why, None)
         }
         Body::Picture => picture::draw(&s.show, look),
         Body::Media(m) => media::draw(m, &s.show, id, size, look, pane, window, cx),
@@ -535,7 +805,7 @@ pub fn draw(
     };
     let menu = match s.hand {
         Hand::Menu(at) => Some(menu(s, at, look, pane)),
-        _ => None,
+        Hand::Idle | Hand::Sizing(..) => None,
     };
     let sizing = matches!(s.hand, Hand::Sizing(..)).then(|| resizing(pane, id));
     let grip = |side: &'static str| {
@@ -554,7 +824,7 @@ pub fn draw(
             .hover(|d| d.bg(hsla(r.accent).opacity(ui.edge)))
             .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
-                let _ = pane.update(cx, |p, cx| p.inlay(id, Do::Size(ev.position), cx));
+                let _ = pane.update(cx, |p, cx| p.inlay(id, Do::SizeFrom(ev.position), cx));
             })
     };
     let open_menu = {
@@ -631,21 +901,24 @@ pub fn retold(
     )
 }
 
-/// The words a shown thing wears when it isn't showing: the source, and why. A click loads it when `click`.
+/// The words a shown thing wears when it isn't showing: the source, and why. `click` is the one it takes, if its
+/// state takes one; it wears the eye then, the shield otherwise.
 fn placeholder(
     s: &Shown,
     look: &Look,
-    pane: &WeakEntity<TermPane>,
     why: &str,
-    click: bool,
+    click: Option<(&WeakEntity<TermPane>, Do)>,
 ) -> AnyElement {
     let r = &look.roles;
-    let name = Path::new(&s.show.src)
-        .file_name()
-        .map_or(s.show.src.clone(), |n| n.to_string_lossy().into_owned());
-    let name = match s.remote() {
-        true => s.show.src.clone(),
-        false => name,
+    let name = match source(&s.show.src) {
+        Source::Url | Source::Refused => s.show.src.clone(),
+        Source::Path => Path::new(&s.show.src)
+            .file_name()
+            .map_or(s.show.src.clone(), |n| n.to_string_lossy().into_owned()),
+    };
+    let glyph = match click {
+        Some(_) => "eye",
+        None => "shield",
     };
     div()
         .id(("inlay-wait", s.id))
@@ -658,12 +931,12 @@ fn placeholder(
         .backdrop(look.milk(look.ui.inlay.frost))
         .text_size(px(look.ui.kind.size))
         .font_family(SharedString::from(look.ui.kind.text.clone()))
-        .when(click, |d| {
+        .when_some(click, |d, (pane, what)| {
             d.cursor_pointer()
                 .hover(|d| d.bg(hsla(r.ink).opacity(look.ui.inlay.hover)))
-                .on_click(tell(pane, s.id, Do::Load))
+                .on_click(tell(pane, s.id, what))
         })
-        .child(icon(if click { "eye" } else { "shield" }).color(hsla(r.ink3)))
+        .child(icon(glyph).color(hsla(r.ink3)))
         .child(
             div()
                 .min_w_0()
@@ -728,7 +1001,12 @@ fn resizing(pane: &WeakEntity<TermPane>, id: u64) -> AnyElement {
                 .h(px(1e5))
                 .occlude()
                 .on_mouse_move(move |ev: &MouseMoveEvent, _, cx| {
-                    let _ = moved.update(cx, |p, cx| p.inlay(id, Do::Size(ev.position), cx));
+                    // The release can land outside the window and never come: a move without the button ends it.
+                    let what = match ev.pressed_button {
+                        Some(MouseButton::Left) => Do::Size(ev.position),
+                        Some(_) | None => Do::SizeDone,
+                    };
+                    let _ = moved.update(cx, |p, cx| p.inlay(id, what, cx));
                 })
                 .on_mouse_up(MouseButton::Left, move |_: &MouseUpEvent, _, cx| {
                     let _ = up.update(cx, |p, cx| p.inlay(id, Do::SizeDone, cx));
@@ -737,4 +1015,333 @@ fn resizing(pane: &WeakEntity<TermPane>, id: u64) -> AnyElement {
     )
     .with_priority(1)
     .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every body state, made fresh for each row (a body holds tasks and views, so it can't be copied).
+    fn body(name: &str) -> Body {
+        match name {
+            "unread" => Body::Unread,
+            "asking" => Body::Asking,
+            "kept out" => Body::KeptOut("local_files"),
+            "allowed" => Body::Allowed,
+            "fetching" => Body::Fetching(Task::ready(())),
+            "broken" => Body::Broken("gone".into()),
+            "removed" => Body::Removed,
+            "picture" => Body::Picture,
+            "media" => Body::Media(media::Media::Unmade(0.)),
+            "web" => Body::Web(web::Web::Unmade),
+            "pdf" => Body::Pdf(web::Pdf::Showing),
+            "table" => Body::Table(Table::default()),
+            "lines" => Body::Lines(Vec::new()),
+            other => panic!("no body state {other}"),
+        }
+    }
+
+    #[test]
+    fn a_body_lives_by_its_table() {
+        let show = || Life::Trust("web_pages", Allow::Show);
+        let ask = || Life::Trust("web_pages", Allow::Click);
+        let never = || Life::Trust("web_pages", Allow::Never);
+        let came = || Life::Fetched(Ok(PathBuf::from("/c/a.png")));
+        let lost = || Life::Fetched(Err("refused".into()));
+        let open = Some(Next::Open);
+        let gone = Some(Next::Remove);
+        let rows: Vec<(&str, Life, Option<Next>)> = vec![
+            // state, happening, next
+            ("unread", show(), open.clone()),
+            ("unread", ask(), Some(Next::Ask)),
+            ("unread", never(), Some(Next::KeepOut("web_pages"))),
+            ("unread", Life::Click, None),
+            ("unread", came(), None),
+            ("unread", lost(), None),
+            ("unread", Life::Remove, gone.clone()),
+            ("asking", show(), open.clone()),
+            ("asking", ask(), None),
+            ("asking", never(), Some(Next::KeepOut("web_pages"))),
+            ("asking", Life::Click, Some(Next::Allow)),
+            ("asking", came(), None),
+            ("asking", lost(), None),
+            ("asking", Life::Remove, gone.clone()),
+            ("kept out", show(), open.clone()),
+            ("kept out", ask(), Some(Next::Ask)),
+            ("kept out", never(), None),
+            ("kept out", Life::Click, None),
+            ("kept out", came(), None),
+            ("kept out", lost(), None),
+            ("kept out", Life::Remove, gone.clone()),
+            ("allowed", show(), open.clone()),
+            ("allowed", ask(), open.clone()),
+            ("allowed", never(), open.clone()),
+            ("allowed", Life::Click, None),
+            ("allowed", came(), None),
+            ("allowed", lost(), None),
+            ("allowed", Life::Remove, gone.clone()),
+            ("fetching", show(), None),
+            ("fetching", ask(), None),
+            ("fetching", never(), None),
+            ("fetching", Life::Click, None),
+            (
+                "fetching",
+                came(),
+                Some(Next::Arrive(PathBuf::from("/c/a.png"))),
+            ),
+            ("fetching", lost(), Some(Next::Break("refused".into()))),
+            ("fetching", Life::Remove, gone.clone()),
+            ("broken", show(), None),
+            ("broken", ask(), None),
+            ("broken", never(), None),
+            ("broken", Life::Click, None),
+            ("broken", came(), None),
+            ("broken", lost(), None),
+            ("broken", Life::Remove, gone.clone()),
+            ("removed", show(), None),
+            ("removed", ask(), None),
+            ("removed", never(), None),
+            ("removed", Life::Click, None),
+            ("removed", came(), None),
+            ("removed", lost(), None),
+            ("removed", Life::Remove, None),
+        ];
+        // The shown kinds all live alike: only Remove moves them.
+        let shown = ["picture", "media", "web", "pdf", "table", "lines"];
+        let rows = rows.into_iter().chain(shown.iter().flat_map(|s| {
+            [
+                (*s, show(), None),
+                (*s, ask(), None),
+                (*s, never(), None),
+                (*s, Life::Click, None),
+                (*s, came(), None),
+                (*s, lost(), None),
+                (*s, Life::Remove, gone.clone()),
+            ]
+        }));
+        for (state, life, want) in rows {
+            let said = format!("{state} + {life:?}");
+            assert_eq!(body(state).next(life), want, "{said}");
+        }
+    }
+
+    #[test]
+    fn a_hand_holds_by_its_table() {
+        let p = |x: f32, y: f32| point(px(x), px(y));
+        let cell = (px(10.), px(10.));
+        let now = (10, 5);
+        let start = Hand::Sizing(p(0., 0.), 10, 5);
+        let moved = Hand::Sizing(p(0., 0.), 8, 5);
+        let menu = Hand::Menu(p(1., 1.));
+        let rows: &[(&str, Hand, Grip, Hand, Sizes)] = &[
+            // name, hand, grip, next hand, what the size does
+            (
+                "idle menu",
+                Hand::Idle,
+                Grip::Menu(p(5., 5.)),
+                Hand::Menu(p(5., 5.)),
+                Sizes::Same,
+            ),
+            (
+                "idle close",
+                Hand::Idle,
+                Grip::Close,
+                Hand::Idle,
+                Sizes::Same,
+            ),
+            (
+                "idle press",
+                Hand::Idle,
+                Grip::From(p(3., 4.)),
+                Hand::Sizing(p(3., 4.), 10, 5),
+                Sizes::Same,
+            ),
+            (
+                "idle move is no drag",
+                Hand::Idle,
+                Grip::To(p(50., 50.), cell),
+                Hand::Idle,
+                Sizes::Same,
+            ),
+            (
+                "idle release writes nothing",
+                Hand::Idle,
+                Grip::Done,
+                Hand::Idle,
+                Sizes::Same,
+            ),
+            ("idle rest", Hand::Idle, Grip::Rest, Hand::Idle, Sizes::Same),
+            (
+                "menu again elsewhere",
+                menu,
+                Grip::Menu(p(9., 9.)),
+                Hand::Menu(p(9., 9.)),
+                Sizes::Same,
+            ),
+            ("menu close", menu, Grip::Close, Hand::Idle, Sizes::Same),
+            (
+                "menu press",
+                menu,
+                Grip::From(p(3., 4.)),
+                Hand::Sizing(p(3., 4.), 10, 5),
+                Sizes::Same,
+            ),
+            (
+                "menu move",
+                menu,
+                Grip::To(p(50., 50.), cell),
+                menu,
+                Sizes::Same,
+            ),
+            ("menu release", menu, Grip::Done, menu, Sizes::Same),
+            (
+                "menu rest closes",
+                menu,
+                Grip::Rest,
+                Hand::Idle,
+                Sizes::Same,
+            ),
+            (
+                "sizing ignores menu",
+                start,
+                Grip::Menu(p(9., 9.)),
+                start,
+                Sizes::Same,
+            ),
+            (
+                "sizing ignores close",
+                start,
+                Grip::Close,
+                start,
+                Sizes::Same,
+            ),
+            (
+                "sizing press, unchanged",
+                start,
+                Grip::From(p(3., 4.)),
+                Hand::Sizing(p(3., 4.), 10, 5),
+                Sizes::Same,
+            ),
+            (
+                "sizing press, changed",
+                moved,
+                Grip::From(p(3., 4.)),
+                Hand::Sizing(p(3., 4.), 10, 5),
+                Sizes::Write,
+            ),
+            (
+                "sizing move",
+                start,
+                Grip::To(p(30., 20.), cell),
+                start,
+                Sizes::Set(13, 7),
+            ),
+            (
+                "sizing move rounds",
+                start,
+                Grip::To(p(14., -4.), cell),
+                start,
+                Sizes::Set(11, 5),
+            ),
+            (
+                "sizing move to the least",
+                start,
+                Grip::To(p(-1e6, -1e6), cell),
+                start,
+                Sizes::Set(1, 1),
+            ),
+            (
+                "sizing move to the most",
+                start,
+                Grip::To(p(1e9, 1e9), cell),
+                start,
+                Sizes::Set(1000, 1000),
+            ),
+            (
+                "sizing move, no cell yet",
+                start,
+                Grip::To(p(30., 20.), (px(0.), px(0.))),
+                start,
+                Sizes::Set(10, 5),
+            ),
+            (
+                "sizing move, nan",
+                start,
+                Grip::To(p(f32::NAN, f32::INFINITY), cell),
+                start,
+                Sizes::Set(10, 5),
+            ),
+            (
+                "sizing release, unchanged",
+                start,
+                Grip::Done,
+                Hand::Idle,
+                Sizes::Same,
+            ),
+            (
+                "sizing release, changed",
+                moved,
+                Grip::Done,
+                Hand::Idle,
+                Sizes::Write,
+            ),
+            (
+                "sizing rest, unchanged",
+                start,
+                Grip::Rest,
+                Hand::Idle,
+                Sizes::Same,
+            ),
+            (
+                "sizing rest, changed",
+                moved,
+                Grip::Rest,
+                Hand::Idle,
+                Sizes::Write,
+            ),
+        ];
+        for (name, hand, grip, next, sizes) in rows {
+            assert_eq!(hand.next(*grip, now), (*next, *sizes), "{name}");
+        }
+    }
+
+    #[test]
+    fn sources_and_followed_links() {
+        let sources: &[(&str, Source)] = &[
+            ("/tmp/a.png", Source::Path),
+            ("a b.png", Source::Path),
+            ("http://x.io/a", Source::Url),
+            ("HTTPS://x.io/a", Source::Url),
+            ("file:///etc/passwd", Source::Refused),
+            ("smb://host/share", Source::Refused),
+            ("javascript://x", Source::Refused),
+            ("://x", Source::Refused),
+        ];
+        for (src, want) in sources {
+            assert_eq!(source(src), *want, "{src}");
+        }
+        let links: &[(&str, &str, &str, bool)] = &[
+            // name, src, the page's address now, rewrites the command
+            ("a slash added", "https://x.io", "https://x.io/", false),
+            ("the same", "https://x.io/a", "https://x.io/a", false),
+            (
+                "a local page as opened",
+                "/tmp/p.html",
+                "file:///tmp/p.html",
+                false,
+            ),
+            ("a followed link", "https://x.io/a", "https://x.io/b", true),
+            ("off a local page", "/tmp/p.html", "https://x.io/", true),
+            (
+                "to a local file",
+                "https://x.io/",
+                "file:///etc/passwd",
+                false,
+            ),
+            ("to another scheme", "https://x.io/", "ftp://x.io/", false),
+        ];
+        for (name, src, url, want) in links {
+            assert_eq!(followed(src, url), *want, "{name}");
+        }
+    }
 }

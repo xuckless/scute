@@ -242,6 +242,8 @@ impl Field {
         self.sel = sel;
         self.reversed = false;
         self.typing = false;
+        // What was being composed was over the old text.
+        self.marked = None;
         window.notify_text_input_changed(&self.focus);
         cx.emit(FieldEvent::Change);
         cx.notify()
@@ -294,9 +296,9 @@ impl Field {
                 self.go(self.text.len(), true, window, cx)
             }
             Do::Copy | Do::Cut if picked.is_empty() => {}
-            Do::Copy => cx.write_to_clipboard(ClipboardItem::new_string(picked)),
+            Do::Copy => crate::toast::copy(cx, ClipboardItem::new_string(picked)),
             Do::Cut => {
-                cx.write_to_clipboard(ClipboardItem::new_string(picked));
+                crate::toast::copy(cx, ClipboardItem::new_string(picked));
                 self.put(self.sel.clone(), "", window, cx)
             }
             Do::Paste => {
@@ -316,7 +318,13 @@ impl Field {
     fn index_at(&self, at: Point<Pixels>) -> usize {
         match (&self.bounds, &self.line) {
             (Some(b), Some(line)) if !self.text.is_empty() => {
-                line.closest_index_for_x(at.x - b.left() + self.scroll)
+                // The line is as last painted: of other text, its index may be past this one's end or inside a
+                // letter.
+                let i = line.closest_index_for_x(at.x - b.left() + self.scroll);
+                (0..=i.min(self.text.len()))
+                    .rev()
+                    .find(|i| self.text.is_char_boundary(*i))
+                    .unwrap_or(0)
             }
             _ => 0,
         }
@@ -359,7 +367,9 @@ impl Field {
     }
 
     fn range_from(&self, r: &Range<usize>) -> Range<usize> {
-        self.utf16_to(r.start)..self.utf16_to(r.end)
+        // A range handed over backwards is the same range.
+        let (a, b) = (self.utf16_to(r.start), self.utf16_to(r.end));
+        a.min(b)..a.max(b)
     }
 
     fn range_to(&self, r: &Range<usize>) -> Range<usize> {
@@ -551,7 +561,7 @@ impl Element for Words {
                     len: m.end - m.start,
                     underline: Some(UnderlineStyle {
                         color: Some(color),
-                        thickness: px(1.),
+                        thickness: f.look.px(1.),
                         wavy: false,
                     }),
                     ..run.clone()
@@ -579,9 +589,9 @@ impl Element for Words {
         let room = bounds.size.width;
         let scroll = f
             .scroll
-            .max(caret - room + px(2.))
+            .max(caret - room + f.look.px(2.))
             .min(caret)
-            .min((line.width() - room + px(2.)).max(px(0.)))
+            .min((line.width() - room + f.look.px(2.)).max(px(0.)))
             .max(px(0.));
         self.0.update(cx, |f, _| f.scroll = scroll);
         Some(line)
@@ -605,7 +615,7 @@ impl Element for Words {
         let (sel, caret, scroll, empty) = (f.sel.clone(), f.caret(), f.scroll, f.text.is_empty());
         let r = f.look.roles.clone();
         // One icon unit wide: a whole number of device pixels.
-        let unit = px(f.look.scale.round().max(1.) / f.look.scale.max(0.01));
+        let unit = f.look.unit();
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.0.clone()), cx);
         let x = |i: usize| bounds.left() + line.x_for_index(i) - scroll;
         let focused = focus.is_focused(window);
@@ -647,7 +657,7 @@ impl Render for Field {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = &self.look;
         let r = &look.roles;
-        let g = |n: f32| px(4. * n);
+        let g = |n: f32| look.g(n);
         div()
             .id("field")
             .key_context("Field")
@@ -661,12 +671,14 @@ impl Render for Field {
             .corner_shape(CornerShape::Continuous)
             .bg(hsla(r.well))
             .font_family(SharedString::from(look.ui.kind.text.clone()))
-            .text_size(px(look.ui.kind.size))
+            .text_size(look.text())
             .text_color(hsla(r.ink))
             .cursor(CursorStyle::IBeam)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
             .on_mouse_move(cx.listener(|f, ev: &MouseMoveEvent, window, cx| {
+                // A release outside the window never arrives: a move with no button down ends the drag.
+                f.selecting &= ev.pressed_button == Some(MouseButton::Left);
                 if f.selecting {
                     f.go(f.index_at(ev.position), true, window, cx)
                 }

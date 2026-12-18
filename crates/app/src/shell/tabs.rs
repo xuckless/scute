@@ -2,12 +2,12 @@
 //! a tab's new name), closing with a question when a program runs, reopening, splits by direction and weight, agents
 //! waiting for an answer, and the state kept for the next start.
 
-use super::{ACTIONS, Axis, Drag, Menu, Pick, Seesaw, Shut, Split, Spot, TYPING, Tab};
+use super::{ACTIONS, Axis, Drag, Over, Pick, Seesaw, Shut, Split, Spot, TYPING, Tab};
 use crate::live;
 use crate::look::caps;
 use crate::menu::{Place, Row};
 use crate::notify::{choices, tell};
-use crate::palette::{Step, Typing, rank, type_into};
+use crate::palette::{Step, rank, type_into};
 use crate::pane::{PaneEvent, TermPane};
 use crate::programs::glyph;
 use crate::restore::{Saved, SavedTab, State, real};
@@ -21,6 +21,12 @@ use seesaw_vt::Progress;
 /// What a tab shows of its pane, a word in `STATES`: the program's own state, else its progress (OSC 9;4), else a
 /// bell or notice not seen yet.
 pub(super) fn state_of(p: &TermPane) -> &str {
+    // The link's trouble first, then what the program says of itself.
+    match &p.life {
+        crate::pane::Life::Reconnecting(_) => return "reconnecting",
+        crate::pane::Life::Closed(_) => return "gone",
+        crate::pane::Life::Running | crate::pane::Life::Exited(_) => {}
+    }
     if !p.status.state.is_empty() {
         return &p.status.state;
     }
@@ -51,10 +57,7 @@ impl Seesaw {
                 let _ = pick.update(cx, |s, cx| s.pick(p, window, cx));
             },
             move |window, cx| {
-                let _ = close.update(cx, |s, cx| {
-                    s.answer(serde_json::json!({ "cancelled": true }), cx);
-                    s.shut_menu(window, cx)
-                });
+                let _ = close.update(cx, |s, cx| s.open(Over::None, window, cx));
             },
         )
     }
@@ -67,15 +70,8 @@ impl Seesaw {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_typing(
-            Typing::Palette {
-                step,
-                query,
-                lit: 0,
-            },
-            window,
-            cx,
-        )
+        let lit = 0;
+        self.open(Over::Palette { step, query, lit }, window, cx)
     }
 
     /// The folders the palette offers: the shown panes', then the recent ones.
@@ -109,7 +105,6 @@ impl Seesaw {
     ) -> Vec<(String, (SharedString, String, Pick))> {
         match step {
             Step::Commands => self.command_rows(cx),
-            Step::Rename(_) => Vec::new(),
             Step::Folder => (self.known_folders(cx).into_iter().enumerate())
                 .map(|(i, f)| (f, ("terminal".into(), String::new(), Pick::Cd(i))))
                 .collect(),
@@ -203,7 +198,6 @@ impl Seesaw {
         );
         let placeholder = match step {
             Step::Commands => &p.placeholder,
-            Step::Rename(_) => &p.rename,
             Step::Folder => &p.go,
         };
         let field = Row::Typed {
@@ -248,93 +242,108 @@ impl Seesaw {
             same.then(|| TYPING.iter().find(|(t, _)| t == name))
                 .flatten()
         });
-        match (hit, self.typing.as_mut()) {
-            (Some((name, run)), typing) if typing.is_some() || *name == "menuClose" => {
-                run(self, window, cx)
-            }
-            (_, Some(typing)) => {
-                if type_into(typing.text(), k)
-                    && let Typing::Palette { lit, .. } = typing
-                {
-                    *lit = 0;
+        // Every state, written out: who hears the key.
+        match &mut self.over {
+            Over::None => return,
+            // Their fields have the keys, and hear Escape and Enter themselves, one layer at a time.
+            Over::Sessions { .. } | Over::Prompt { field: Some(_), .. } => return,
+            // A menu alone keeps only its own Close key; the rest go on to the terminal.
+            Over::Commands | Over::Tab(_) | Over::Confirm(_) | Over::Prompt { field: None, .. } => {
+                match hit {
+                    Some((name, run)) if *name == "menuClose" => run(self, window, cx),
+                    Some(_) | None => return,
                 }
             }
-            // A menu alone keeps only its own Close key; the rest go on to the terminal.
-            (_, None) => return,
+            // Typed through the window: the table's keys, else a character into the text.
+            Over::Palette { .. } | Over::Rename { .. } | Over::Activity { .. } => match hit {
+                Some((_, run)) => run(self, window, cx),
+                None => {
+                    let typed = (self.over.text()).is_some_and(|text| type_into(text, k));
+                    if let (true, Over::Palette { lit, .. }) = (typed, &mut self.over) {
+                        *lit = 0;
+                    }
+                }
+            },
         }
         cx.stop_propagation();
         cx.notify();
     }
 
-    /// The typing table's `paletteRun`: picks the lit row, or names the tab.
     /// Opens the shortcuts section at the palette's lit action, recording its new chord.
     pub(super) fn change_shortcut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Typing::Palette { step, query, lit }) = self.typing.take() else {
+        let Over::Palette { step, query, lit } = &self.over else {
             return;
         };
-        let rows = rank(&query, self.palette_rows(step, cx), usize::MAX);
-        let (label, name) = match rows.into_iter().nth(lit) {
+        let lit = rank(query, self.palette_rows(*step, cx), usize::MAX)
+            .into_iter()
+            .nth(*lit);
+        self.open(Over::None, window, cx);
+        let (label, name) = match lit {
             Some((label, (.., Pick::Act(name)))) => (label, name),
-            _ => return self.settings(Some(crate::settings::SHORTCUTS), window, cx),
+            Some(_) | None => {
+                return self.settings(
+                    crate::settings::Open::Section(crate::settings::SHORTCUTS),
+                    window,
+                    cx,
+                );
+            }
         };
         if self.settings.is_none() {
-            self.settings(Some(crate::settings::SHORTCUTS), window, cx)
+            self.settings(
+                crate::settings::Open::Section(crate::settings::SHORTCUTS),
+                window,
+                cx,
+            )
         }
         if let Some((s, _)) = &self.settings {
             s.update(cx, |s, cx| s.record(name, &label, window, cx))
         }
     }
 
+    /// The typing table's `paletteRun`: picks the lit row, goes to the first tab the filter shows, or names the tab.
     pub(super) fn run_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.typing.take() {
-            Some(Typing::Palette {
-                step: Step::Rename(tab),
-                query,
-                ..
-            }) => {
-                if let Some(t) = self.tabs.get_mut(tab) {
-                    t.name = Some(query.trim().to_owned()).filter(|n| !n.is_empty());
-                }
-            }
-            Some(Typing::Palette { step, query, lit }) => {
-                let rows = rank(&query, self.palette_rows(step, cx), usize::MAX);
-                let at = lit.min(rows.len().saturating_sub(1));
+        match &self.over {
+            Over::Palette { step, query, lit } => {
+                let (step, typed) = (*step, query.trim().to_owned());
+                let rows = rank(query, self.palette_rows(step, cx), usize::MAX);
+                let at = (*lit).min(rows.len().saturating_sub(1));
                 match rows.into_iter().nth(at) {
-                    Some((_, (.., pick))) => return self.pick(pick, window, cx),
-                    // A folder typed in full that isn't known yet.
-                    None if step == Step::Folder && !query.trim().is_empty() => {
-                        self.cd(query.trim(), window, cx)
+                    Some((_, (.., pick))) => self.pick(pick, window, cx),
+                    None => {
+                        self.open(Over::None, window, cx);
+                        // A folder typed in full that isn't known yet.
+                        if step == Step::Folder && !typed.is_empty() {
+                            self.cd(&typed, window, cx)
+                        }
                     }
-                    None => {}
                 }
             }
-            Some(Typing::Filter { query }) => {
+            Over::Activity { query } => {
                 let first = (self.tabs.iter())
-                    .position(|t| crate::palette::score(&query, &self.tab_name(t, cx)).is_some());
-                self.menu = None;
+                    .position(|t| crate::palette::score(query, &self.tab_name(t, cx)).is_some());
+                self.open(Over::None, window, cx);
                 if let Some(i) = first {
                     self.select(i, window, cx)
                 }
             }
-            Some(Typing::Rename { tab, text }) => {
-                if let Some(t) = self.tabs.get_mut(tab) {
-                    t.name = Some(text.trim().to_owned()).filter(|n| !n.is_empty());
+            Over::Rename { tab, text } => {
+                let name = Some(text.trim().to_owned()).filter(|n| !n.is_empty());
+                if let Some(t) = self.at(*tab).and_then(|i| self.tabs.get_mut(i)) {
+                    t.name = name;
                 }
+                self.open(Over::None, window, cx)
             }
-            None => {}
+            // Enter is their fields' or nothing's.
+            Over::None
+            | Over::Sessions { .. }
+            | Over::Commands
+            | Over::Tab(_)
+            | Over::Confirm(_)
+            | Over::Prompt { .. } => {}
         }
-        self.refocus(window, cx);
     }
 
     /// The keys back to the active pane.
-    /// Closes any menu with what was typed or asked in it, and gives the keys back to the terminal.
-    pub(super) fn shut_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        (self.menu, self.typing, self.asking, self.ask_error) = (None, None, None, None);
-        self.held = None;
-        self.refocus(window, cx);
-        cx.notify()
-    }
-
     pub(super) fn refocus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(t) = self.tabs.get(self.active) {
             let pane = t.focused.clone();
@@ -344,12 +353,12 @@ impl Seesaw {
 
     /// Moves the palette's lit row by `by`, within its matches.
     pub(super) fn move_lit(&mut self, by: isize, cx: &App) {
-        let Some(Typing::Palette { step, query, lit }) = &self.typing else {
+        let Over::Palette { step, query, lit } = &self.over else {
             return;
         };
         let count = rank(query, self.palette_rows(*step, cx), usize::MAX).len();
         let next = lit.saturating_add_signed(by).min(count.saturating_sub(1));
-        if let Some(Typing::Palette { lit, .. }) = &mut self.typing {
+        if let Over::Palette { lit, .. } = &mut self.over {
             *lit = next;
         }
     }
@@ -373,12 +382,10 @@ impl Seesaw {
     /// Whether closing what `shut` names asks first: a program runs there and `tabs.confirmClose` is on.
     pub(super) fn asks(&self, shut: Shut, cx: &App) -> bool {
         let busy = match shut {
-            Shut::Tab(i) => self.tabs.get(i).is_some_and(|t| self.busy(t, cx)),
-            Shut::Others(i) => self
-                .tabs
-                .iter()
-                .enumerate()
-                .any(|(j, t)| j != i && self.busy(t, cx)),
+            Shut::Tab(id) => {
+                (self.at(id).and_then(|i| self.tabs.get(i))).is_some_and(|t| self.busy(t, cx))
+            }
+            Shut::Others(id) => (self.tabs.iter()).any(|t| t.id != id && self.busy(t, cx)),
             Shut::Window => self.tabs.iter().any(|t| self.busy(t, cx)),
         };
         busy && self.look.ui.tabs.confirm_close
@@ -393,14 +400,22 @@ impl Seesaw {
         cx: &mut Context<Self>,
     ) {
         if ask && self.asks(shut, cx) {
-            self.menu = Some(Menu::Confirm(shut));
-            cx.notify();
-            return;
+            return self.open(Over::Confirm(shut), window, cx);
         }
         match shut {
-            Shut::Tab(i) => self.close_tab(i, window, cx),
-            Shut::Others(i) => {
-                for j in (0..self.tabs.len()).rev().filter(|j| *j != i) {
+            Shut::Tab(id) => {
+                if let Some(i) = self.at(id) {
+                    self.close_tab(i, window, cx)
+                }
+            }
+            Shut::Others(id) => {
+                // From the last down, so each place still names its tab when its turn comes.
+                let others: Vec<usize> = (self.tabs.iter().enumerate())
+                    .filter(|(_, t)| t.id != id)
+                    .map(|(j, _)| j)
+                    .rev()
+                    .collect();
+                for j in others {
                     self.close_tab(j, window, cx);
                 }
             }
@@ -519,7 +534,9 @@ impl Seesaw {
         let Some(focused) = root.panes().into_iter().next() else {
             return;
         };
+        self.next_tab += 1;
         self.tabs.push(Tab {
+            id: self.next_tab,
             root,
             focused,
             zoomed: false,
@@ -735,15 +752,13 @@ impl Seesaw {
     /// Jumps to the next tab whose agent waits for you.
     pub(super) fn answer_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let n = self.tabs.len();
-        let next = (1..=n)
-            .map(|k| (self.active + k) % n.max(1))
-            .find(|i| state_of(self.tabs[*i].focused.read(cx)) == "blocked");
+        let next = (1..=n).map(|k| (self.active + k) % n.max(1)).find(|i| {
+            (self.tabs.get(*i)).is_some_and(|t| state_of(t.focused.read(cx)) == "blocked")
+        });
         if let Some(i) = next {
             self.select(i, window, cx);
-            self.menu = Some(Menu::Activity);
-            self.typing = Some(Typing::Filter {
-                query: String::new(),
-            });
+            let query = String::new();
+            self.open(Over::Activity { query }, window, cx)
         }
     }
 
@@ -890,7 +905,9 @@ impl Seesaw {
             return;
         }
         let tab = self.tabs.remove(i);
-        self.select(self.active.min(self.tabs.len() - 1), window, cx);
+        // The tab on show stays on show: its place is one less when the one that left was before it.
+        let on = self.active - usize::from(i < self.active);
+        self.select(on.min(self.tabs.len() - 1), window, cx);
         super::window_for(State::default(), Some(tab), cx);
     }
 
@@ -902,7 +919,9 @@ impl Seesaw {
         cx: &mut Context<Self>,
     ) {
         if let Some(pane) = self.open_pane(at, folder, window, cx) {
+            self.next_tab += 1;
             self.tabs.push(Tab {
+                id: self.next_tab,
                 root: Split::Pane(pane.clone()),
                 focused: pane,
                 zoomed: false,
@@ -927,16 +946,5 @@ impl Seesaw {
         {
             log::warn!("theme: {e}");
         }
-    }
-
-    pub(super) fn open_typing(
-        &mut self,
-        typing: Typing,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.menu = None;
-        self.typing = Some(typing);
-        self.refocus(window, cx);
     }
 }

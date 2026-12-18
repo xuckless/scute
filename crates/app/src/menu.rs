@@ -118,8 +118,8 @@ fn list<T: Clone + 'static>(
     let r = &look.roles;
     let m = &look.ui.menu;
     let g = |n: f32| look.g(n);
-    let size = px(look.ui.kind.size);
-    let small = size - px(m.smaller);
+    let size = look.text();
+    let small = look.small();
     let wash = |a: f32| look.wash(a);
     let squircle = CornerShape::Continuous;
     // The icon column shows only when some row has an icon.

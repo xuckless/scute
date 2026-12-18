@@ -1075,3 +1075,34 @@ fn other_protocols_become_kitty_pictures() {
         assert_eq!(px, first, "{what}");
     }
 }
+
+/// A click is told to the program at the cell it is over, also when a cell is a fraction of a pixel wide (9.6 px
+/// at 1.25x): far along a row it must not drift.
+#[test]
+fn a_click_lands_on_its_cell_at_any_scale() {
+    use seesaw_vt::keys::Mods;
+    use seesaw_vt::{Pointer, Press, Surface};
+    // (name, cell width, cell height, column, row)
+    let rows = [
+        ("whole cells", 10., 20., 100u16, 30u16),
+        ("1.25x", 9.6, 20.8, 100, 30),
+        ("1.5x", 8.666, 18.666, 149, 39),
+        ("first cell", 9.6, 20.8, 0, 0),
+    ];
+    for (name, w, h, col, row) in rows {
+        let surface = Surface {
+            cell_w: w,
+            cell_h: h,
+            width: w * 150.,
+            height: h * 40.,
+        };
+        let mut t = Term::new(150, 40, 100, Replies::Drop).unwrap();
+        t.feed(b"\x1b[?1000h\x1b[?1006h");
+        let at = ((f32::from(col) + 0.5) * w, (f32::from(row) + 0.5) * h);
+        let sent = t
+            .pointer(Pointer::Down(Press::Left), at, Mods::default(), surface)
+            .unwrap();
+        let want = format!("\x1b[<0;{};{}M", col + 1, row + 1);
+        assert_eq!(String::from_utf8_lossy(&sent), want, "{name}");
+    }
+}

@@ -18,71 +18,118 @@ use seesaw_config::see::{Kind, Show, clock, seconds};
 use std::cell::Cell;
 use std::rc::Rc;
 
-/// A film or a song: its player once made, and what it last said.
-pub struct Media {
-    player: Option<NativeObject<VideoPlayer>>,
-    pub playing: bool,
-    muted: bool,
-    at: f64,
-    length: f64,
-    /// Where `--at` asked it to start.
-    start: f64,
-    failed: Option<String>,
+/// A film or a song: one value for what it is now, with what each state holds.
+pub enum Media {
+    /// Not made yet: the player needs the window, so it is made at the first draw. Holds where `--at` asks it to
+    /// start.
+    Unmade(f64),
+    /// No player could be made, or it stopped with an error: why, in a few words.
+    Failed(String),
+    /// Playing or paused on the system's player. `length` is 0 until the player says a real one.
+    Live {
+        player: NativeObject<VideoPlayer>,
+        playing: bool,
+        muted: bool,
+        at: f64,
+        length: f64,
+    },
+}
+
+/// What happens to a film or song: from its bar, or from its player.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Act {
+    Play,
+    Seek(f64),
+    Sound,
+    /// From the player: where it is, how long it is.
+    Time(f64, f64),
+    /// From the player: it reached its end and stopped there.
+    Ended,
+    Fail(String),
 }
 
 impl Media {
     pub fn new(show: &Show) -> Media {
-        Media {
-            player: None,
-            playing: false,
-            muted: false,
-            at: 0.,
-            length: 0.,
-            start: show.flag("at").and_then(seconds).unwrap_or(0.),
-            failed: None,
+        Media::Unmade(show.flag("at").and_then(seconds).unwrap_or(0.))
+    }
+
+    pub fn playing(&self) -> bool {
+        match self {
+            Media::Live { playing, .. } => *playing,
+            Media::Unmade(_) | Media::Failed(_) => false,
         }
     }
 
-    /// Takes a change; gives the new `--at` when the command should say it.
-    pub fn act(&mut self, what: &Do, _ui: &InlayUi, cx: &mut App) -> Option<String> {
-        let player = self.player.clone();
-        match *what {
-            Do::Play => {
-                self.playing = !self.playing;
-                let playing = self.playing;
-                if let Some(p) = player {
-                    p.update_props(cx, |v| v.playing = playing);
+    /// Takes a change; gives the new `--at` when the command should say it. Every (state, act) is written out:
+    /// a new act is a new arm here, never a branch elsewhere.
+    pub fn act(&mut self, what: Act, cx: &mut App) -> Option<String> {
+        let Media::Live {
+            player,
+            playing,
+            muted,
+            at,
+            length,
+        } = self
+        else {
+            return match what {
+                // A player that never was can still say why it isn't.
+                Act::Fail(why) => {
+                    *self = Media::Failed(why);
+                    None
                 }
-                return (!playing).then(|| clock(self.at));
+                Act::Play | Act::Seek(_) | Act::Sound | Act::Time(..) | Act::Ended => None,
+            };
+        };
+        match what {
+            Act::Play => {
+                *playing = !*playing;
+                let now = *playing;
+                player.update_props(cx, |v| v.playing = now);
+                (!now).then(|| clock(*at))
             }
-            Do::Seek(t) => {
-                self.at = t;
-                if let Some(p) = player {
-                    p.send_command(VideoPlayerCommand::SeekToSeconds(t), cx);
+            // A scrub press only exists once the length is known (`draw`), so `t` is inside the film.
+            Act::Seek(t) => {
+                *at = t;
+                player.send_command(VideoPlayerCommand::SeekToSeconds(t), cx);
+                Some(clock(t))
+            }
+            Act::Sound => {
+                *muted = !*muted;
+                let now = *muted;
+                player.update_props(cx, |v| v.muted = now);
+                None
+            }
+            // A player may say NaN, infinity or 0 for a stream it can't measure: only a real length is kept.
+            Act::Time(now, long) => {
+                if now.is_finite() {
+                    *at = now.max(0.);
                 }
-                return Some(clock(t));
-            }
-            Do::Sound => {
-                self.muted = !self.muted;
-                let muted = self.muted;
-                if let Some(p) = player {
-                    p.update_props(cx, |v| v.muted = muted);
+                if long.is_finite() && long > 0. {
+                    *length = long;
                 }
+                None
             }
-            Do::Time(at, length) => (self.at, self.length) = (at, length),
-            Do::Fail(ref why) => self.failed = Some(why.clone()),
-            _ => {}
+            // The end stops it where it is; the command already says where it started, so nothing is rewritten.
+            Act::Ended => {
+                *playing = false;
+                None
+            }
+            Act::Fail(why) => {
+                *self = Media::Failed(why);
+                None
+            }
         }
-        None
     }
 
     /// Stops it where it is: it went off screen and doesn't follow.
     pub fn rest(&mut self, cx: &mut App) {
-        if self.playing {
-            self.playing = false;
-            if let Some(p) = &self.player {
-                p.update_props(cx, |v| v.playing = false);
-            }
+        if let Media::Live {
+            player, playing, ..
+        } = self
+            && *playing
+        {
+            *playing = false;
+            player.update_props(cx, |v| v.playing = false);
         }
     }
 
@@ -96,28 +143,26 @@ impl Media {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if self.player.is_some() || self.failed.is_some() {
+        let Media::Unmade(start) = *self else {
             return;
-        }
-        self.muted = ui.muted;
-        self.playing = ui.autoplay;
+        };
         let props = VideoPlayer::new(show.src.clone())
             .playing(ui.autoplay)
             .volume(ui.volume)
             .muted(ui.muted)
             .looping(ui.looping)
             .seconds_between_time_updates(ui.tick);
-        match NativeObject::new(props, window, cx) {
+        *self = match NativeObject::new(props, window, cx) {
             Ok(player) => {
-                let (pane, start, weak) = (pane.clone(), self.start, player.downgrade());
+                let (pane, weak) = (pane.clone(), player.downgrade());
                 // Ready once: go to `--at` (or the start), which shows the first frame and the length before play.
                 let sought = Rc::new(Cell::new(false));
                 player.on_event(move |e, cx| {
                     let what = match e {
                         VideoPlayerEvent::PlaybackTimeUpdated(t) => {
-                            Do::Time(t.position_seconds, t.duration_seconds)
+                            Act::Time(t.position_seconds, t.duration_seconds)
                         }
-                        VideoPlayerEvent::PlaybackFailed(why) => Do::Fail(why.to_string()),
+                        VideoPlayerEvent::PlaybackFailed(why) => Act::Fail(why.to_string()),
                         VideoPlayerEvent::PlaybackStatusChanged(PlaybackStatus::Ready)
                             if !sought.get() =>
                         {
@@ -127,15 +172,23 @@ impl Media {
                             }
                             return;
                         }
-                        VideoPlayerEvent::PlaybackStatusChanged(PlaybackStatus::Ended) => Do::Play,
+                        VideoPlayerEvent::PlaybackStatusChanged(PlaybackStatus::Ended) => {
+                            Act::Ended
+                        }
                         _ => return,
                     };
-                    let _ = pane.update(cx, |p, cx| p.inlay(id, what, cx));
+                    let _ = pane.update(cx, |p, cx| p.inlay(id, Do::Media(what), cx));
                 });
-                self.player = Some(player);
+                Media::Live {
+                    player,
+                    playing: ui.autoplay,
+                    muted: ui.muted,
+                    at: start,
+                    length: 0.,
+                }
             }
-            Err(e) => self.failed = Some(format!("No player here: {e}")),
-        }
+            Err(e) => Media::Failed(format!("No player here: {e}")),
+        };
     }
 }
 
@@ -160,8 +213,19 @@ pub fn draw(
             .text_color(hsla(r.ink2))
             .child(SharedString::from(s))
     };
-    let picture = match (&m.player, &m.failed) {
-        (_, Some(why)) => div()
+    let (playing, muted, at, length) = match &*m {
+        Media::Live {
+            playing,
+            muted,
+            at,
+            length,
+            ..
+        } => (*playing, *muted, *at, *length),
+        Media::Unmade(start) => (false, ui.muted, *start, 0.),
+        Media::Failed(_) => (false, ui.muted, 0., 0.),
+    };
+    let picture = match &*m {
+        Media::Failed(why) => div()
             .size_full()
             .flex()
             .items_center()
@@ -169,20 +233,23 @@ pub fn draw(
             .text_color(hsla(r.ink3))
             .child(SharedString::from(why.clone()))
             .into_any_element(),
-        (Some(p), None) if film => Inlay::new(
+        Media::Live { player, .. } if film => Inlay::new(
             ("film", id),
-            VideoView::new(p.clone()).fit(VideoFit::Contain),
+            VideoView::new(player.clone()).fit(VideoFit::Contain),
         )
         .placeholder(div().size_full().bg(hsla(r.well)))
         .background_color(hsla(r.well))
         .corner_radii(px(ui.radius))
         .size_full()
         .into_any_element(),
-        _ => div().into_any_element(),
+        // A song has no picture; a player not made yet has none to show.
+        Media::Live { .. } | Media::Unmade(_) => div().into_any_element(),
     };
-    // The scrub: `wave_bars` slices, each a press away from its moment; those played wear the accent.
+    // The scrub: `wave_bars` slices, each a press away from its moment; those played wear the accent. Until the
+    // player says how long it is there is nowhere to go, so the slices take no press.
     let bars = ui.wave_bars.max(1);
-    let done = if m.length > 0. { m.at / m.length } else { 0. };
+    let known = length > 0.;
+    let done = if known { at / length } else { 0. };
     let slices = (0..bars).map(|i| {
         let t = i as f64 / bars as f64;
         div()
@@ -191,8 +258,10 @@ pub fn draw(
             .h_full()
             .flex()
             .items_center()
-            .cursor_pointer()
-            .on_click(tell(pane, id, Do::Seek(t * m.length)))
+            .when(known, |d| {
+                d.cursor_pointer()
+                    .on_click(tell(pane, id, Do::Media(Act::Seek(t * length))))
+            })
             .child(div().w_full().h(px(ui.scrub)).bg(
                 hsla(if t < done { r.accent } else { r.ink3 }).opacity(if t < done {
                     1.
@@ -213,19 +282,19 @@ pub fn draw(
         .backdrop(look.milk(ui.frost))
         .child(button(
             ("play", id),
-            if m.playing { "pause" } else { "play" },
+            if playing { "pause" } else { "play" },
             "Play",
             look,
-            tell(pane, id, Do::Play),
+            tell(pane, id, Do::Media(Act::Play)),
         ))
         .child(div().flex_1().h_full().flex().children(slices))
-        .child(words(format!("{} / {}", clock(m.at), clock(m.length))))
+        .child(words(format!("{} / {}", clock(at), clock(length))))
         .child(button(
             ("sound", id),
-            if m.muted { "mute" } else { "sound" },
+            if muted { "mute" } else { "sound" },
             "Sound",
             look,
-            tell(pane, id, Do::Sound),
+            tell(pane, id, Do::Media(Act::Sound)),
         ));
     div()
         .relative()

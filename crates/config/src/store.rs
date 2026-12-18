@@ -130,16 +130,56 @@ pub fn default_shell() -> String {
         })
 }
 
+/// What a design can't be though every file parses, and the words that refuse it (shown on the setting's row). A row
+/// per rule: add one here, never a check where a value is used.
+const CANNOT: &[(fn(&Design) -> bool, &str)] = &[
+    (|d| d.themes.is_empty(), "at least one theme is needed"),
+    (
+        |d| !(d.ui.grid.is_finite() && d.ui.grid > 0.),
+        "the grid must be more than 0",
+    ),
+    (
+        |d| !d.ui.fit.steps.iter().all(|[_, k]| k.is_finite() && *k > 0.),
+        "every step's size must be more than 0",
+    ),
+    (
+        |d| !(d.ui.fit.least.is_finite() && d.ui.fit.least > 0.),
+        "the smallest size must be more than 0",
+    ),
+    (
+        |d| !(d.ui.fit.most.is_finite() && d.ui.fit.most >= d.ui.fit.least),
+        "the biggest size must be at least the smallest",
+    ),
+];
+
+/// A number past what the design's `f32`s hold: it would turn into infinity there.
+fn too_big(v: &Value) -> bool {
+    match v {
+        Value::Number(n) => n.as_f64().is_some_and(|f| f.abs() > f64::from(f32::MAX)),
+        Value::Array(a) => a.iter().any(too_big),
+        Value::Object(m) => m.values().any(too_big),
+        Value::Null | Value::Bool(_) | Value::String(_) => false,
+    }
+}
+
 fn build(values: &[Value; FILES.len()]) -> Result<Design, serde_json::Error> {
+    use serde::de::Error as _;
+    if values.iter().any(too_big) {
+        return Err(serde_json::Error::custom("a number too large"));
+    }
     let [themes, ui, commands, trust, icons, shell] = values.clone();
-    Ok(Design {
+    let design = Design {
         themes: serde_json::from_value(themes)?,
         ui: serde_json::from_value(ui)?,
         commands: serde_json::from_value(commands)?,
         trust: serde_json::from_value(trust)?,
         icons: serde_json::from_value(icons)?,
         shell: serde_json::from_value(shell)?,
-    })
+    };
+    match CANNOT.iter().find(|(cannot, _)| cannot(&design)) {
+        Some((_, why)) => Err(serde_json::Error::custom(why)),
+        None => Ok(design),
+    }
 }
 
 impl Store {

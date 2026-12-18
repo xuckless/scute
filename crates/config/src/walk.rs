@@ -80,6 +80,57 @@ pub struct Settings {
     pub first: Vec<String>,
     /// What the first start offers, all of it off until turned on.
     pub choices: Vec<Choices>,
+    /// The welcome the first start opens on.
+    pub welcome: Welcome,
+}
+
+/// The welcome: a few steps in order, each one screen, and the words on its buttons. Every word a person reads in it
+/// is here.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Welcome {
+    pub next: String,
+    pub back: String,
+    pub skip: String,
+    /// What Next says on the last step.
+    pub done: String,
+    pub steps: Vec<Step>,
+}
+
+impl Welcome {
+    /// The steps' ids in order: the welcome moves by id, never by place.
+    pub fn ids(&self) -> Vec<String> {
+        self.steps.iter().map(|s| s.id.clone()).collect()
+    }
+}
+
+/// One step of the welcome.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Step {
+    pub id: String,
+    /// Its short name in the row of steps.
+    pub name: String,
+    pub icon: String,
+    pub title: String,
+    /// One plain line under the title.
+    pub about: String,
+    #[serde(flatten)]
+    pub body: Body,
+}
+
+/// What a step shows under its title, with what that needs.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Body {
+    /// The app's mark.
+    Hello,
+    /// These settings' rows, as the pane draws them.
+    Rows { rows: Vec<String> },
+    /// These Recommendations, by tool name.
+    Tools { tools: Vec<String> },
+    /// Recommendations' agents row.
+    Agents,
+    /// Your choices.
+    Choices,
 }
 
 /// Choices that belong together, under one switch.

@@ -7,35 +7,8 @@ use parallax::gpui::Keystroke;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
     Commands,
-    /// The query becomes tab `.0`'s name.
-    Rename(usize),
     /// Folders to go to; the query may be a path of its own.
     Folder,
-}
-
-/// What the keys are typing into, when not the terminal.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Typing {
-    /// The palette: its step, its query and the lit row.
-    Palette {
-        step: Step,
-        query: String,
-        lit: usize,
-    },
-    /// A tab's new name, typed in place.
-    Rename { tab: usize, text: String },
-    /// The activity menu's filter.
-    Filter { query: String },
-}
-
-impl Typing {
-    pub fn text(&mut self) -> &mut String {
-        match self {
-            Typing::Palette { query, .. } => query,
-            Typing::Rename { text, .. } => text,
-            Typing::Filter { query } => query,
-        }
-    }
 }
 
 /// Puts a typed character into `text`; true when the key was one (no Ctrl, Alt or Cmd held).

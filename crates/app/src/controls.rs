@@ -1,27 +1,18 @@
-//! Our own controls for the settings pane, built from primitives in the menus' vocabulary: the 4 px grid, squircles,
+//! Our own controls for the settings pane, built from primitives in the menus' vocabulary: the look's grid, squircles,
 //! washes of ink for hover, the `well` ground for values. Each takes what it shows and hands changes back.
 
 use crate::look::{Look, hsla};
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
-    AnyElement, App, Bounds, CornerShape, Div, ElementId, Hsla, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, PathBuilder, Pixels, Point, Role,
-    Stateful, StatefulInteractiveElement, Styled, Window, canvas, div, linear_color_stop,
-    linear_gradient, point, px,
+    AnyElement, App, Bounds, CornerShape, Div, ElementId, FontWeight, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, PathBuilder, Pixels,
+    Point, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, canvas, div,
+    linear_color_stop, linear_gradient, point, px,
 };
 use parallax::icons::icon;
 use seesaw_config::Rgb;
 use std::cell::Cell;
 use std::rc::Rc;
-
-pub const fn g(n: f32) -> Pixels {
-    px(4. * n)
-}
-
-/// A wash of ink: hovers and quiet grounds, a little stronger on a light theme.
-pub fn wash(look: &Look, a: f32) -> Hsla {
-    hsla(look.roles.ink).opacity(if look.light { a * 1.6 } else { a })
-}
 
 /// A glyph button, as the pane header's: an icon in a square that washes under the pointer.
 pub fn glyph(
@@ -34,15 +25,15 @@ pub fn glyph(
     div()
         .id(id)
         .flex_none()
-        .size(g(7.))
+        .size(look.g(7.))
         .flex()
         .items_center()
         .justify_center()
-        .rounded(g(2.))
+        .rounded(look.g(2.))
         .corner_shape(CornerShape::Continuous)
         .cursor_pointer()
-        .hover(|d| d.bg(wash(look, 0.08)))
-        .active(|d| d.bg(wash(look, 0.14)))
+        .hover(|d| d.bg(look.wash(0.08)))
+        .active(|d| d.bg(look.wash(0.14)))
         .role(Role::Button)
         .aria_label(label)
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -59,17 +50,50 @@ pub fn well(id: impl Into<ElementId>, look: &Look) -> Stateful<Div> {
         .id(id)
         .relative()
         .flex_none()
-        .h(g(7.))
-        .px(g(2.))
+        .h(look.g(7.))
+        .px(look.g(2.))
         .flex()
         .items_center()
-        .gap(g(1.5))
-        .rounded(g(2.))
+        .gap(look.g(1.5))
+        .rounded(look.g(2.))
         .corner_shape(CornerShape::Continuous)
         .bg(hsla(look.roles.well))
         .text_color(hsla(look.roles.ink))
         .cursor_pointer()
-        .hover(|d| d.bg(hsla(look.roles.well).blend(wash(look, 0.06))))
+        .hover(|d| d.bg(hsla(look.roles.well).blend(look.wash(0.06))))
+}
+
+/// A button of words on the well: the main one in the accent, the others quieter. The caller adds what a press does.
+pub fn button(id: impl Into<ElementId>, look: &Look, label: String, main: bool) -> Stateful<Div> {
+    let r = &look.roles;
+    well(id, look)
+        .role(Role::Button)
+        .aria_label(SharedString::from(label.clone()))
+        .text_color(hsla(if main { r.accent } else { r.ink2 }))
+        .when(main, |d| d.font_weight(FontWeight::MEDIUM))
+        .child(label)
+}
+
+/// A button of words with no ground, as a menu row's: a wash under the pointer. The caller adds what a press does.
+pub fn plain(id: impl Into<ElementId>, look: &Look, label: String, main: bool) -> Stateful<Div> {
+    let (r, m) = (&look.roles, &look.ui.menu);
+    div()
+        .id(id)
+        .flex_none()
+        .h(look.g(m.row))
+        .px(look.g(m.pad_x))
+        .flex()
+        .items_center()
+        .rounded(look.g(m.radius))
+        .corner_shape(CornerShape::Continuous)
+        .cursor_pointer()
+        .hover(|d| d.bg(look.wash(m.hover)))
+        .active(|d| d.bg(look.wash(m.press)))
+        .role(Role::Button)
+        .aria_label(SharedString::from(label.clone()))
+        .text_color(hsla(if main { r.accent } else { r.ink2 }))
+        .when(main, |d| d.font_weight(FontWeight::MEDIUM))
+        .child(label)
 }
 
 /// A switch: a track that fills with the accent, and a knob that slides.
@@ -83,9 +107,9 @@ pub fn switch(
     div()
         .id(id)
         .flex_none()
-        .w(g(9.))
-        .h(g(5.))
-        .p(px(2.))
+        .w(look.g(9.))
+        .h(look.g(5.))
+        .p(look.g(1.))
         .flex()
         .when(on, |d| d.justify_end())
         .rounded_full()
@@ -96,7 +120,7 @@ pub fn switch(
             cx.stop_propagation();
             set(!on, window, cx)
         })
-        .child(div().size(g(4.) - px(4.)).rounded_full().bg(if on {
+        .child(div().size(look.g(3.)).rounded_full().bg(if on {
             hsla(r.on_accent)
         } else {
             hsla(r.ink3)
@@ -112,8 +136,8 @@ pub fn swatch(look: &Look, c: Rgb, side: Pixels) -> Div {
         .rounded(side * 0.3)
         .corner_shape(CornerShape::Continuous)
         .bg(hsla(c))
-        .border_1()
-        .border_color(wash(look, 0.12))
+        .border(look.px(1.))
+        .border_color(look.wash(0.12))
 }
 
 /// A cubic Bézier `[x1, y1, x2, y2]` drawn as its curve from (0, 0) to (1, 1), with its handles.
@@ -126,8 +150,10 @@ pub fn curve(
     let (ink, accent, faint) = (
         hsla(look.roles.ink2),
         hsla(look.roles.accent),
-        wash(look, 0.2),
+        look.wash(0.2),
     );
+    // The handles' hairline, the curve's stroke and the handles' knobs, on the look's grid.
+    let (hair, stroke, side) = (look.px(1.), look.g(0.375), look.g(2.));
     canvas(
         move |bounds, _, _| {
             seen.set(bounds);
@@ -141,20 +167,20 @@ pub fn curve(
                 )
             };
             let (from, to, a, c) = (at(0., 0.), at(1., 1.), at(b[0], b[1]), at(b[2], b[3]));
-            let line = |p: Point<Pixels>, q: Point<Pixels>, width: f32| {
-                let mut path = PathBuilder::stroke(px(width));
+            let line = |p: Point<Pixels>, q: Point<Pixels>, width: Pixels| {
+                let mut path = PathBuilder::stroke(width);
                 path.move_to(p);
                 path.line_to(q);
                 path.build().ok()
             };
             if handles {
                 for (p, q) in [(from, a), (to, c)] {
-                    if let Some(path) = line(p, q, 1.) {
+                    if let Some(path) = line(p, q, hair) {
                         window.paint_path(path, faint);
                     }
                 }
             }
-            let mut path = PathBuilder::stroke(px(1.5));
+            let mut path = PathBuilder::stroke(stroke);
             path.move_to(from);
             path.cubic_bezier_to(to, a, c);
             if let Ok(path) = path.build() {
@@ -162,7 +188,6 @@ pub fn curve(
             }
             if handles {
                 for p in [a, c] {
-                    let side = px(8.);
                     window.paint_quad(
                         parallax::gpui::fill(
                             Bounds::new(
@@ -222,6 +247,7 @@ pub fn pad(
 /// The colour picker's two surfaces: saturation across and value up for the hue, and the hue strip under it.
 /// `pick` gets the new (hue 0..360, saturation 0..1, value 0..1).
 pub fn picker(
+    look: &Look,
     hsv: [f32; 3],
     pick: impl Fn([f32; 3], &mut Window, &mut App) + 'static,
 ) -> AnyElement {
@@ -242,11 +268,11 @@ pub fn picker(
             .absolute()
             .left(parallax::gpui::relative(x))
             .top(parallax::gpui::relative(y))
-            .ml(-g(1.5))
-            .mt(-g(1.5))
-            .size(g(3.))
+            .ml(-look.g(1.5))
+            .mt(-look.g(1.5))
+            .size(look.g(3.))
             .rounded_full()
-            .border_2()
+            .border(look.px(2.))
             .border_color(parallax::gpui::white())
     };
     let sv = {
@@ -256,9 +282,9 @@ pub fn picker(
             pick([h, x, y], window, cx)
         })
     }
-    .h(g(30.))
+    .h(look.g(30.))
     .w_full()
-    .rounded(g(2.))
+    .rounded(look.g(2.))
     .corner_shape(CornerShape::Continuous)
     .overflow_hidden()
     .bg(hue(h))
@@ -290,20 +316,20 @@ pub fn picker(
             pick([x * 360., s, v], window, cx)
         })
     }
-    .h(g(4.))
+    .h(look.g(4.))
     .w_full()
     .flex()
-    .rounded(g(1.))
+    .rounded(look.g(1.))
     .corner_shape(CornerShape::Continuous)
     .overflow_hidden()
     .children(spans)
     .child(measure(strip))
     .child(knob(h / 360., 0.5));
     div()
-        .w(g(64.))
+        .w(look.g(64.))
         .flex()
         .flex_col()
-        .gap(g(2.))
+        .gap(look.g(2.))
         .child(sv)
         .child(bar)
         .into_any_element()

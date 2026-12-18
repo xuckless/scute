@@ -14,6 +14,8 @@ use std::rc::Rc;
 /// An open find bar: its field and where the search is.
 pub struct Find {
     pub field: Entity<Field>,
+    /// The field's news, heard for as long as the bar is open.
+    pub _events: parallax::gpui::Subscription,
     /// What is being looked for, as last searched.
     pub needle: String,
     /// The match picked (1 is the newest) and how many there are.
@@ -37,7 +39,7 @@ pub fn bar(
     // The menu's sizes, frost and washes (`ui.menu`): the bar is a one-row menu.
     let (r, m) = (&look.roles, &look.ui.menu);
     let g = |n: f32| look.g(n);
-    let size = px(look.ui.kind.size);
+    let size = look.text();
     let act = Rc::new(act);
     let count: SharedString = match (find.at, find.total) {
         (_, 0) if find.needle.is_empty() => "".into(),
@@ -87,7 +89,7 @@ pub fn bar(
             div()
                 .flex_none()
                 .px(g(m.pad))
-                .text_size(size - px(m.smaller))
+                .text_size(look.small())
                 .text_color(hsla(r.ink3))
                 .child(count),
         )

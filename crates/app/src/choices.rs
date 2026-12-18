@@ -1,11 +1,11 @@
 //! Your choices: what Seesaw may ask about and what closing does, in plain words, everything off until it is turned on.
-//! The first start opens here; it stays in the settings for good. What each choice sets is data (`settings.json`
+//! The welcome's last step draws them; they stay in the settings for good. What each choice sets is data (`settings.json`
 //! `choices`).
 
-use crate::controls::{g, switch, wash};
+use crate::controls::switch;
 use crate::live;
 use crate::look::{Look, hsla};
-use parallax::gpui::{AnyElement, App, CornerShape, FontWeight, SharedString, div, px};
+use parallax::gpui::{AnyElement, App, CornerShape, FontWeight, SharedString, div};
 use parallax::icons::icon;
 use parallax::prelude::*;
 use seesaw_config::walk::{Choice, Choices};
@@ -40,15 +40,15 @@ pub fn rows(
     let row = |id: String| {
         div()
             .id(SharedString::from(id))
-            .px(g(3.))
-            .py(g(1.5))
+            .px(look.g(3.))
+            .py(look.g(1.5))
             .flex()
             .items_center()
-            .gap(g(2.))
-            .rounded(g(2.))
+            .gap(look.g(2.))
+            .rounded(look.g(2.))
             .corner_shape(CornerShape::Continuous)
             .cursor_pointer()
-            .hover(|d| d.bg(wash(look, 0.04)))
+            .hover(|d| d.bg(look.wash(0.04)))
     };
     let mut out = Vec::new();
     for group in groups {
@@ -85,7 +85,7 @@ pub fn rows(
             let (whole, knob) = (c.clone(), c.clone());
             out.push(
                 row(format!("choice {}", c.name))
-                    .pl(g(7.))
+                    .pl(look.g(7.))
                     .items_start()
                     .on_click(move |_, _, cx| turn(&whole, !is, cx))
                     .child(switch(
@@ -96,14 +96,14 @@ pub fn rows(
                     ))
                     .child(
                         div()
-                            .max_w(g(130.))
+                            .max_w(look.g(130.))
                             .flex()
                             .flex_col()
                             .text_color(hsla(r.ink))
                             .child(c.name.clone())
                             .child(
                                 div()
-                                    .text_size(px(look.ui.kind.size))
+                                    .text_size(look.text())
                                     .text_color(hsla(r.ink2))
                                     .child(c.about.clone()),
                             ),

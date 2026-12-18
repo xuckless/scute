@@ -18,7 +18,7 @@ pub const DEFAULT_ICONS: &str = include_str!("../../../data/icons.json");
 pub const DEFAULT_SHELL: &str = include_str!("../../../data/shell.json");
 
 /// A colour written as `#RRGGBB`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rgb(pub [u8; 3]);
 
 impl Rgb {
@@ -121,8 +121,9 @@ pub fn legible(c: Rgb, on: Rgb, ink: Rgb, want: f64, walk: f64) -> Rgb {
     out
 }
 
-/// One theme: nine colours. Everything else is derived.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// One theme: nine colours. Everything else is derived. The default (all black) is only a floor for a design that
+/// somehow holds no theme; the store refuses one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Theme {
     pub name: String,
     pub ground: Rgb,
@@ -343,6 +344,7 @@ pub struct Ui {
     pub activity: Activity,
     pub splits: Splits,
     pub notify: Notify,
+    pub toast: ToastUi,
     pub restore: Restore,
     pub settings: SettingsUi,
     pub scroll: Scroll,
@@ -356,6 +358,8 @@ pub struct Ui {
     pub keys: BTreeMap<String, Keys>,
     /// The grid every gap, inset and size of the chrome sits on, logical px.
     pub grid: f32,
+    /// How big the chrome is drawn for the screen it is on, and when a window counts as tight or wide.
+    pub fit: FitUi,
     pub window: WindowUi,
     pub bar: Bar,
     pub menu: MenuUi,
@@ -399,6 +403,20 @@ pub struct ActionLook {
     pub icon: String,
 }
 
+/// The chrome's size for the screen (`look::fit`) and the window's room (`look::room`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FitUi {
+    /// Each step: a screen at least this wide (logical px) draws the chrome this many times its designed size. The
+    /// widest step the screen reaches wins; a screen no step reaches is drawn as designed.
+    pub steps: Vec<[f32; 2]>,
+    /// The chrome is never drawn smaller or bigger than this many times its designed size.
+    pub least: f32,
+    pub most: f32,
+    /// A window narrower than this many grid units is tight; wider than `wide`, wide.
+    pub tight: f32,
+    pub wide: f32,
+}
+
 /// The window itself.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WindowUi {
@@ -411,6 +429,29 @@ pub struct WindowUi {
     pub opacity: f32,
     /// Blur the desktop behind a see-through frame, where the compositor can.
     pub blur: bool,
+    /// The smallest the window may be made, wide and high (grid).
+    pub least: [f32; 2],
+    /// macOS's own window buttons, which the bar makes room for.
+    pub lights: Lights,
+    /// The system menu bar's own words (macOS, Windows); the rest are the actions' labels.
+    pub words: WindowWords,
+}
+
+/// macOS's traffic lights as the system draws them (14 wide and 9 apart since macOS 26; 12 and 8 before), logical px: a button's side, the space between two, and the
+/// room left after the third before the bar's own buttons. They sit at the bar's inset, centred in its height.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Lights {
+    pub size: f32,
+    pub gap: f32,
+    pub after: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WindowWords {
+    /// The first menu on macOS, named after the app.
+    pub app: String,
+    pub services: String,
+    pub quit: String,
 }
 
 /// One bar button: an action to run or a menu to open, its icon and what it's called.
@@ -466,8 +507,13 @@ pub struct Place {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsUi {
-    /// How wide the names' column is (grid): the controls start right after it.
+    /// How wide the names' column is (grid): the controls start right after it; narrower in a tight window.
     pub label: f32,
+    pub label_tight: f32,
+    /// The welcome's column at most (grid): narrower when the window is.
+    pub welcome_width: f32,
+    /// The app's mark on the welcome's first step (grid).
+    pub welcome_mark: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -690,7 +736,8 @@ impl Programs {
             .find(|p| p.runs(command))
             .unwrap_or(&self.shell)
     }
-    fn knows(&self, command: &str) -> bool {
+    /// Whether `command` is a program we have a row for (not just some shell or script).
+    pub fn knows(&self, command: &str) -> bool {
         self.known.iter().chain(marks()).any(|p| p.runs(command))
     }
     /// A word as a command: its file name, lower case, without `.exe`, then without a script's extension or a version
@@ -728,14 +775,16 @@ impl Programs {
             let word = self.word(w);
             let has = |list: &[String]| list.contains(&word);
             let inside = matches!(at, Reading::Runner(_));
-            if has(&self.skip) && !inside {
-                at = Reading::Skipped(match at {
-                    Reading::Skipped(first) => first,
-                    _ => None,
-                });
+            // Inside a runner its own verbs (`npm exec`) and the words that step aside are passed over, the runner kept:
+            // `sh /usr/bin/command claude` is the `command` script some systems ship, running claude.
+            if inside && (has(&self.verbs) || has(&self.skip)) {
                 continue;
             }
-            if inside && has(&self.verbs) {
+            if has(&self.skip) {
+                at = Reading::Skipped(match at {
+                    Reading::Skipped(first) => first,
+                    Reading::Start | Reading::Runner(_) => None,
+                });
                 continue;
             }
             if has(&self.runners) {
@@ -823,6 +872,31 @@ pub struct Splits {
     pub step: f32,
     /// The smallest share of its run a pane may be dragged or keyed down to.
     pub least: f32,
+}
+
+/// The short word that something happened ("Copied"), in a corner of the window.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToastUi {
+    /// How long it shows, ms.
+    pub ms: u64,
+    pub corner: Corner,
+    /// The widest it gets (grid); longer words are cut with an ellipsis.
+    pub width: f32,
+    /// Between it and the window's edge (grid).
+    pub margin: f32,
+    /// What it says, by what happened; a word left out is never said.
+    pub words: std::collections::BTreeMap<String, String>,
+}
+
+/// A corner of the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
 }
 
 /// What the window tells you when you aren't looking.
@@ -1305,8 +1379,9 @@ pub struct Tabs {
     pub side_height: f32,
     /// The widest a tab along the top gets.
     pub max_width: f32,
-    /// The narrowest; past it the row scrolls.
+    /// The narrowest; past it the row scrolls. In a tight window a tab may narrow to `min_width_tight`.
     pub min_width: f32,
+    pub min_width_tight: f32,
     /// A tab's inset, left and right, along the top and down the side.
     pub pad: [f32; 2],
     pub side_pad: [f32; 2],
@@ -1593,6 +1668,8 @@ pub struct ShellKit {
     pub tools: Vec<Tool>,
     /// The Recommendations section, top to bottom; "Set up all" installs every one.
     pub recommend: Vec<Recommend>,
+    /// Recommendations' row for agents (the welcome's agents step).
+    pub agents: AgentsRow,
     /// Path links open in skink instead of the system's app.
     pub open_files_in_skink: bool,
 }
@@ -1605,6 +1682,16 @@ pub struct Recommend {
     pub name: String,
     pub icon: String,
     pub help: String,
+}
+
+/// Recommendations' row for agents: what it's called, its icon and hover help, and what it says set up or not.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AgentsRow {
+    pub name: String,
+    pub icon: String,
+    pub help: String,
+    pub on: String,
+    pub off: String,
 }
 
 /// The words on the first-connect row. `{found}` and `{shell}` are filled in.

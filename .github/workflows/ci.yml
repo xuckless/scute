@@ -44,6 +44,11 @@ jobs:
         with:
           version: ${{ env.ZIG_VERSION }}
 
+      # The runner's disk filled during the release build: its preinstalled SDKs, which nothing here uses, go first.
+      - name: Free disk space
+        if: matrix.name == 'linux'
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+
       - name: Linux libraries
         if: matrix.name == 'linux'
         run: |

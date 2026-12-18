@@ -86,7 +86,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .enable_all()
         .build()?;
     rt.block_on(async {
-        let got = remote.download("/tmp/lane-rex-probe.txt").await;
+        let got = remote.download("/tmp/lane-rex-probe.txt", 1 << 20).await;
         println!(
             "download: {:?}",
             got.map(|b| String::from_utf8_lossy(&b).into_owned())

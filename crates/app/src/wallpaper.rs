@@ -130,10 +130,12 @@ pub fn shelf(look: &Look) -> AnyElement {
     let side = look.g(w.shelf);
     let why = match shown(w) {
         Shown::Broken(why) => Some(why),
-        _ if w.source == Source::Picture && moving(Path::new(&w.file)) && !player() => {
+        Shown::Field | Shown::Picture(..) | Shown::Film(..)
+            if w.source == Source::Picture && needs_player(Path::new(&w.file)) && !player() =>
+        {
             Some(w.no_player.clone())
         }
-        _ => None,
+        Shown::Field | Shown::Picture(..) | Shown::Film(..) => None,
     };
     let chosen = (w.source == Source::Picture).then(|| PathBuf::from(&w.file));
     let thumbs = pictures().into_iter().filter_map(|p| Some((thumb(&p)?, p)));
@@ -153,7 +155,7 @@ pub fn shelf(look: &Look) -> AnyElement {
                 .rounded(look.g(2.))
                 .corner_shape(CornerShape::Continuous)
                 .overflow_hidden()
-                .when(on, |d| d.border_1().border_color(hsla(r.accent)))
+                .when(on, |d| d.border(look.px(1.)).border_color(hsla(r.accent)))
                 .child(img(small).size_full().object_fit(ObjectFit::Cover))
                 .on_click(move |_, _, cx| show(Some(&shows), cx))
                 .on_mouse_down(MouseButton::Right, move |_, _, cx| {
@@ -307,6 +309,15 @@ fn moving(p: &Path) -> bool {
         .is_some_and(|s| s.ends_with(".moving"))
 }
 
+/// Whether a moving picture plays through ffmpeg (`Player`). An animated WebP is drawn by GPUI itself (ffmpeg has
+/// no decoder for it), so it needs none. The one answer both the frame and the shelf's words use.
+fn needs_player(p: &Path) -> bool {
+    moving(p)
+        && !p
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("webp"))
+}
+
 /// The still of a moving picture.
 fn still(p: &Path) -> Option<PathBuf> {
     let stem = p.file_stem()?.to_str()?.trim_end_matches(".moving");
@@ -322,9 +333,7 @@ pub fn shown(w: &Wallpaper) -> Shown {
         return Shown::Field;
     }
     let file = PathBuf::from(&w.file);
-    // An animated WebP is drawn by GPUI itself: ffmpeg has no decoder for it.
-    let webp = file.extension().is_some_and(|e| e == "webp");
-    let film = (w.motion && moving(&file) && !webp && player()).then(|| file.clone());
+    let film = (w.motion && needs_player(&file) && player()).then(|| file.clone());
     let file = match moving(&file) && (film.is_some() || !w.motion) {
         true => still(&file).unwrap_or(file),
         false => file,
@@ -365,79 +374,107 @@ pub fn import(from: &Path, w: &Wallpaper) -> Result<PathBuf, String> {
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_lowercase();
-    // A film: converted once to H.264 without sound, at most `film_most`; the original where that fails.
-    let film = w.films.contains(&ext).then(|| {
-        let most = w.film_most;
-        let scale = format!(
-            "scale='min({most},iw)':'min({most},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"
-        );
-        let converted = w.encoders.iter().find_map(|(kind, args)| {
-            let to = dir.join(format!("{stem}.moving.{kind}"));
-            let done = std::process::Command::new("ffmpeg")
-                .args(["-v", "error", "-y", "-i"])
-                .arg(from)
-                .args(["-an", "-vf", &scale])
-                .args(args)
-                .arg(&to)
-                .status()
-                .is_ok_and(|s| s.success());
-            if !done {
-                let _ = std::fs::remove_file(&to);
+    // Everything this import writes is named by `stem`. When a step fails, what it wrote goes again, and what was
+    // there before (the same picture, imported earlier) stays.
+    let mine = || -> Vec<PathBuf> {
+        let named = format!("{stem}.");
+        [dir.clone(), dir.join("thumbs")]
+            .iter()
+            .filter_map(|d| std::fs::read_dir(d).ok())
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(&named))
+            })
+            .collect()
+    };
+    let before = mine();
+    let made = (|| -> Result<PathBuf, String> {
+        // A film: converted once to H.264 without sound, at most `film_most`; the original where that fails.
+        let film = w.films.contains(&ext).then(|| {
+            let most = w.film_most;
+            let scale = format!(
+                "scale='min({most},iw)':'min({most},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"
+            );
+            let converted = w.encoders.iter().find_map(|(kind, args)| {
+                let to = dir.join(format!("{stem}.moving.{kind}"));
+                let done = std::process::Command::new("ffmpeg")
+                    .args(["-v", "error", "-y", "-i"])
+                    .arg(from)
+                    .args(["-an", "-vf", &scale])
+                    .args(args)
+                    .arg(&to)
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if !done {
+                    let _ = std::fs::remove_file(&to);
+                }
+                done.then_some(to)
+            });
+            match converted {
+                Some(to) => Ok(to),
+                None => {
+                    let to = dir.join(format!("{stem}.moving.{ext}"));
+                    std::fs::copy(from, &to).map(|_| to).map_err(failed)
+                }
             }
-            done.then_some(to)
         });
-        match converted {
-            Some(to) => Ok(to),
-            None => {
-                let to = dir.join(format!("{stem}.moving.{ext}"));
-                std::fs::copy(from, &to).map(|_| to).map_err(failed)
+        let film = film.transpose()?;
+        let bytes = match film {
+            Some(_) => Vec::new(),
+            None => std::fs::read(from).map_err(failed)?,
+        };
+        // What `image` can't read (AVIF, HEIC, a film's first frame) goes through ffmpeg when there is one.
+        let (mut picture, format) = upright(&bytes).or_else(|why| {
+            let frame = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-i"])
+                .arg(from)
+                .args(["-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "-"])
+                .output()
+                .map_err(|_| why.clone())?;
+            upright(&frame.stdout)
+                .map(|(p, _)| (p, None))
+                .map_err(|_| why)
+        })?;
+        let shown = match format.filter(|f| film.is_none() && animated(*f, &bytes)) {
+            Some(f) => {
+                let ext = f.extensions_str().first().copied().unwrap_or("gif");
+                let path = dir.join(format!("{stem}.moving.{ext}"));
+                std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+                Some(path)
+            }
+            None => None,
+        };
+        if picture.width().max(picture.height()) > w.most {
+            picture = picture.resize(w.most, w.most, image::imageops::FilterType::Lanczos3);
+        }
+        let see_through = picture.color().has_alpha();
+        let still = dir.join(format!(
+            "{stem}.{}",
+            if see_through { "png" } else { "jpg" }
+        ));
+        save(&picture, &still, see_through, w.quality)?;
+        let small = picture.thumbnail(w.thumb, w.thumb);
+        let thumbs = dir.join("thumbs").join(format!("{stem}.jpg"));
+        save(
+            &DynamicImage::ImageRgb8(small.to_rgb8()),
+            &thumbs,
+            false,
+            w.quality,
+        )?;
+        Ok(film.or(shown).unwrap_or(still))
+    })();
+    if made.is_err() {
+        for f in mine().into_iter().filter(|f| !before.contains(f)) {
+            if let Err(e) = std::fs::remove_file(&f) {
+                log::warn!("wallpaper: cannot clear {}: {e}", f.display());
             }
         }
-    });
-    let film = film.transpose()?;
-    let bytes = match film {
-        Some(_) => Vec::new(),
-        None => std::fs::read(from).map_err(failed)?,
-    };
-    // What `image` can't read (AVIF, HEIC, a film's first frame) goes through ffmpeg when there is one.
-    let (mut picture, format) = upright(&bytes).or_else(|why| {
-        let frame = std::process::Command::new("ffmpeg")
-            .args(["-v", "error", "-i"])
-            .arg(from)
-            .args(["-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "-"])
-            .output()
-            .map_err(|_| why.clone())?;
-        upright(&frame.stdout)
-            .map(|(p, _)| (p, None))
-            .map_err(|_| why)
-    })?;
-    let shown = match format.filter(|f| film.is_none() && animated(*f, &bytes)) {
-        Some(f) => {
-            let ext = f.extensions_str().first().copied().unwrap_or("gif");
-            let path = dir.join(format!("{stem}.moving.{ext}"));
-            std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
-            Some(path)
-        }
-        None => None,
-    };
-    if picture.width().max(picture.height()) > w.most {
-        picture = picture.resize(w.most, w.most, image::imageops::FilterType::Lanczos3);
     }
-    let see_through = picture.color().has_alpha();
-    let still = dir.join(format!(
-        "{stem}.{}",
-        if see_through { "png" } else { "jpg" }
-    ));
-    save(&picture, &still, see_through, w.quality)?;
-    let small = picture.thumbnail(w.thumb, w.thumb);
-    let thumbs = dir.join("thumbs").join(format!("{stem}.jpg"));
-    save(
-        &DynamicImage::ImageRgb8(small.to_rgb8()),
-        &thumbs,
-        false,
-        w.quality,
-    )?;
-    Ok(film.or(shown).unwrap_or(still))
+    made
 }
 
 /// A picture's first frame turned as its EXIF says, and the format it came in.
@@ -483,6 +520,11 @@ fn save(picture: &DynamicImage, to: &Path, see_through: bool, quality: u8) -> Re
     done.map_err(|e| format!("{}: {e}", to.display()))
 }
 
+/// The least a tile is drawn at, on its shorter side, in device px: a tinier picture is scaled up to it, so a 1x1
+/// picture can't fill the window with millions of tiles. Pictures this size and up tile pixel for pixel, as ever. (A constant
+/// until `ui.json` `wallpaper` gains a field for it: that file and its serde struct are edited elsewhere.)
+const LEAST_TILE: f32 = 64.;
+
 /// Where the picture lies in a window of `area` (logical px) at `scale` device px per logical px: one place, or the
 /// tiles of `Fit::Tile`.
 pub fn place(
@@ -496,11 +538,13 @@ pub fn place(
     let k = match w.fit {
         Fit::Cover => (aw / pw).max(ah / ph),
         Fit::Contain => (aw / pw).min(ah / ph),
-        Fit::Tile | Fit::Centre => 1. / scale.max(1.),
+        Fit::Tile => (LEAST_TILE / pw.min(ph)).max(1.) / scale.max(1.),
+        Fit::Centre => 1. / scale.max(1.),
     };
     let (sw, sh) = (pw * k, ph * k);
     let one = |x: f32, y: f32| Bounds::new(point(px(x), px(y)), size(px(sw), px(sh)));
     if w.fit == Fit::Tile {
+        // Tiles are at least `LEAST_TILE` on a side, so their count is bounded by the window's size.
         let (across, down) = ((aw / sw).ceil() as usize, (ah / sh).ceil() as usize);
         return (0..down)
             .flat_map(|j| (0..across).map(move |i| (i, j)))
@@ -606,6 +650,31 @@ mod tests {
                 [150., 100.],
                 1.,
                 &[[0., 0., 150., 100.], [150., 0., 150., 100.]],
+            ),
+            // A 1x1 picture tiles at the least tile size, not 20 000 times.
+            (
+                Fit::Tile,
+                [0.5, 0.5],
+                [1., 1.],
+                1.,
+                &[
+                    [0., 0., 64., 64.],
+                    [64., 0., 64., 64.],
+                    [128., 0., 64., 64.],
+                    [192., 0., 64., 64.],
+                    [0., 64., 64., 64.],
+                    [64., 64., 64., 64.],
+                    [128., 64., 64., 64.],
+                    [192., 64., 64., 64.],
+                ],
+            ),
+            // A thin strip keeps its shape: its short side reaches the least.
+            (
+                Fit::Tile,
+                [0.5, 0.5],
+                [400., 2.],
+                1.,
+                &[[0., 0., 12800., 64.], [0., 64., 12800., 64.]],
             ),
         ];
         for (fit, position, [pw, ph], scale, want) in rows {
