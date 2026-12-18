@@ -77,7 +77,14 @@ impl Media {
                     *self = Media::Failed(why);
                     None
                 }
-                Act::Play | Act::Seek(_) | Act::Sound | Act::Time(..) | Act::Ended => None,
+                // Play on a failure is the retry: back to unmade, made again at the next draw.
+                Act::Play => {
+                    if matches!(self, Media::Failed(_)) {
+                        *self = Media::Unmade(0.);
+                    }
+                    None
+                }
+                Act::Seek(_) | Act::Sound | Act::Time(..) | Act::Ended => None,
             };
         };
         match what {

@@ -828,7 +828,26 @@ async fn setup(
         On::Block(b) => Some(b.as_str()).filter(|b| blocks(&view).contains(*b)),
         On::Focused | On::Fresh => focused,
     }
-    .map(str::to_owned)
+    .map(str::to_owned);
+    // An existing session whose last terminal closed has no block to focus: give it a window.
+    // (An asked-for block, `On::Block`, is never invented.)
+    let block = match block {
+        Some(b) => Some(b),
+        None if matches!(on, On::Focused | On::Fresh) => {
+            let made = link
+                .call(
+                    "session.new_window",
+                    json!({"session_id": session, "layout": {"block": {"flavor": SHELL_FLAVOR}}}),
+                )
+                .await?;
+            made["block_ids"]
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+        }
+        None => None,
+    }
     .ok_or_else(|| Error::Protocol("the session has no such terminal".into()))?;
     let at = Block { session, block };
     link.call(

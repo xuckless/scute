@@ -846,7 +846,15 @@ impl Seesaw {
                 let body = n.finished.replace("{}", &took.as_secs().to_string());
                 tell(id, &name, &body, None, cx)
             }
-            _ => {}
+            // The rest reach here only to be left alone (the guarded rows above declined, or the
+            // variant is window business, routed in `wire`, never told).
+            PaneEvent::Bell
+            | PaneEvent::Notify { .. }
+            | PaneEvent::Finished(_)
+            | PaneEvent::Progress(_)
+            | PaneEvent::Run(_)
+            | PaneEvent::Action(_)
+            | PaneEvent::Ended => {}
         }
         cx.notify()
     }
