@@ -302,8 +302,9 @@ pub fn reach(endpoint: &str, wait_ms: u64) -> Result<PathBuf, Error> {
     .spawn()?;
     // Forwards are owned: kept here (reaped when found dead, replaced when dead), never dropped
     // mid-flight to zombify or outlive the app unnoticed.
-    static FORWARDS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, std::process::Child>>> =
-        std::sync::OnceLock::new();
+    static FORWARDS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<PathBuf, std::process::Child>>,
+    > = std::sync::OnceLock::new();
     let forwards = FORWARDS.get_or_init(std::sync::Mutex::default);
     {
         let mut forwards = forwards.lock().unwrap_or_else(|e| e.into_inner());
@@ -316,9 +317,8 @@ pub fn reach(endpoint: &str, wait_ms: u64) -> Result<PathBuf, Error> {
             let _ = child.wait();
         } else {
             forwards.insert(local.clone(), child);
-            return wait_listen(&local, wait_ms).map_err(|_| {
-                Error::Protocol(format!("ssh to {host} didn't forward Rex in time"))
-            });
+            return wait_listen(&local, wait_ms)
+                .map_err(|_| Error::Protocol(format!("ssh to {host} didn't forward Rex in time")));
         }
     }
     wait_listen(&local, wait_ms)

@@ -689,15 +689,15 @@ impl Term {
     pub fn resize(&mut self, cols: u16, rows: u16, cell_w: u32, cell_h: u32) -> Result<()> {
         // Report only a size the terminal actually took, or queries would echo a fiction.
         let out = self.term.resize(cols, rows, cell_w, cell_h);
-        if out.is_ok() {
-            if let Some(e) = self.effects() {
-                e.size = SizeReportSize {
-                    rows,
-                    columns: cols,
-                    cell_width: cell_w,
-                    cell_height: cell_h,
-                };
-            }
+        if out.is_ok()
+            && let Some(e) = self.effects()
+        {
+            e.size = SizeReportSize {
+                rows,
+                columns: cols,
+                cell_width: cell_w,
+                cell_height: cell_h,
+            };
         }
         out
     }
@@ -1268,7 +1268,9 @@ impl Term {
         // A URI longer than the buffer comes back with the size it needs: retry at that size.
         let n = match r.hyperlink_uri(&mut buf) {
             Ok(n) => n,
-            Err(Error::OutOfSpace { required }) if required > buf.len() && required <= (1 << 20) => {
+            Err(Error::OutOfSpace { required })
+                if required > buf.len() && required <= (1 << 20) =>
+            {
                 buf.resize(required, 0);
                 r.hyperlink_uri(&mut buf).unwrap_or(0)
             }

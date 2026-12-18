@@ -257,7 +257,9 @@ fn plot(t: &Table, show: &Show, look: &Look) -> AnyElement {
                 .y_domain(lo, hi)
                 .grid(n == 0)
                 .x_axis(n == 0)
-                .name(SharedString::from(t.head.get(c).cloned().unwrap_or_default())),
+                .name(SharedString::from(
+                    t.head.get(c).cloned().unwrap_or_default(),
+                )),
         )
     });
     div()

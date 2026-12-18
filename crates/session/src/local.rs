@@ -330,9 +330,11 @@ pub fn open(
                             cols,
                             // u32 math, saturated: u16 products overflow past 65535px panes.
                             pixel_width: (u32::from(cols) * u32::from(cell_w))
-                                .min(u32::from(u16::MAX)) as u16,
+                                .min(u32::from(u16::MAX))
+                                as u16,
                             pixel_height: (u32::from(rows) * u32::from(cell_h))
-                                .min(u32::from(u16::MAX)) as u16,
+                                .min(u32::from(u16::MAX))
+                                as u16,
                         })
                         .is_ok(),
                     // A local shell has no other client to take it back from.

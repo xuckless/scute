@@ -208,7 +208,10 @@ impl Link {
         });
         let drop_mine = |link: &Link| {
             let mut links = lock(links);
-            if links.get(socket).is_some_and(|l| Arc::ptr_eq(&l.0, &link.0)) {
+            if links
+                .get(socket)
+                .is_some_and(|l| Arc::ptr_eq(&l.0, &link.0))
+            {
                 links.remove(socket);
             }
         };
@@ -610,10 +613,7 @@ impl Link {
                     let mut status = None;
                     loop {
                         let msg = tokio::select! {
-                            m = tokio::time::timeout(silence, ws.next()) => match m {
-                                Ok(m) => m,
-                                Err(_) => None,
-                            },
+                            m = tokio::time::timeout(silence, ws.next()) => m.ok().flatten(),
                             _ = out.closed() => {
                                 dropped = true;
                                 None
@@ -763,14 +763,12 @@ impl Link {
     async fn fire(&self, at: &Block, method: &str, args: Value) {
         let payload = json!({"session_id": at.session, "block_id": at.block, "args": args});
         match self.ask(method, payload) {
-            Ok(answer) => {
-                match tokio::time::timeout(Duration::from_secs(30), answer).await {
-                    Ok(Ok(Ok(_))) => {}
-                    Ok(Ok(Err(e))) => log::warn!("Rex input failed: {e}"),
-                    Ok(Err(_)) => log::warn!("Rex input failed: connection closed"),
-                    Err(_) => log::warn!("Rex input failed: no answer in time"),
-                }
-            }
+            Ok(answer) => match tokio::time::timeout(Duration::from_secs(30), answer).await {
+                Ok(Ok(Ok(_))) => {}
+                Ok(Ok(Err(e))) => log::warn!("Rex input failed: {e}"),
+                Ok(Err(_)) => log::warn!("Rex input failed: connection closed"),
+                Err(_) => log::warn!("Rex input failed: no answer in time"),
+            },
             Err(e) => log::warn!("Rex input failed: {e}"),
         }
     }

@@ -205,7 +205,10 @@ impl Player {
         let k = (w.film_most as f32 / still.width.max(still.height).max(1.)).min(1.);
         let even = |v: f32| ((v * k / 2.).round() as u32).max(1) * 2;
         // Bounded before any multiplication: a huge `filmMost` setting must not overflow the frame size.
-        let (fw, fh) = (even(still.width).min(16_384), even(still.height).min(16_384));
+        let (fw, fh) = (
+            even(still.width).min(16_384),
+            even(still.height).min(16_384),
+        );
         let frame_bytes = (fw as usize)
             .checked_mul(fh as usize)
             .and_then(|n| n.checked_mul(4))
@@ -476,7 +479,10 @@ pub fn import(from: &Path, w: &Wallpaper) -> Result<PathBuf, String> {
                 // Whole into memory, so only up to a sane size: a multi-GB TIFF must not abort the app.
                 let size = std::fs::metadata(from).map(|m| m.len()).unwrap_or(0);
                 if size > (512 << 20) {
-                    return Err(format!("{}: too big to import as a picture", from.display()));
+                    return Err(format!(
+                        "{}: too big to import as a picture",
+                        from.display()
+                    ));
                 }
                 std::fs::read(from).map_err(failed)?
             }
@@ -493,7 +499,16 @@ pub fn import(from: &Path, w: &Wallpaper) -> Result<PathBuf, String> {
                 let mut cmd = std::process::Command::new("ffmpeg");
                 cmd.args(["-v", "error", "-i"])
                     .arg(from)
-                    .args(["-frames:v", "1", "-vf", &scale, "-f", "image2pipe", "-c:v", "png"])
+                    .args([
+                        "-frames:v",
+                        "1",
+                        "-vf",
+                        &scale,
+                        "-f",
+                        "image2pipe",
+                        "-c:v",
+                        "png",
+                    ])
                     .arg(&frame_path)
                     .stdin(std::process::Stdio::null());
                 if !run_bounded(&mut cmd, std::time::Duration::from_secs(120))

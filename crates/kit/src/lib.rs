@@ -456,7 +456,11 @@ pub fn install_tool(tool: &Tool, data: &Path) -> std::io::Result<()> {
         }
         hasher.update(&buf[..n]);
     }
-    let sum: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    let sum: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     if sum != asset.sha256 {
         std::fs::remove_dir_all(&unpack)?;
         return Err(io(format!(
@@ -617,18 +621,20 @@ pub fn agents_plan(home: &Path, data: &Path) -> Vec<(String, PathBuf)> {
 /// `starship` on PATH is not their Starship).
 fn which(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|d| d.join(name)).find(|p| {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            p.metadata()
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        }
-        #[cfg(not(unix))]
-        {
-            p.is_file()
-        }
-    })
+    std::env::split_paths(&path)
+        .map(|d| d.join(name))
+        .find(|p| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                p.metadata()
+                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            }
+            #[cfg(not(unix))]
+            {
+                p.is_file()
+            }
+        })
 }
 
 /// Writes `bytes` beside `path` and renames over it: a crash mid-write never leaves half a file.

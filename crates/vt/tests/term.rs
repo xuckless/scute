@@ -1042,7 +1042,11 @@ fn sixel_decodes() {
     // Untrusted repeat counts and raster claims are rejected before expanding/allocating.
     assert_eq!(sixel(b"!4294967295~"), None, "repeat bomb");
     assert_eq!(sixel(b"!999999999999999999999~"), None, "saturating repeat");
-    assert_eq!(sixel(b"\"1;1;4294967295;4294967295#1~"), None, "raster bomb");
+    assert_eq!(
+        sixel(b"\"1;1;4294967295;4294967295#1~"),
+        None,
+        "raster bomb"
+    );
     assert_eq!(sixel(b"\"1;1;8192;8193#1~"), None, "over the pixel cap");
 }
 
@@ -1053,11 +1057,18 @@ fn scanner_gives_up_on_a_long_head_and_resets_clean() {
     input.extend(std::iter::repeat_n(b'0', 5000));
     input.extend_from_slice(b"q#0~\x1b\\after");
     let (bytes, sigs) = scan_all(None, &[&input]);
-    assert_eq!(bytes, input, "held bytes handed back, the rest streamed through");
+    assert_eq!(
+        bytes, input,
+        "held bytes handed back, the rest streamed through"
+    );
     assert!(sigs.is_empty());
     // Reset drops an unterminated sequence instead of splicing the next stream into it.
     let mut s = Scanner::new(None);
-    assert!(s.push(b"a\x1b]7337;kind=image").iter().all(|p| matches!(p, Piece::Bytes(_))));
+    assert!(
+        s.push(b"a\x1b]7337;kind=image")
+            .iter()
+            .all(|p| matches!(p, Piece::Bytes(_)))
+    );
     s.reset();
     let pieces = s.push(b"\x1b]7337;kind=web\x07");
     assert_eq!(

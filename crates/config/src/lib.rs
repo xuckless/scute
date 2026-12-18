@@ -1799,8 +1799,7 @@ impl Design {
         // Through the store's one validation (`too_big`, `CANNOT`), so a design this entry point
         // builds is a design the store would have accepted too.
         let texts = [themes, ui, commands, trust, icons, DEFAULT_SHELL];
-        let mut values: [serde_json::Value; 6] =
-            std::array::from_fn(|_| serde_json::Value::Null);
+        let mut values: [serde_json::Value; 6] = std::array::from_fn(|_| serde_json::Value::Null);
         for (value, text) in values.iter_mut().zip(texts) {
             *value = serde_json::from_str(text)?;
         }

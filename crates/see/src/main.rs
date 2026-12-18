@@ -173,7 +173,12 @@ fn main() {
             .filter(|c| !c.ends.is_empty() || c.aspect > 0.0)
         {
             let flags: Vec<String> = c.flags.keys().map(|f| format!("--{f}")).collect();
-            text.push_str(&format!("  --as {:<6} {}: {}\n", c.inlay, c.does, flags.join(" ")));
+            text.push_str(&format!(
+                "  --as {:<6} {}: {}\n",
+                c.inlay,
+                c.does,
+                flags.join(" ")
+            ));
         }
         emit(&mut out, text.as_bytes());
         return;
@@ -317,7 +322,10 @@ fn main() {
         argv,
     };
     let reserve = "\n".repeat(usize::from(rows));
-    emit(&mut out, format!("\x1b]7337;{}\x07{reserve}", show.encode()).as_bytes());
+    emit(
+        &mut out,
+        format!("\x1b]7337;{}\x07{reserve}", show.encode()).as_bytes(),
+    );
 }
 
 #[cfg(test)]

@@ -2291,7 +2291,12 @@ impl Seesaw {
     /// (`rex open`, and `$BROWSER` in Rex terminals): a web page opens in the browser, a file on the terminal's
     /// machine comes over through its block first; and Rex's questions: a pick of one item shows as a menu, the
     /// rest get `not_supported`, so other apps keep showing them.
-    fn serve_rex(&mut self, window: &mut Window, cx: &mut Context<Self>, extra: Option<&Entity<TermPane>>) {
+    fn serve_rex(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        extra: Option<&Entity<TermPane>>,
+    ) {
         const OPEN: &str = "client.url.open";
         // Every server this window shows a pane from, once each by socket: the pane being wired
         // counts too (it is not in a tab yet when `wire` calls this).
@@ -2316,86 +2321,89 @@ impl Seesaw {
             .filter(|l| self.served_rex.insert(l.socket().to_owned()))
         {
             cx.spawn_in(window, async move |this, cx| {
-            let names: Vec<(String, &str)> = (ACTIONS.iter())
-                .map(|(n, l, ..)| (format!("seesaw.{n}"), *l))
-                .chain([(OPEN.to_owned(), "Open")])
-                .collect();
-            let declared: Vec<(&str, &str)> = names.iter().map(|(n, l)| (n.as_str(), *l)).collect();
-            if let Err(e) = link.declare(&declared).await {
-                log::warn!("Rex actions: {e}");
-            }
-            let notices = link.notices();
-            while let Ok(n) = notices.recv().await {
-                let p = &n.payload;
-                let call = p["call_id"].as_str().unwrap_or_default().to_owned();
-                let asked = p["action"].as_str().unwrap_or_default();
-                let ours = (asked.strip_prefix("seesaw."))
-                    .and_then(|a| ACTIONS.iter().find(|(name, ..)| *name == a));
-                let answer = match (n.name.as_str(), ours) {
-                    ("client_perform_requested", Some((name, ..))) => {
-                        let done = this.update_in(cx, |s, window, cx| s.act(name, window, cx));
-                        if done.is_err() {
-                            break;
+                let names: Vec<(String, &str)> = (ACTIONS.iter())
+                    .map(|(n, l, ..)| (format!("seesaw.{n}"), *l))
+                    .chain([(OPEN.to_owned(), "Open")])
+                    .collect();
+                let declared: Vec<(&str, &str)> =
+                    names.iter().map(|(n, l)| (n.as_str(), *l)).collect();
+                if let Err(e) = link.declare(&declared).await {
+                    log::warn!("Rex actions: {e}");
+                }
+                let notices = link.notices();
+                while let Ok(n) = notices.recv().await {
+                    let p = &n.payload;
+                    let call = p["call_id"].as_str().unwrap_or_default().to_owned();
+                    let asked = p["action"].as_str().unwrap_or_default();
+                    let ours = (asked.strip_prefix("seesaw."))
+                        .and_then(|a| ACTIONS.iter().find(|(name, ..)| *name == a));
+                    let answer = match (n.name.as_str(), ours) {
+                        ("client_perform_requested", Some((name, ..))) => {
+                            let done = this.update_in(cx, |s, window, cx| s.act(name, window, cx));
+                            if done.is_err() {
+                                break;
+                            }
+                            Ok(serde_json::Value::Null)
                         }
-                        Ok(serde_json::Value::Null)
-                    }
-                    ("client_perform_requested", None) if asked == OPEN => {
-                        let url = p["args"]["url"].as_str().unwrap_or_default().to_owned();
-                        let block = p["block_id"].as_str().unwrap_or_default().to_owned();
-                        let remote = this.update(cx, |s, cx| {
-                            (s.tabs.iter().flat_map(|t| t.root.panes())).find_map(|p| {
-                                p.read(cx).remote().filter(|r| r.at.block == block).cloned()
-                            })
-                        });
-                        let local = match (url.strip_prefix("file://"), remote.ok().flatten()) {
-                            (Some(path), Some(remote)) => {
-                                let name = Path::new(path).file_name().map(|n| n.to_os_string());
-                                let to = std::env::temp_dir().join("seesaw-open");
-                                // As much as the cache may hold, as for a file shown in place.
-                                let most = this
-                                    .update(cx, |s, _| s.look.ui.inlay.cache_bytes)
-                                    .unwrap_or(0);
-                                match (remote.download(path, most).await, name) {
-                                    (Ok(bytes), Some(name)) => std::fs::create_dir_all(&to)
-                                        .and_then(|_| std::fs::write(to.join(&name), bytes))
-                                        .map(|_| format!("file://{}", to.join(name).display()))
-                                        .map_err(|e| e.to_string()),
-                                    (Err(e), _) => Err(e.to_string()),
-                                    (_, None) => Err(format!("{path} is not a file")),
+                        ("client_perform_requested", None) if asked == OPEN => {
+                            let url = p["args"]["url"].as_str().unwrap_or_default().to_owned();
+                            let block = p["block_id"].as_str().unwrap_or_default().to_owned();
+                            let remote = this.update(cx, |s, cx| {
+                                (s.tabs.iter().flat_map(|t| t.root.panes())).find_map(|p| {
+                                    p.read(cx).remote().filter(|r| r.at.block == block).cloned()
+                                })
+                            });
+                            let local = match (url.strip_prefix("file://"), remote.ok().flatten()) {
+                                (Some(path), Some(remote)) => {
+                                    let name =
+                                        Path::new(path).file_name().map(|n| n.to_os_string());
+                                    let to = std::env::temp_dir().join("seesaw-open");
+                                    // As much as the cache may hold, as for a file shown in place.
+                                    let most = this
+                                        .update(cx, |s, _| s.look.ui.inlay.cache_bytes)
+                                        .unwrap_or(0);
+                                    match (remote.download(path, most).await, name) {
+                                        (Ok(bytes), Some(name)) => std::fs::create_dir_all(&to)
+                                            .and_then(|_| std::fs::write(to.join(&name), bytes))
+                                            .map(|_| format!("file://{}", to.join(name).display()))
+                                            .map_err(|e| e.to_string()),
+                                        (Err(e), _) => Err(e.to_string()),
+                                        (_, None) => Err(format!("{path} is not a file")),
+                                    }
+                                }
+                                _ => Ok(url),
+                            };
+                            match local {
+                                Ok(url) => {
+                                    let _ = this.update(cx, |_, cx| cx.open_url(&url));
+                                    Ok(serde_json::Value::Null)
+                                }
+                                Err(e) => {
+                                    log::warn!("rex open: {e}");
+                                    Err(("internal", "Seesaw couldn't fetch the file"))
                                 }
                             }
-                            _ => Ok(url),
-                        };
-                        match local {
-                            Ok(url) => {
-                                let _ = this.update(cx, |_, cx| cx.open_url(&url));
-                                Ok(serde_json::Value::Null)
-                            }
-                            Err(e) => {
-                                log::warn!("rex open: {e}");
-                                Err(("internal", "Seesaw couldn't fetch the file"))
-                            }
                         }
-                    }
-                    ("client_perform_requested", None) => {
-                        Err(("not_supported", "Seesaw has no such action"))
-                    }
-                    // A pick of one item shows as a menu, answered when picked or closed; a line of text in a field
-                    // on the same menu, answered with Enter; the rest we can't show yet.
-                    ("client_prompt_requested", _)
-                        if (p["prompt"]["kind"] == "pick" && p["prompt"]["multiple"] != true)
-                            || p["prompt"]["kind"] == "input" =>
-                    {
-                        let (link, asks) = (link.clone(), p["prompt"].clone());
-                        let _ = this.update_in(cx, |s, window, cx| {
-                            let field = (asks["kind"] == "input").then(|| {
-                                let text =
-                                    |k: &str| asks[k].as_str().unwrap_or_default().to_owned();
-                                let look = s.look.clone();
-                                let field = cx.new(|cx| {
-                                    Field::new(&text("value"), &text("placeholder"), look, cx)
-                                });
-                                let events =
+                        ("client_perform_requested", None) => {
+                            Err(("not_supported", "Seesaw has no such action"))
+                        }
+                        // A pick of one item shows as a menu, answered when picked or closed; a line of text in a field
+                        // on the same menu, answered with Enter; the rest we can't show yet.
+                        ("client_prompt_requested", _)
+                            if (p["prompt"]["kind"] == "pick"
+                                && p["prompt"]["multiple"] != true)
+                                || p["prompt"]["kind"] == "input" =>
+                        {
+                            let (link, asks) = (link.clone(), p["prompt"].clone());
+                            let _ = this.update_in(cx, |s, window, cx| {
+                                let field = (asks["kind"] == "input").then(|| {
+                                    let text =
+                                        |k: &str| asks[k].as_str().unwrap_or_default().to_owned();
+                                    let look = s.look.clone();
+                                    let field = cx.new(|cx| {
+                                        Field::new(&text("value"), &text("placeholder"), look, cx)
+                                    });
+                                    let events =
                                     cx.subscribe_in(&field, window, |s, field, ev, window, cx| {
                                         let answer = match ev {
                                             FieldEvent::Submit => {
@@ -2409,43 +2417,43 @@ impl Seesaw {
                                         s.answer(answer, cx);
                                         s.open(Over::None, window, cx)
                                     });
-                                (field, events)
+                                    (field, events)
+                                });
+                                let over = Over::Prompt {
+                                    link,
+                                    call,
+                                    asks,
+                                    field,
+                                };
+                                s.open(over, window, cx)
                             });
-                            let over = Over::Prompt {
-                                link,
-                                call,
-                                asks,
-                                field,
-                            };
-                            s.open(over, window, cx)
-                        });
-                        continue;
+                            continue;
+                        }
+                        ("session_view", _) => {
+                            let session = n.session.clone().unwrap_or_default();
+                            let _ = this
+                                .update_in(cx, |s, window, cx| s.follow(&session, p, window, cx));
+                            continue;
+                        }
+                        ("client_prompt_ended", _) => {
+                            let _ = this.update_in(cx, |s, window, cx| {
+                                if matches!(&s.over, Over::Prompt { call: c, .. } if *c == call) {
+                                    s.open(Over::None, window, cx)
+                                }
+                            });
+                            continue;
+                        }
+                        ("client_prompt_requested", _) => {
+                            Err(("not_supported", "Seesaw shows only pick prompts"))
+                        }
+                        _ => continue,
+                    };
+                    if let Err(e) = link.reply(&call, answer).await {
+                        log::warn!("Rex reply: {e}");
                     }
-                    ("session_view", _) => {
-                        let session = n.session.clone().unwrap_or_default();
-                        let _ =
-                            this.update_in(cx, |s, window, cx| s.follow(&session, p, window, cx));
-                        continue;
-                    }
-                    ("client_prompt_ended", _) => {
-                        let _ = this.update_in(cx, |s, window, cx| {
-                            if matches!(&s.over, Over::Prompt { call: c, .. } if *c == call) {
-                                s.open(Over::None, window, cx)
-                            }
-                        });
-                        continue;
-                    }
-                    ("client_prompt_requested", _) => {
-                        Err(("not_supported", "Seesaw shows only pick prompts"))
-                    }
-                    _ => continue,
-                };
-                if let Err(e) = link.reply(&call, answer).await {
-                    log::warn!("Rex reply: {e}");
                 }
-            }
-        })
-        .detach();
+            })
+            .detach();
         }
     }
 

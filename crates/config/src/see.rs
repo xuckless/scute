@@ -233,7 +233,7 @@ const MAX_COLS: usize = 128;
 const MAX_ROWS: usize = 4096;
 
 /// Pushes `c` onto the row's current field (a row always has one by construction).
-fn push_char(row: &mut Vec<String>, c: char) {
+fn push_char(row: &mut [String], c: char) {
     if let Some(f) = row.last_mut() {
         f.push(c);
     }
@@ -433,7 +433,11 @@ impl Table {
             let sa = a.get(i).map_or("", String::as_str);
             let sb = b.get(i).map_or("", String::as_str);
             let order = match numeric_col {
-                true => sa.trim().parse::<f64>().unwrap_or(0.0).total_cmp(&sb.trim().parse().unwrap_or(0.0)),
+                true => sa
+                    .trim()
+                    .parse::<f64>()
+                    .unwrap_or(0.0)
+                    .total_cmp(&sb.trim().parse().unwrap_or(0.0)),
                 false => sa.to_lowercase().cmp(&sb.to_lowercase()),
             };
             match down {
@@ -739,7 +743,13 @@ mod tests {
     #[test]
     fn tables_are_capped_and_ragged_rows_are_safe() {
         // A header wider than the cap truncates, and every row matches it.
-        let wide = format!("{}\n1,2\n", (0..1000).map(|i| i.to_string()).collect::<Vec<_>>().join(","));
+        let wide = format!(
+            "{}\n1,2\n",
+            (0..1000)
+                .map(|i| i.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        );
         let t = Table::parse(&wide);
         assert_eq!(t.head.len(), MAX_COLS);
         assert!(t.rows.iter().all(|r| r.len() == MAX_COLS));
@@ -789,7 +799,10 @@ mod tests {
         let body = show.encode();
         let fields: Vec<(String, String)> = body
             .split(':')
-            .filter_map(|kv| kv.split_once('=').map(|(k, v)| (k.to_owned(), v.to_owned())))
+            .filter_map(|kv| {
+                kv.split_once('=')
+                    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            })
             .collect();
         assert_eq!(Show::decode(&fields), Some(show));
     }

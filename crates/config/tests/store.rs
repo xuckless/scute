@@ -26,7 +26,10 @@ fn a_patch_round_trips() {
 fn merge_diff_nulls() {
     // A null addition is no change; a null over a key removes it; nulls never leak through merge.
     assert_eq!(diff(&json!({}), &json!({"a": null})), None);
-    assert_eq!(merge(&json!(5), &json!({"a": null, "b": 1})), json!({"b": 1}));
+    assert_eq!(
+        merge(&json!(5), &json!({"a": null, "b": 1})),
+        json!({"b": 1})
+    );
     let patch = diff(&json!({"a": 1}), &json!({"a": null, "b": 2})).unwrap();
     assert_eq!(merge(&json!({"a": 1}), &patch), json!({"b": 2}));
 }

@@ -308,7 +308,9 @@ pub fn range(meta: &Meta, shipped: f64) -> (f64, f64, f64) {
     let max = meta.max.unwrap_or(guess);
     let min = meta.min.unwrap_or(if shipped < 0. { -guess } else { 0. });
     let max = max.max(min);
-    let step = meta.step.unwrap_or(if whole && max - min > 2. { 1. } else { 0.01 });
+    let step = meta
+        .step
+        .unwrap_or(if whole && max - min > 2. { 1. } else { 0.01 });
     // A zero/negative/non-finite step would divide by it downstream; fall back to the guess.
     let step = if step > 0. && step.is_finite() {
         step

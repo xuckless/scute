@@ -30,7 +30,9 @@ fn main() -> anyhow::Result<()> {
         match args.get(i) {
             None => Ok(d),
             Some(s) => {
-                let v: f32 = s.parse().map_err(|_| anyhow::anyhow!("{s} is not a number"))?;
+                let v: f32 = s
+                    .parse()
+                    .map_err(|_| anyhow::anyhow!("{s} is not a number"))?;
                 anyhow::ensure!(
                     v.is_finite() && v > 0. && v <= 100_000.,
                     "{s} is out of range"

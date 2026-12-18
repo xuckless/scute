@@ -188,14 +188,22 @@ const CANNOT: &[(fn(&Design) -> bool, &str)] = &[
             d.shell.tools.iter().any(|t| {
                 t.assets.values().any(|a| {
                     a.sha256.len() != 64
-                        || !a.sha256.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                        || !a
+                            .sha256
+                            .bytes()
+                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
                 })
             })
         },
         "a tool's pinned hash must be 64 lowercase hex digits",
     ),
     (
-        |d| d.shell.plugins.iter().any(|p| !crate::tool_name_ok(&p.name)),
+        |d| {
+            d.shell
+                .plugins
+                .iter()
+                .any(|p| !crate::tool_name_ok(&p.name))
+        },
         "a plugin's name must be one plain word",
     ),
 ];
@@ -288,7 +296,10 @@ impl Store {
                     continue;
                 }
             };
-            let text = text.strip_prefix('\u{feff}').map(str::to_owned).unwrap_or(text);
+            let text = text
+                .strip_prefix('\u{feff}')
+                .map(str::to_owned)
+                .unwrap_or(text);
             let patch = if text.trim().is_empty() {
                 Ok(Value::Object(Map::new()))
             } else {
