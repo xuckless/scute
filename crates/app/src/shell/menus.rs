@@ -1,0 +1,691 @@
+//! What is open over the window and how it changes (`Scute::open`), the rows of each menu, and what a picked row
+//! does.
+
+use super::{ACTIONS, Ask, Held, Menu, Over, Pick, Scute, Shut, Tab, state_of};
+use crate::live;
+use crate::look::caps;
+use crate::menu::{Row, Tail};
+use crate::programs::glyph;
+use parallax::gpui::{App, Context, Pixels, Point, SharedString, Window, point, px};
+use scute_config::Host;
+use scute_session::{SessionRow, default_socket, reach, rex_installed, start_rex};
+
+/// Rex's item pictures we draw with our own icons; the rest go without.
+const PROMPT_ICONS: [&str; 5] = ["terminal", "globe", "branch", "code", "package"];
+
+/// A plain row to pick: no icon, its words, its keys and whether it is the current choice.
+fn row(label: &str, on: bool, keys: String, pick: Pick) -> Row<Pick> {
+    Row::Item {
+        icon: SharedString::default(),
+        label: label.to_owned().into(),
+        keys,
+        on,
+        lit: false,
+        pick,
+    }
+}
+
+impl Scute {
+    /// The menu on show, as its rows and its hanging need it; a tab's menu whose tab is gone shows nothing.
+    pub(super) fn menu(&self) -> Option<Menu> {
+        match &self.over {
+            Over::None | Over::Palette { .. } | Over::Rename { .. } => None,
+            Over::Activity { .. } => Some(Menu::Activity),
+            Over::Sessions { .. } => Some(Menu::Sessions),
+            Over::Commands => Some(Menu::Commands),
+            Over::Tab(id) => self.at(*id).map(|_| Menu::Tab(*id)),
+            Over::Confirm(shut) => Some(Menu::Confirm(*shut)),
+            Over::Quit(_) => Some(Menu::Confirm(Shut::Window)),
+            Over::Prompt { .. } => Some(Menu::Prompt),
+        }
+    }
+
+    /// The one way what is open over the window changes. What was open leaves properly: a Rex question not answered
+    /// is answered "cancelled", a field goes with its state. The keys go to the new state's field when it has one,
+    /// else back to the terminal (the palette, a name and the filter are typed through the window, `typed`).
+    pub(super) fn open(&mut self, over: Over, window: &mut Window, cx: &mut Context<Self>) {
+        self.answer(serde_json::json!({ "cancelled": true }), cx);
+        self.settings = None;
+        self.over = over;
+        match &self.over {
+            Over::Sessions { field, .. }
+            | Over::Prompt {
+                field: Some((field, _)),
+                ..
+            } => window.focus(&field.read(cx).focus.clone(), cx),
+            Over::None
+            | Over::Palette { .. }
+            | Over::Rename { .. }
+            | Over::Activity { .. }
+            | Over::Commands
+            | Over::Tab(_)
+            | Over::Confirm(_)
+            | Over::Quit(_)
+            | Over::Prompt { field: None, .. } => self.refocus(window, cx),
+        }
+        cx.notify()
+    }
+
+    /// Why the sessions menu's last try failed, shown in it while it is open.
+    pub(super) fn fail(&mut self, why: Option<String>) {
+        if let Over::Sessions { error, .. } = &mut self.over {
+            *error = why;
+        }
+    }
+
+    /// Names tab `i` in its place.
+    pub(super) fn rename(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(t) = self.tabs.iter().find(|t| t.id == id) {
+            let (tab, text) = (t.id, self.tab_name(t, cx));
+            self.open(Over::Rename { tab, text }, window, cx)
+        }
+    }
+
+    pub(super) fn act(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match ACTIONS.iter().find(|(n, ..)| *n == name) {
+            Some((.., run)) => run(self, window, cx),
+            None => log::warn!("no action is called {name}"),
+        }
+    }
+
+    /// A menu's rows, from what's true now.
+    pub(super) fn menu_rows(&self, menu: Menu, cx: &App) -> Vec<Row<Pick>> {
+        match menu {
+            Menu::Sessions => self.sessions_rows(cx),
+            Menu::Activity => self.activity_rows(cx),
+            Menu::Commands => (self.look.ui.menu.commands.iter())
+                .filter_map(|name| self.action_row(name))
+                .collect(),
+            Menu::Tab(id) => self.tab_rows(id),
+            Menu::Confirm(shut) => self.confirm_rows(shut, cx),
+            Menu::Prompt => self.prompt_rows(),
+        }
+    }
+
+    /// The row of action `name`, in its words and icon (`ui.json` `actions`) with its keys.
+    fn action_row(&self, name: &str) -> Option<Row<Pick>> {
+        ACTIONS
+            .iter()
+            .find(|(n, ..)| *n == name)
+            .map(|(name, label, glyph, _)| {
+                let own = self.look.ui.actions.get(*name);
+                (
+                    name,
+                    own.map_or(*label, |a| &a.label),
+                    own.map_or(*glyph, |a| &a.icon),
+                )
+            })
+            .map(|(name, label, glyph)| Row::Item {
+                icon: glyph.to_owned().into(),
+                label: label.to_owned().into(),
+                keys: caps(&self.chords, name).join(" "),
+                on: false,
+                lit: false,
+                pick: Pick::Act(name),
+            })
+    }
+
+    /// The sessions menu: its field, why the last try failed, this server's sessions and each listed machine's, what
+    /// to make, and where the tabs sit.
+    fn sessions_rows(&self, cx: &App) -> Vec<Row<Pick>> {
+        let m = &self.look.ui.menu;
+        let on_rex = self
+            .tabs
+            .iter()
+            .flat_map(|t| t.root.panes())
+            .any(|p| p.read(cx).via() == "rex");
+        let head = if on_rex { &m.on_rex } else { &m.on_computer };
+        let w = &self.look.ui.rex.words;
+        let open = &self.open_sessions(cx);
+        let Over::Sessions {
+            ask: asking,
+            field: typed,
+            error,
+            ..
+        } = &self.over
+        else {
+            return Vec::new();
+        };
+        let filter = match asking {
+            Ask::Filter => typed.read(cx).text().to_lowercase(),
+            Ask::AddHost | Ask::RenameSession(_) | Ask::RenameHost(_) => String::new(),
+        };
+        let shown = |label: &str| label.to_lowercase().contains(&filter);
+        let field =
+            matches!(asking, Ask::Filter | Ask::AddHost).then(|| Row::Field(typed.clone().into()));
+        let error = error.clone().map(|e| Row::Head(e.into()));
+        let sessions = (self.rex.iter().enumerate())
+            .filter(|(_, x)| shown(&x.label))
+            .map(|(i, x)| self.session_row(i, x, open));
+        let hosts = (self.look.ui.rex.hosts.iter().enumerate())
+            .flat_map(|(h, host)| self.host_rows(h, host, &shown, open));
+        // Without Rex here: start it when it is installed, else say sessions run here.
+        let missing = (!on_rex && self.server(cx).is_none()).then(|| match rex_installed() {
+            true => row(&w.start, false, String::new(), Pick::StartRex),
+            false => Row::Head(w.missing.clone().into()),
+        });
+        field
+            .into_iter()
+            .chain(error)
+            .chain([Row::Head(head.clone().into())])
+            .chain(sessions)
+            .chain(hosts)
+            .chain([Row::Line])
+            .chain(
+                ["newSession", "addHost"]
+                    .into_iter()
+                    .filter_map(|n| self.action_row(n)),
+            )
+            .chain(missing)
+            .chain([Row::Line])
+            .chain(m.sessions.iter().filter_map(|n| self.action_row(n)))
+            .chain([Row::Line])
+            .chain(m.places.iter().map(|place| {
+                row(
+                    &place.label,
+                    self.side == place.side,
+                    String::new(),
+                    Pick::Place(place.side),
+                )
+            }))
+            .collect()
+    }
+
+    /// Session `x` of this server's, the `i`th: its keys, its small menu and its cross; its name in a field while it
+    /// is being renamed.
+    fn session_row(&self, i: usize, x: &SessionRow, open: &[String]) -> Row<Pick> {
+        if let Some(field) = self.renaming(&Ask::RenameSession(x.id.clone())) {
+            return field;
+        }
+        let w = &self.look.ui.rex.words;
+        let keys = caps(&self.chords, &format!("session{}", i + 1)).join(" ");
+        let of = Held::Session(x.id.clone());
+        let end = row(&w.end, false, String::new(), Pick::EndSession(x.id.clone()));
+        Row::With(
+            Box::new(row(
+                &x.label,
+                open.contains(&x.id),
+                keys,
+                Pick::Session(x.id.clone()),
+            )),
+            Tail {
+                more: Some(Pick::Hold(of.clone())),
+                open: self.small_menu(of, end),
+                kill: Some((
+                    format!("{} {}", w.end, x.label).into(),
+                    Pick::EndSession(x.id.clone()),
+                )),
+            },
+        )
+    }
+
+    /// Machine `h` from `ui.json` `rex.hosts`: its name (with its small menu), whether it is still being reached, the
+    /// sessions it has that `shown` lets through, and a new one there.
+    fn host_rows(
+        &self,
+        h: usize,
+        host: &Host,
+        shown: &dyn Fn(&str) -> bool,
+        open: &[String],
+    ) -> Vec<Row<Pick>> {
+        let w = &self.look.ui.rex.words;
+        let list = self.host_sessions.get(&h);
+        let reaching = matches!(list, Some(None)).then(|| Row::Head(w.reaching.clone().into()));
+        let theirs = list.cloned().flatten().unwrap_or_default();
+        let of = Held::Host(h);
+        let remove = row(&w.remove, false, String::new(), Pick::RemoveHost(h));
+        let named = self.renaming(&Ask::RenameHost(h)).unwrap_or_else(|| {
+            Row::With(
+                Box::new(row(
+                    &host.label,
+                    false,
+                    String::new(),
+                    Pick::Hold(of.clone()),
+                )),
+                Tail {
+                    more: Some(Pick::Hold(of.clone())),
+                    open: self.small_menu(of, remove),
+                    kill: None,
+                },
+            )
+        });
+        std::iter::once(named)
+            .chain(reaching)
+            .chain(
+                (theirs.into_iter().enumerate())
+                    .filter(|(_, x)| shown(&x.label))
+                    .map(move |(_, x)| {
+                        row(
+                            &x.label,
+                            open.contains(&x.id),
+                            String::new(),
+                            Pick::Host(h, Some(x.id.clone())),
+                        )
+                    }),
+            )
+            .chain([row(&w.new_here, false, String::new(), Pick::Host(h, None))])
+            .collect()
+    }
+
+    /// The small menu of the sessions menu's row a chevron or a right click opened it from: rename, then `last`.
+    fn small_menu(&self, of: Held, last: Row<Pick>) -> Option<(Vec<Row<Pick>>, Point<Pixels>)> {
+        let Over::Sessions { held: holding, .. } = &self.over else {
+            return None;
+        };
+        (holding.clone().filter(|(h, _)| *h == of)).map(|(_, at)| {
+            let w = &self.look.ui.rex.words;
+            let rename = row(&w.rename_row, false, String::new(), Pick::RenameHeld);
+            (vec![rename, Row::Red(Box::new(last))], at)
+        })
+    }
+
+    /// A name in the sessions menu is edited where it stands: the field, while the menu asks for `ask`.
+    fn renaming(&self, ask: &Ask) -> Option<Row<Pick>> {
+        let Over::Sessions {
+            ask: asking,
+            field: typed,
+            ..
+        } = &self.over
+        else {
+            return None;
+        };
+        (asking == ask).then(|| Row::Field(typed.clone().into()))
+    }
+
+    /// The activity menu: every tab under what its program is doing (idle last), a waiting agent's choices under its
+    /// tab, then the filter.
+    fn activity_rows(&self, cx: &App) -> Vec<Row<Pick>> {
+        let m = &self.look.ui.menu;
+        let programs = &self.look.ui.programs;
+        let state_of = |t: &Tab| state_of(t.focused.read(cx)).to_owned();
+        let Over::Activity { query } = &self.over else {
+            return Vec::new();
+        };
+        let query = query.clone();
+        let a = &self.look.ui.activity;
+        let filter = Row::Typed {
+            icon: "filter".into(),
+            text: query.clone().into(),
+            placeholder: a.filter.clone().into(),
+            caret: px(self.look.ui.palette.caret),
+        };
+        let rows = programs
+            .states
+            .iter()
+            .map(|s| (s.state.as_str(), s.label.as_str()))
+            .chain([("", m.idle.as_str())])
+            .flat_map(|(state, label)| {
+                let tabs: Vec<Row<Pick>> = self
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| {
+                        let s = state_of(t);
+                        s == state || (state.is_empty() && programs.state(&s).is_none())
+                    })
+                    .filter(|(_, t)| crate::palette::score(&query, &self.tab_name(t, cx)).is_some())
+                    .flat_map(|(i, t)| {
+                        let (name, tid) = (self.tab_name(t, cx), t.id);
+                        // A waiting agent's choices, under its tab: picking one answers it.
+                        let answers = self.choices(i, cx).into_iter().enumerate().map(
+                            move |(c, (keys, label))| Row::Item {
+                                icon: "chevron-right".into(),
+                                label: label.into(),
+                                keys,
+                                on: false,
+                                lit: false,
+                                pick: Pick::Answer(tid, c),
+                            },
+                        );
+                        let blocked = state == "blocked" && self.look.ui.tabs.answer_here;
+                        let close = format!("{} {name}", self.look.ui.rex.words.end);
+                        std::iter::once(Row::With(
+                            Box::new(Row::Item {
+                                icon: glyph(programs, &t.focused.read(cx).program()),
+                                label: name.into(),
+                                keys: self.ago(i),
+                                on: i == self.active,
+                                lit: false,
+                                pick: Pick::Tab(t.id),
+                            }),
+                            Tail {
+                                more: None,
+                                open: None,
+                                kill: Some((close.into(), Pick::CloseHere(tid))),
+                            },
+                        ))
+                        .chain(answers.filter(move |_| blocked))
+                    })
+                    .collect();
+                let head = (!tabs.is_empty()).then(|| Row::Head(label.to_owned().into()));
+                head.into_iter().chain(tabs)
+            })
+            .collect::<Vec<_>>();
+        // The line parts the tabs from the filter; with no tab left it would stand alone.
+        let line = (!rows.is_empty()).then_some(Row::Line);
+        rows.into_iter().chain(line).chain([filter]).collect()
+    }
+
+    /// Tab `id`'s own menu: its rows wear their actions' words and icons, and act on this tab.
+    fn tab_rows(&self, id: u64) -> Vec<Row<Pick>> {
+        let on_tab = |name: &'static str, pick: Pick| {
+            self.action_row(name).map(|row| match row {
+                Row::Item {
+                    icon, label, keys, ..
+                } => Row::Item {
+                    icon,
+                    label,
+                    keys,
+                    on: false,
+                    lit: false,
+                    pick,
+                },
+                other => other,
+            })
+        };
+        [
+            on_tab("renameTab", Pick::Rename(id)),
+            on_tab("duplicateTab", Pick::Duplicate(id)),
+            Some(Row::Line),
+            on_tab("closeTab", Pick::Shut(Shut::Tab(id), true)),
+            on_tab("closeOthers", Pick::Shut(Shut::Others(id), true)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// The question before `shut` closes a program that runs: what runs, close anyway, keep.
+    fn confirm_rows(&self, shut: Shut, cx: &App) -> Vec<Row<Pick>> {
+        let programs = &self.look.ui.programs;
+        let t = &self.look.ui.tabs;
+        let running = match shut {
+            Shut::Tab(id) => {
+                (self.at(id).and_then(|i| self.tabs.get(i))).map(|t| self.tab_name(t, cx))
+            }
+            Shut::Others(_) | Shut::Window => self
+                .tabs
+                .iter()
+                .find(|t| programs.of(&t.focused.read(cx).program()) != &programs.shell)
+                .map(|t| self.tab_name(t, cx)),
+        };
+        vec![
+            Row::Head(t.ask.replace("{}", &running.unwrap_or_default()).into()),
+            Row::Item {
+                icon: "x".into(),
+                label: t.close_anyway.clone().into(),
+                keys: String::new(),
+                on: false,
+                lit: false,
+                pick: Pick::Shut(shut, false),
+            },
+            row(&t.keep, false, String::new(), Pick::Keep),
+        ]
+    }
+
+    /// Rex's question: its title, the field a text answer is typed in, and its items.
+    fn prompt_rows(&self) -> Vec<Row<Pick>> {
+        let Over::Prompt {
+            asks: p,
+            field: typed,
+            ..
+        } = &self.over
+        else {
+            return Vec::new();
+        };
+        let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_owned();
+        let items = p["items"].as_array().cloned().unwrap_or_default();
+        let rows = items.into_iter().enumerate().map(|(i, it)| Row::Item {
+            icon: PROMPT_ICONS
+                .into_iter()
+                .find(|n| it["icon"] == *n)
+                .unwrap_or("")
+                .into(),
+            label: text(&it["title"]).into(),
+            keys: text(&it["detail"]),
+            on: false,
+            lit: false,
+            pick: Pick::Reply(i),
+        });
+        let field = typed.as_ref().map(|(f, _)| Row::Field(f.clone().into()));
+        [Row::Head(text(&p["title"]).into())]
+            .into_iter()
+            .chain(field)
+            .chain(rows)
+            .collect()
+    }
+
+    /// Answers Rex's question on show, if one is: `{"ids": [...]}`, or `{"cancelled": true}` when it is closed.
+    pub(super) fn answer(&mut self, result: serde_json::Value, cx: &mut Context<Self>) {
+        match std::mem::replace(&mut self.over, Over::None) {
+            Over::Prompt { link, call, .. } => cx
+                .background_executor()
+                .spawn(async move {
+                    if let Err(e) = link.reply(&call, Ok(result)).await {
+                        log::warn!("Rex prompt: {e}");
+                    }
+                })
+                .detach(),
+            other @ (Over::None
+            | Over::Palette { .. }
+            | Over::Rename { .. }
+            | Over::Activity { .. }
+            | Over::Sessions { .. }
+            | Over::Commands
+            | Over::Tab(_)
+            | Over::Confirm(_)
+            | Over::Quit(_)) => self.over = other,
+        }
+    }
+
+    /// A row picked: what a menu does to its own rows leaves it open; anything else shuts it first.
+    pub(super) fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
+        // An action run from the palette comes up first next time, after `palette.first`.
+        if let (Over::Palette { .. }, Pick::Act(name)) = (&self.over, &pick) {
+            self.recent.retain(|n| n != name);
+            self.recent.insert(0, name);
+        }
+        // The small menu shuts with any pick; what it was about is kept for the pick that needs it.
+        let held = match &mut self.over {
+            Over::Sessions { held, .. } => held.take().map(|(h, _)| h),
+            Over::None
+            | Over::Palette { .. }
+            | Over::Rename { .. }
+            | Over::Activity { .. }
+            | Over::Commands
+            | Over::Tab(_)
+            | Over::Confirm(_)
+            | Over::Quit(_)
+            | Over::Prompt { .. } => None,
+        };
+        // What a menu does to its own rows leaves it open, for the next one.
+        match pick {
+            // The same press in the same place shuts the small menu again.
+            Pick::Hold(h) => {
+                let g = self.look.ui.grid * self.look.ui.menu.end;
+                let beside = point(px(g * 0.75), px(-g * 0.5));
+                if let Over::Sessions { held: holding, .. } = &mut self.over {
+                    *holding =
+                        (held.as_ref() != Some(&h)).then(|| (h, window.mouse_position() + beside));
+                }
+                return cx.notify();
+            }
+            Pick::EndSession(id) => {
+                if self.rex.iter().any(|x| x.id == id) {
+                    self.end_session(id, window, cx);
+                }
+                return;
+            }
+            Pick::CloseHere(id) => {
+                if let Some(i) = self.at(id) {
+                    self.close_tab(i, window, cx);
+                }
+                return cx.notify();
+            }
+            Pick::RemoveHost(h) => {
+                let mut hosts = self.look.ui.rex.hosts.clone();
+                if h < hosts.len() {
+                    hosts.remove(h);
+                    let v = serde_json::to_value(hosts).unwrap_or_default();
+                    let failed = live::set(cx, "ui/rex/hosts", v).err();
+                    self.host_sessions.clear();
+                    self.ask(Ask::Filter, "", window, cx);
+                    self.fail(failed);
+                }
+                return;
+            }
+            // An answer to Rex's question goes before the menu shuts, which would answer "cancelled".
+            Pick::Reply(i) => {
+                let id = match &self.over {
+                    Over::Prompt { asks, .. } => asks["items"][i]["id"].clone(),
+                    Over::None
+                    | Over::Palette { .. }
+                    | Over::Rename { .. }
+                    | Over::Activity { .. }
+                    | Over::Sessions { .. }
+                    | Over::Commands
+                    | Over::Tab(_)
+                    | Over::Confirm(_)
+                    | Over::Quit(_) => return,
+                };
+                self.answer(serde_json::json!({ "ids": [id] }), cx);
+            }
+            Pick::Act(_)
+            | Pick::Place(_)
+            | Pick::Tab(_)
+            | Pick::Keep
+            | Pick::Theme(_)
+            | Pick::Type(_)
+            | Pick::Folder(_)
+            | Pick::Rename(_)
+            | Pick::Duplicate(_)
+            | Pick::Shut(..)
+            | Pick::Answer(..)
+            | Pick::Cd(_)
+            | Pick::Session(_)
+            | Pick::Host(..)
+            | Pick::StartRex
+            | Pick::RenameHeld => {}
+        }
+        self.open(Over::None, window, cx);
+        self.picked(pick, held, window, cx)
+    }
+
+    /// What a pick does once its menu has shut; `held` is what the small menu was about.
+    fn picked(
+        &mut self,
+        pick: Pick,
+        held: Option<Held>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match pick {
+            Pick::Hold(_)
+            | Pick::EndSession(_)
+            | Pick::CloseHere(_)
+            | Pick::RemoveHost(_)
+            | Pick::Reply(_) => {}
+            Pick::RenameHeld => match held {
+                Some(Held::Session(id)) => {
+                    if let Some(x) = self.rex.iter().find(|x| x.id == id).cloned() {
+                        self.ask(Ask::RenameSession(x.id), &x.label, window, cx)
+                    }
+                }
+                Some(Held::Host(h)) => {
+                    let label = self.look.ui.rex.hosts.get(h).map(|x| x.label.clone());
+                    self.ask(Ask::RenameHost(h), &label.unwrap_or_default(), window, cx)
+                }
+                None => {}
+            },
+            Pick::Act(name) => self.act(name, window, cx),
+            Pick::Place(side) => {
+                (self.side, self.tabs_open) = (side, true);
+                cx.notify()
+            }
+            Pick::Tab(id) => {
+                if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
+                    self.select(i, window, cx)
+                }
+            }
+            Pick::Keep => {}
+            Pick::Theme(i) => self.use_theme(i, cx),
+            Pick::Type(i) => self.type_command(i, window, cx),
+            Pick::Folder(i) => {
+                let folder = self.folders.get(i).map(|f| crate::restore::real(f));
+                self.tab_in(None, folder, window, cx)
+            }
+            Pick::Rename(id) => self.rename(id, window, cx),
+            Pick::Duplicate(id) => self.duplicate(id, window, cx),
+            Pick::Cd(i) => {
+                let folder = self.known_folders(cx).into_iter().nth(i);
+                if let Some(folder) = folder {
+                    self.cd(&folder, window, cx)
+                }
+            }
+            Pick::Shut(shut, ask) => self.shut(shut, ask, window, cx),
+            Pick::Answer(id, c) => {
+                let Some(i) = self.at(id) else {
+                    return;
+                };
+                if let Some((keys, _)) = self.choices(i, cx).into_iter().nth(c)
+                    && let Some(t) = self.tabs.get(i)
+                {
+                    t.focused.update(cx, |p, cx| p.put(&keys, cx));
+                }
+                self.select(i, window, cx)
+            }
+            Pick::Session(id) => {
+                if !self.rex.iter().any(|s| s.id == id) {
+                    return;
+                }
+                let shown = self.tabs.iter().position(|t| {
+                    t.root
+                        .panes()
+                        .iter()
+                        .any(|p| p.read(cx).remote().is_some_and(|r| r.at.session == id))
+                });
+                match (shown, default_socket()) {
+                    (Some(t), _) => self.select(t, window, cx),
+                    (None, Some(socket)) => self.open_session(socket, id, window, cx),
+                    (None, None) => {}
+                }
+            }
+            Pick::StartRex => {
+                cx.spawn_in(window, async move |this, cx| {
+                    let started = cx.background_executor().spawn(async { start_rex() }).await;
+                    let _ = this.update_in(cx, |s, window, cx| match started {
+                        Ok(()) => {
+                            s.new_tab(s.server(cx).map(|k| (k, String::new(), None)), window, cx)
+                        }
+                        Err(e) => {
+                            s.ask(Ask::Filter, "", window, cx);
+                            s.fail(Some(e.to_string()))
+                        }
+                    });
+                })
+                .detach();
+            }
+            Pick::Host(h, which) => {
+                let Some(host) = self.look.ui.rex.hosts.get(h).cloned() else {
+                    return;
+                };
+                let name = which.unwrap_or_default();
+                let wait = self.look.ui.rex.connect_ms;
+                cx.spawn_in(window, async move |this, cx| {
+                    let found = cx
+                        .background_executor()
+                        .spawn(async move { reach(&host.endpoint, wait) })
+                        .await;
+                    match found {
+                        Ok(socket) => {
+                            let at = Some((socket, name, None));
+                            let _ = this.update_in(cx, |s, window, cx| s.new_tab(at, window, cx));
+                        }
+                        Err(e) => log::warn!("{}: {e}", host.label),
+                    }
+                })
+                .detach();
+            }
+        }
+    }
+}

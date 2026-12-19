@@ -1,0 +1,705 @@
+//! The window and Rex: serving Rex our actions and its questions, sessions opened whole and followed, the sessions
+//! menu's field, and the client's pacing.
+
+use super::{ACTIONS, Ask, Axis, Over, Pick, Scute, Split, Tab};
+use crate::field::{Field, FieldEvent};
+use crate::live;
+use crate::pane::TermPane;
+use parallax::gpui::{App, AppContext, AsyncWindowContext, Context, Entity, WeakEntity, Window};
+use scute_session::{
+    Layout, Link, Tuning, Window as RexWindow, default_socket, host_of, reach, windows,
+};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+/// The least and most a Rex split's first side may weigh, and what a number that is no share (NaN) becomes.
+const SPLIT_SHARE: (f32, f32, f32) = (0.05, 0.95, 0.5);
+
+/// A split ratio from server JSON as a share a layout can hold.
+fn split_share(ratio: f32) -> f32 {
+    let (least, most, none) = SPLIT_SHARE;
+    match ratio.is_finite() {
+        true => ratio.clamp(least, most),
+        false => none,
+    }
+}
+
+/// Counts the files Rex has asked to open, for a folder of each.
+static OPENED: AtomicU64 = AtomicU64::new(0);
+
+/// Waits before declaring our actions to a Rex server again after its notices ended, ms; then the socket is let go.
+const REDECLARE_MS: [u64; 4] = [500, 2000, 8000, 30000];
+
+/// `client.url.open` (`p`, the notice's payload): a web page opens in the browser; a file on the machine of the
+/// terminal that asked comes over through its block first.
+async fn open_for_rex(
+    this: &WeakEntity<Scute>,
+    cx: &mut AsyncWindowContext,
+    p: &serde_json::Value,
+) -> Result<serde_json::Value, (&'static str, &'static str)> {
+    let url = p["args"]["url"].as_str().unwrap_or_default().to_owned();
+    let block = p["block_id"].as_str().unwrap_or_default().to_owned();
+    let remote = this.update(cx, |s, cx| {
+        (s.tabs.iter().flat_map(|t| t.root.panes()))
+            .find_map(|p| p.read(cx).remote().filter(|r| r.at.block == block).cloned())
+    });
+    let local = match (url.strip_prefix("file://"), remote.ok().flatten()) {
+        (Some(path), Some(remote)) => {
+            let name = Path::new(path).file_name().map(|n| n.to_os_string());
+            let to = std::env::temp_dir().join("scute-open");
+            // As much as the cache may hold, as for a file shown in place.
+            let most = this
+                .update(cx, |s, _| s.look.ui.inlay.cache_bytes)
+                .unwrap_or(0);
+            match (remote.download(path, most).await, name) {
+                (Ok(bytes), Some(name)) => {
+                    // A folder of its own per call, so same-named files never meet; the file appears
+                    // whole, by rename.
+                    let n = OPENED.fetch_add(1, Ordering::Relaxed);
+                    let dir = to.join(format!("{}-{n}", std::process::id()));
+                    let (part, file) = (dir.join(".part"), dir.join(&name));
+                    std::fs::create_dir_all(&dir)
+                        .and_then(|_| std::fs::write(&part, bytes))
+                        .and_then(|_| std::fs::rename(&part, &file))
+                        .map(|_| crate::inlay::web::file_url(&file.to_string_lossy()))
+                        .map_err(|e| e.to_string())
+                }
+                (Err(e), _) => Err(e.to_string()),
+                (_, None) => Err(format!("{path} is not a file")),
+            }
+        }
+        _ => Ok(url),
+    };
+    match local {
+        Ok(url) => {
+            let _ = this.update(cx, |_, cx| cx.open_url(&url));
+            Ok(serde_json::Value::Null)
+        }
+        Err(e) => {
+            log::warn!("rex open: {e}");
+            Err(("internal", "Scute couldn't fetch the file"))
+        }
+    }
+}
+
+impl Scute {
+    /// Ends the session `id` and everything in it; its tabs close as Rex says it is gone (`PaneEvent::Ended`).
+    pub(super) fn end_session(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let link = (self.tabs.iter().flat_map(|t| t.root.panes()))
+            .find_map(|p| p.read(cx).remote().map(|r| r.link.clone()));
+        let Some(link) = link else {
+            return;
+        };
+        self.rex.retain(|x| x.id != id);
+        // Ending what the last tab shows leaves a new session behind it, not a closed window.
+        let on_it = |t: &Tab| {
+            (t.root.panes().iter())
+                .any(|p| (p.read(cx).remote()).is_some_and(|r| r.at.session == id))
+        };
+        if self.tabs.iter().all(on_it) {
+            let at = self.server(cx).map(|k| (k, String::new(), None));
+            self.tab_in(at, None, window, cx);
+        }
+        Self::tell_rex(
+            async move {
+                link.attach(&id).await?;
+                link.end(&id).await
+            },
+            cx,
+        );
+        self.focus_asking(window, cx);
+        cx.notify()
+    }
+
+    /// After a rename the sessions menu filters again, keeping the new name: Rex is still hearing of it.
+    fn renamed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.rex.clone();
+        self.ask(Ask::Filter, "", window, cx);
+        self.rex = rows;
+    }
+
+    /// Lets Rex drive this window: our actions as `scute.<name>` for its CLI and keymap, and `client.url.open`
+    /// (`rex open`, and `$BROWSER` in Rex terminals): a web page opens in the browser, a file on the terminal's
+    /// machine comes over through its block first; and Rex's questions: a pick of one item shows as a menu, the
+    /// rest get `not_supported`, so other apps keep showing them.
+    pub(super) fn serve_rex(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        extra: Option<&Entity<TermPane>>,
+    ) {
+        const OPEN: &str = "client.url.open";
+        // Every server this window shows a pane from, once each by socket: the pane being wired
+        // counts too (it is not in a tab yet when `wire` calls this).
+        let mut links: Vec<scute_session::Link> = Vec::new();
+        let mut add = |link: &scute_session::Link| {
+            if !links.iter().any(|l| l.socket() == link.socket()) {
+                links.push(link.clone());
+            }
+        };
+        if let Some(p) = extra
+            && let Some(r) = p.read(cx).remote()
+        {
+            add(&r.link);
+        }
+        for pane in self.tabs.iter().flat_map(|t| t.root.panes()) {
+            if let Some(r) = pane.read(cx).remote() {
+                add(&r.link);
+            }
+        }
+        for link in links
+            .into_iter()
+            .filter(|l| self.served_rex.insert(l.socket().to_owned()))
+        {
+            let socket = link.socket().to_owned();
+            cx.spawn_in(window, async move |this, cx| {
+                let names: Vec<(String, &str)> = (ACTIONS.iter())
+                    .map(|(n, l, ..)| (format!("scute.{n}"), *l))
+                    .chain([(OPEN.to_owned(), "Open")])
+                    .collect();
+                let declared: Vec<(&str, &str)> =
+                    names.iter().map(|(n, l)| (n.as_str(), *l)).collect();
+                // The server going away ends its notices; declaring again waits out `REDECLARE_MS` (a
+                // declaration that works starts the table over). Past the table the socket is let go, so
+                // the next pane wired to it serves it afresh.
+                let mut waits = REDECLARE_MS.iter();
+                'serve: loop {
+                    match link.declare(&declared).await {
+                        Ok(_) => waits = REDECLARE_MS.iter(),
+                        Err(e) => log::warn!("Rex actions: {e}"),
+                    }
+                    let notices = link.notices();
+                    while let Ok(n) = notices.recv().await {
+                        let p = &n.payload;
+                        let call = p["call_id"].as_str().unwrap_or_default().to_owned();
+                        let asked = p["action"].as_str().unwrap_or_default();
+                        let ours = (asked.strip_prefix("scute."))
+                            .and_then(|a| ACTIONS.iter().find(|(name, ..)| *name == a));
+                        let answer = match (n.name.as_str(), ours) {
+                            ("client_perform_requested", Some((name, ..))) => {
+                                let done =
+                                    this.update_in(cx, |s, window, cx| s.act(name, window, cx));
+                                if done.is_err() {
+                                    break 'serve;
+                                }
+                                Ok(serde_json::Value::Null)
+                            }
+                            ("client_perform_requested", None) if asked == OPEN => {
+                                open_for_rex(&this, cx, p).await
+                            }
+                            ("client_perform_requested", None) => {
+                                Err(("not_supported", "Scute has no such action"))
+                            }
+                            // A pick of one item shows as a menu, answered when picked or closed; a line of text in a field
+                            // on the same menu, answered with Enter; the rest we can't show yet.
+                            ("client_prompt_requested", _)
+                                if (p["prompt"]["kind"] == "pick"
+                                    && p["prompt"]["multiple"] != true)
+                                    || p["prompt"]["kind"] == "input" =>
+                            {
+                                let (link, asks) = (link.clone(), p["prompt"].clone());
+                                let _ = this.update_in(cx, |s, window, cx| {
+                                    s.prompted(link, call, asks, window, cx)
+                                });
+                                continue;
+                            }
+                            ("session_view", _) => {
+                                let session = n.session.clone().unwrap_or_default();
+                                let _ = this.update_in(cx, |s, window, cx| {
+                                    s.follow(&session, p, window, cx)
+                                });
+                                continue;
+                            }
+                            ("client_prompt_ended", _) => {
+                                let _ = this.update_in(cx, |s, window, cx| {
+                                    if matches!(&s.over, Over::Prompt { call: c, .. } if *c == call)
+                                    {
+                                        s.open(Over::None, window, cx)
+                                    }
+                                });
+                                continue;
+                            }
+                            ("client_prompt_requested", _) => {
+                                Err(("not_supported", "Scute shows only pick prompts"))
+                            }
+                            _ => continue,
+                        };
+                        if let Err(e) = link.reply(&call, answer).await {
+                            log::warn!("Rex reply: {e}");
+                        }
+                    }
+                    match waits.next() {
+                        Some(ms) => {
+                            let wait = Duration::from_millis(*ms);
+                            cx.background_executor().timer(wait).await
+                        }
+                        None => break,
+                    }
+                }
+                let _ = this.update(cx, |s, _| s.served_rex.remove(&socket));
+            })
+            .detach();
+        }
+    }
+
+    /// Shows Rex's question `asks` (call `call` on `link`) as a menu, with a field when it asks for a line of text.
+    fn prompted(
+        &mut self,
+        link: Link,
+        call: String,
+        asks: serde_json::Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let field = (asks["kind"] == "input").then(|| {
+            let text = |k: &str| asks[k].as_str().unwrap_or_default().to_owned();
+            let look = self.look.clone();
+            let field = cx.new(|cx| Field::new(&text("value"), &text("placeholder"), look, cx));
+            let events = cx.subscribe_in(&field, window, |s, field, ev, window, cx| {
+                let answer = match ev {
+                    FieldEvent::Submit => {
+                        serde_json::json!({ "text": field.read(cx).text() })
+                    }
+                    FieldEvent::Cancel => {
+                        serde_json::json!({ "cancelled": true })
+                    }
+                    FieldEvent::Change => return,
+                };
+                s.answer(answer, cx);
+                s.open(Over::None, window, cx)
+            });
+            (field, events)
+        });
+        let over = Over::Prompt {
+            link,
+            call,
+            asks,
+            field,
+        };
+        self.open(over, window, cx)
+    }
+
+    /// A Rex session made elsewhere, whole: a tab for each of its windows, with its splits and blocks.
+    pub(super) fn open_session(
+        &mut self,
+        socket: PathBuf,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let link = (self.tabs.iter().flat_map(|t| t.root.panes()))
+            .find_map(|p| p.read(cx).remote().map(|r| r.link.clone()));
+        let Some(link) = link else {
+            return self.new_tab(Some((socket, id, None)), window, cx);
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let wins = link
+                .attach(&id)
+                .await
+                .map(|v| windows(&v))
+                .unwrap_or_default();
+            let _ = this.update_in(cx, |s, window, cx| {
+                let first = s.tabs.len();
+                s.followed.insert(id.clone(), wins.clone());
+                let tabs = s.tabs_of(&socket, &id, wins, &mut HashMap::new(), window, cx);
+                s.tabs.extend(tabs);
+                match s.tabs.len() > first {
+                    true => s.select(first, window, cx),
+                    false => s.new_tab(Some((socket, id, None)), window, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// A tab for each Rex window, with its splits; a block already shown in `keep` keeps its pane.
+    fn tabs_of(
+        &mut self,
+        socket: &Path,
+        id: &str,
+        wins: Vec<RexWindow>,
+        keep: &mut HashMap<String, Entity<TermPane>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Tab> {
+        let mut tabs = Vec::new();
+        for w in wins {
+            let Some(root) =
+                (w.layout.as_ref()).and_then(|l| self.grow(socket, id, l, keep, window, cx))
+            else {
+                continue;
+            };
+            let panes = root.panes();
+            let focused = (panes.iter())
+                .find(|p| {
+                    let at = p.read(cx).remote().map(|r| r.at.block.clone());
+                    at.is_some() && at == w.focused
+                })
+                .or(panes.first())
+                .cloned();
+            if let Some(focused) = focused {
+                self.next_tab += 1;
+                tabs.push(Tab {
+                    id: self.next_tab,
+                    root,
+                    focused,
+                    zoomed: false,
+                    name: None,
+                    muted: false,
+                });
+            }
+        }
+        tabs
+    }
+
+    /// Follows a Rex session opened whole when its windows or splits change elsewhere: its tabs are laid out again
+    /// where they were, keeping the panes of blocks still there.
+    fn follow(
+        &mut self,
+        session: &str,
+        view: &serde_json::Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let wins = windows(view);
+        if self.followed.get(session).is_none_or(|w| *w == wins) {
+            return;
+        }
+        self.followed.insert(session.to_owned(), wins.clone());
+        let of_session = |t: &Tab, cx: &App| {
+            (t.root.panes().iter())
+                .all(|p| p.read(cx).remote().is_some_and(|r| r.at.session == session))
+        };
+        let Some(first) = self.tabs.iter().position(|t| of_session(t, cx)) else {
+            return;
+        };
+        let socket = (self.tabs.get(first)).and_then(|t| {
+            t.focused
+                .read(cx)
+                .remote()
+                .map(|r| r.link.socket().to_owned())
+        });
+        let Some(socket) = socket else { return };
+        let shown = self.tabs.get(self.active).map(|t| t.focused.clone());
+        let (mut old, rest): (Vec<Tab>, Vec<Tab>) = std::mem::take(&mut self.tabs)
+            .into_iter()
+            .partition(|t| of_session(t, cx));
+        self.tabs = rest;
+        let mut keep: HashMap<String, Entity<TermPane>> = (old.iter())
+            .flat_map(|t| t.root.panes())
+            .filter_map(|p| Some((p.read(cx).remote()?.at.block.clone(), p.clone())))
+            .collect();
+        let mut tabs = self.tabs_of(&socket, session, wins, &mut keep, window, cx);
+        // A window that was here is the same tab laid out again: it keeps its number, its name and its silence.
+        for t in &mut tabs {
+            let panes = t.root.panes();
+            let was = (old.iter()).position(|o| o.root.panes().iter().any(|p| panes.contains(p)));
+            if let Some(was) = was {
+                let was = old.swap_remove(was);
+                (t.id, t.name, t.muted) = (was.id, was.name, was.muted);
+            }
+        }
+        let at = first.min(self.tabs.len());
+        self.tabs.splice(at..at, tabs);
+        // The tab on show stays on show wherever it now stands; only when it is gone does another take its place.
+        let on = shown.and_then(|p| (self.tabs.iter()).position(|t| t.root.panes().contains(&p)));
+        match on {
+            Some(i) => self.active = i,
+            None if self.tabs.is_empty() => {}
+            None => self.select(self.active.min(self.tabs.len() - 1), window, cx),
+        }
+        cx.notify();
+    }
+
+    /// A Rex layout as our splits, a pane on each block (the one in `keep` if shown already); runs along one axis
+    /// merge, as ours do.
+    fn grow(
+        &mut self,
+        socket: &Path,
+        session: &str,
+        layout: &Layout,
+        keep: &mut HashMap<String, Entity<TermPane>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Split> {
+        match layout {
+            Layout::Block(b) => {
+                if let Some(p) = keep.remove(b) {
+                    return Some(Split::Pane(p));
+                }
+                let at = (socket.to_owned(), session.to_owned(), Some(b.clone()));
+                self.open_pane(Some(at), None, window, cx).map(Split::Pane)
+            }
+            Layout::Split {
+                across,
+                ratio,
+                before,
+                after,
+            } => {
+                let axis = if *across { Axis::Across } else { Axis::Down };
+                // The ratio is server JSON: keep it a share a layout can hold.
+                let ratio = split_share(*ratio);
+                // `before` weighs `ratio` and `after` the rest; a run along the same axis spreads its share over its
+                // own weights.
+                let mut kids: Vec<(f32, Split)> = [(ratio, before), (1. - ratio, after)]
+                    .into_iter()
+                    .filter_map(|(w, k)| {
+                        Some((w, self.grow(socket, session, k, keep, window, cx)?))
+                    })
+                    .flat_map(|(w, k)| match k {
+                        Split::Run(a, inner) if a == axis => {
+                            let sum: f32 = inner.iter().map(|(x, _)| x).sum();
+                            let n = inner.len().max(1) as f32;
+                            inner
+                                .into_iter()
+                                .map(|(x, k)| {
+                                    let share = if sum > 0. && sum.is_finite() {
+                                        w * x / sum
+                                    } else {
+                                        w / n
+                                    };
+                                    (share, k)
+                                })
+                                .collect()
+                        }
+                        k => vec![(w, k)],
+                    })
+                    .collect();
+                match kids.len() {
+                    0 => None,
+                    1 => kids.pop().map(|(_, k)| k),
+                    _ => Some(Split::Run(axis, kids)),
+                }
+            }
+        }
+    }
+
+    /// The Rex server this window's panes use, else this machine's when it runs; `None` without Rex.
+    pub(super) fn server(&self, cx: &App) -> Option<PathBuf> {
+        (self.tabs.iter().flat_map(|t| t.root.panes()))
+            .find_map(|p| p.read(cx).remote().map(|r| r.link.socket().to_owned()))
+            .or_else(|| default_socket().filter(|s| s.exists()))
+    }
+
+    /// Opens the sessions menu with its field doing `ask`, starting from `text`, and reads the sessions again: this
+    /// server's and each listed machine's.
+    pub(super) fn ask(
+        &mut self,
+        ask: Ask,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let w = &self.look.ui.rex.words;
+        let hint = match ask {
+            Ask::Filter => &w.filter,
+            Ask::AddHost => &w.add_host,
+            Ask::RenameSession(_) | Ask::RenameHost(_) => &w.rename,
+        };
+        let look = self.look.clone();
+        let field = cx.new(|cx| Field::new(text, hint, look, cx));
+        let events = cx.subscribe_in(&field, window, |s, field, ev, window, cx| match ev {
+            FieldEvent::Change => cx.notify(),
+            FieldEvent::Submit => {
+                let text = field.read(cx).text().trim().to_owned();
+                s.submit(text, window, cx)
+            }
+            // One layer at a time: the small menu, the name being edited, then the menu.
+            FieldEvent::Cancel => {
+                let (small, filtering) = match &mut s.over {
+                    Over::Sessions { held, ask, .. } => {
+                        (held.take().is_some(), *ask == Ask::Filter)
+                    }
+                    Over::None
+                    | Over::Palette { .. }
+                    | Over::Rename { .. }
+                    | Over::Activity { .. }
+                    | Over::Commands
+                    | Over::Tab(_)
+                    | Over::Confirm(_)
+                    | Over::Quit(_)
+                    | Over::Prompt { .. } => (false, true),
+                };
+                match (small, filtering) {
+                    (true, _) => cx.notify(),
+                    (false, true) => s.open(Over::None, window, cx),
+                    (false, false) => s.ask(Ask::Filter, "", window, cx),
+                }
+            }
+        });
+        let over = Over::Sessions {
+            ask,
+            field,
+            _events: events,
+            error: None,
+            held: None,
+        };
+        self.open(over, window, cx);
+        let link = (self.tabs.iter().flat_map(|t| t.root.panes()))
+            .find_map(|p| p.read(cx).remote().map(|r| r.link.clone()));
+        if let Some(link) = link {
+            cx.spawn(async move |this, cx| {
+                if let Ok(rows) = link.sessions().await {
+                    let _ = this.update(cx, |s, cx| {
+                        s.rex = rows;
+                        cx.notify()
+                    });
+                }
+            })
+            .detach();
+        }
+        let (hosts, tuning) = (self.look.ui.rex.hosts.clone(), self.tuning());
+        for (h, host) in hosts.into_iter().enumerate() {
+            self.host_sessions.entry(h).or_insert(None);
+            let tuning = tuning.clone();
+            cx.spawn(async move |this, cx| {
+                let rows = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let socket = reach(&host.endpoint, tuning.connect_ms).ok()?;
+                        let link = Link::get(&socket, &tuning).ok()?;
+                        link.sessions().await.ok()
+                    })
+                    .await;
+                let _ = this.update(cx, |s, cx| {
+                    s.host_sessions.insert(h, Some(rows.unwrap_or_default()));
+                    cx.notify()
+                });
+            })
+            .detach();
+        }
+        cx.notify()
+    }
+
+    /// Enter in the sessions menu's field, by what it is asking.
+    fn submit(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Over::Sessions { ask, error, .. } = &mut self.over else {
+            return;
+        };
+        *error = None;
+        let ask = ask.clone();
+        let hosts = self.look.ui.rex.hosts.clone();
+        let set_hosts = |hosts: Vec<scute_config::Host>, cx: &mut App| {
+            let v = serde_json::to_value(hosts).unwrap_or_default();
+            live::set(cx, "ui/rex/hosts", v)
+        };
+        match ask {
+            Ask::Filter => {
+                let hit = (self.rex.iter())
+                    .find(|x| x.label.to_lowercase().contains(&text.to_lowercase()))
+                    .map(|x| x.id.clone());
+                self.open(Over::None, window, cx);
+                match (hit, text.is_empty()) {
+                    (Some(id), _) => self.pick(Pick::Session(id), window, cx),
+                    (None, false) => {
+                        let at = self.server(cx).map(|k| (k, text, None));
+                        self.new_tab(at, window, cx)
+                    }
+                    (None, true) => {}
+                }
+            }
+            Ask::AddHost => {
+                let Some((endpoint, label)) = host_of(&text) else {
+                    return;
+                };
+                let wait = self.look.ui.rex.connect_ms;
+                let reaching = self.look.ui.rex.words.reaching.clone();
+                self.fail(Some(format!("{reaching} {label}")));
+                cx.spawn_in(window, async move |this, cx| {
+                    let e = endpoint.clone();
+                    let found = cx
+                        .background_executor()
+                        .spawn(async move { reach(&e, wait) })
+                        .await;
+                    let _ = this.update_in(cx, |s, window, cx| match found {
+                        Ok(_) => {
+                            let mut hosts = s.look.ui.rex.hosts.clone();
+                            hosts.push(scute_config::Host { label, endpoint });
+                            let failed = set_hosts(hosts, cx).err();
+                            s.ask(Ask::Filter, "", window, cx);
+                            s.fail(failed)
+                        }
+                        Err(e) => {
+                            s.fail(Some(e.to_string()));
+                            cx.notify()
+                        }
+                    });
+                })
+                .detach();
+            }
+            Ask::RenameSession(id) => {
+                let link = (self.tabs.iter().flat_map(|t| t.root.panes()))
+                    .find_map(|p| p.read(cx).remote().map(|r| r.link.clone()));
+                if let Some(link) = link {
+                    if let Some(x) = self.rex.iter_mut().find(|x| x.id == id) {
+                        x.label = text.clone();
+                    }
+                    Self::tell_rex(async move { link.rename(&id, &text).await }, cx);
+                }
+                self.renamed(window, cx);
+            }
+            Ask::RenameHost(h) => {
+                let mut hosts = hosts;
+                if let Some(host) = hosts.get_mut(h) {
+                    host.label = text;
+                }
+                let failed = set_hosts(hosts, cx).err();
+                self.ask(Ask::Filter, "", window, cx);
+                self.fail(failed)
+            }
+        }
+        cx.notify()
+    }
+
+    /// Opens session `i` of this server's (`session1`..`session9`).
+    pub(super) fn go_session(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.rex.get(i).map(|x| x.id.clone()) {
+            self.pick(Pick::Session(id), window, cx)
+        }
+    }
+
+    /// The Rex client's pacing, from `ui.json` `rex`.
+    pub(super) fn tuning(&self) -> Tuning {
+        let r = &self.look.ui.rex;
+        Tuning {
+            backoff_ms: r.backoff_ms.clone(),
+            attempts: r.attempts,
+            resize_batch_ms: r.resize_batch_ms,
+            ping_ms: r.ping_ms,
+            silence_ms: r.silence_ms,
+            connect_ms: r.connect_ms,
+        }
+    }
+
+    /// The ids of the Rex sessions shown in this window's tabs.
+    pub(super) fn open_sessions(&self, cx: &App) -> Vec<String> {
+        let panes = self.tabs.iter().flat_map(|t| t.root.panes());
+        panes
+            .filter_map(|p| p.read(cx).remote().map(|r| r.at.session.clone()))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Server ratios of every kind come out a share a layout can hold.
+    #[test]
+    fn split_ratios_are_sanitised() {
+        for (name, ratio, want) in [
+            ("middle", 0.3, 0.3),
+            ("nan", f32::NAN, 0.5),
+            ("infinite", f32::INFINITY, 0.5),
+            ("negative infinity", f32::NEG_INFINITY, 0.5),
+            ("negative", -2., 0.05),
+            ("zero", 0., 0.05),
+            ("one", 1., 0.95),
+            ("over one", 7., 0.95),
+        ] {
+            assert_eq!(split_share(ratio), want, "{name}");
+        }
+    }
+}

@@ -1,0 +1,541 @@
+//! A window's life: the app opening, the bundled type, a new window and what it starts with, what it hears of the
+//! world, its clocks, the film under the frame, the corner's word, and wearing the design again.
+
+use super::{Over, Scute, Shut, TYPING, Tab};
+use crate::live::{self, Live};
+use crate::look::{Look, Room, Screen, room, sized};
+use crate::restore::State;
+use crate::settings::Open;
+use crate::wallpaper;
+use parallax::gpui::{
+    App, AppContext, Bounds, Context, Task, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowOptions, px, size,
+};
+use parallax::prelude::*;
+use parallax::widgets::Root;
+use scute_config::{Chord, Platform};
+use scute_session::install_zsh;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+/// The type Scute is drawn in, bundled so it looks the same everywhere: Geist Plus for the interface, Geist Mono for
+/// the grid, Symbols Nerd Font for the prompt's icons (SIL OFL 1.1 and MIT, assets/fonts).
+/// The type built into the app, by file: the UI's Geist Plus, the terminal's Geist Mono and the Nerd Font symbols.
+const FONTS: &[(&str, &[u8])] = &[
+    (
+        "GeistPlus-Regular.ttf",
+        include_bytes!("../../../../assets/fonts/GeistPlus-Regular.ttf"),
+    ),
+    (
+        "GeistPlus-Medium.ttf",
+        include_bytes!("../../../../assets/fonts/GeistPlus-Medium.ttf"),
+    ),
+    (
+        "GeistPlus-SemiBold.ttf",
+        include_bytes!("../../../../assets/fonts/GeistPlus-SemiBold.ttf"),
+    ),
+    (
+        "GeistPlus-Bold.ttf",
+        include_bytes!("../../../../assets/fonts/GeistPlus-Bold.ttf"),
+    ),
+    (
+        "GeistPlusRounded-Regular.ttf",
+        include_bytes!("../../../../assets/fonts/GeistPlusRounded-Regular.ttf"),
+    ),
+    (
+        "GeistPlusRounded-Medium.ttf",
+        include_bytes!("../../../../assets/fonts/GeistPlusRounded-Medium.ttf"),
+    ),
+    (
+        "GeistPlusRounded-SemiBold.ttf",
+        include_bytes!("../../../../assets/fonts/GeistPlusRounded-SemiBold.ttf"),
+    ),
+    (
+        "GeistMono-Regular.ttf",
+        include_bytes!("../../../../assets/fonts/GeistMono-Regular.ttf"),
+    ),
+    (
+        "GeistMono-Medium.ttf",
+        include_bytes!("../../../../assets/fonts/GeistMono-Medium.ttf"),
+    ),
+    (
+        "GeistMono-Bold.ttf",
+        include_bytes!("../../../../assets/fonts/GeistMono-Bold.ttf"),
+    ),
+    (
+        "GeistMono-Italic.ttf",
+        include_bytes!("../../../../assets/fonts/GeistMono-Italic.ttf"),
+    ),
+    (
+        "GeistMono-BoldItalic.ttf",
+        include_bytes!("../../../../assets/fonts/GeistMono-BoldItalic.ttf"),
+    ),
+    (
+        "SymbolsNerdFontMono-Regular.ttf",
+        include_bytes!("../../../../assets/fonts/SymbolsNerdFontMono-Regular.ttf"),
+    ),
+    // Noto Color Emoji's CBDT build, renamed so an installed COLRv1 one (which GPUI can't draw) never wins. macOS
+    // can't read CBDT and uses its own emoji.
+    (
+        "ScuteEmoji.ttf",
+        include_bytes!("../../../../assets/fonts/ScuteEmoji.ttf"),
+    ),
+];
+
+/// Adds the bundled type to the app's text system.
+pub fn fonts(cx: &mut App) {
+    // One at a time: a font this system can't read (the CBDT emoji on macOS) must not take the others with it.
+    for (name, font) in FONTS {
+        if let Err(e) = cx
+            .text_system()
+            .add_fonts(vec![std::borrow::Cow::Borrowed(*font)])
+        {
+            log::warn!("bundled font {name}: {e:#}");
+        }
+    }
+}
+
+pub fn open(cx: &mut App) {
+    fonts(cx);
+    parallax_system::init(cx);
+    // The prompt marks a shell Scute doesn't start (Rex's) sources from the owner's .zshrc.
+    install_zsh();
+    if let Err(e) = parallax_notifications::listen(cx) {
+        log::info!("notifications: {e}");
+    }
+    // A notification clicked or answered: every window looks for the tab it came from.
+    parallax::on_app_opened(cx, |opened, cx| {
+        cx.set_global(Opened(opened.page, opened.payload));
+    });
+    match live::start(cx) {
+        Ok(()) => {
+            crate::card::follow(cx);
+            crate::update::follow(cx);
+            crate::chrome::menus(cx);
+            let restore = live::design(cx).ui.restore.clone();
+            let mut state = State::load();
+            if !restore.tabs {
+                state.tabs.clear();
+            }
+            if !restore.window {
+                (state.window, state.maximized) = (None, false);
+            }
+            window_for(state, None, cx)
+        }
+        Err(e) => log::error!("the bundled design doesn't parse: {e}"),
+    }
+    cx.activate(true);
+}
+
+/// The page and reply of the notification last opened, for the window that has its tab.
+#[derive(Default)]
+struct Opened(Option<String>, Option<String>);
+impl parallax::gpui::Global for Opened {}
+
+/// Opens one more Scute window, as `state` had it (empty: one tab at the default size).
+/// A new window on `state`, or holding `tab` alone (moved from another window, its sessions running on).
+pub(super) fn window_for(state: State, tab: Option<Tab>, cx: &mut App) {
+    // The chrome as the display it opens on sizes it. Its density is known only once the window is open: one device
+    // pixel per px until then (`Scute::render` sizes it again for the real one).
+    let screen = Screen {
+        scale: 1.,
+        width: cx
+            .primary_display()
+            .map(|d| f32::from(d.bounds().size.width)),
+    };
+    let ui = sized(&live::design(cx).ui, screen).ui;
+    let w = &ui.window;
+    let background = see_through(w);
+    let [width, height] = state.window.unwrap_or([w.width, w.height]);
+    // `centered` keeps a restored or default size inside the display's visible bounds: never larger than the screen.
+    let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
+    let [least_w, least_h] = w.least.map(|n| px(n * ui.grid));
+    let options = WindowOptions {
+        window_bounds: Some(match state.maximized {
+            true => WindowBounds::Maximized(bounds),
+            false => WindowBounds::Windowed(bounds),
+        }),
+        window_min_size: Some(size(least_w, least_h)),
+        window_background: background,
+        app_id: Some("cc.skink.Scute".into()),
+        ..Default::default()
+    };
+    // This system's frame, the traffic lights where the bar leaves them room.
+    let options = crate::chrome::options(options, &ui.window.lights, &ui.bar);
+    let opened = cx.open_window(options, move |window, cx| {
+        let app = cx.new(|cx| Scute::with(state, tab, window, cx));
+        cx.new(|cx| Root::new(app, window, cx))
+    });
+    cx.spawn(async move |_| {
+        if let Err(e) = opened.await {
+            log::error!("cannot open the window: {e:#}");
+        }
+    })
+    .detach();
+}
+
+/// A see-through frame lets the desktop show, blurred where the compositor can (`window.blur`).
+fn see_through(w: &scute_config::WindowUi) -> WindowBackgroundAppearance {
+    match (w.opacity < 1., w.blur) {
+        (false, _) => WindowBackgroundAppearance::Opaque,
+        (true, false) => WindowBackgroundAppearance::Transparent,
+        (true, true) => WindowBackgroundAppearance::Blurred,
+    }
+}
+
+/// The key bindings in `ui.json`, as chords.
+fn chords(look: &Look) -> Rc<Vec<(String, Chord)>> {
+    let (chords, bad) = look.ui.chords(Platform::current());
+    for b in bad {
+        log::warn!("key binding not understood: {b}");
+    }
+    Rc::new(chords)
+}
+
+/// The chords a terminal leaves to the window. The typing table's keys (Enter, Escape, Backspace, the arrows) work
+/// only while a menu or a field is open, so they are always the program's.
+pub(super) fn grid_chords(chords: &[(String, Chord)]) -> Rc<Vec<(String, Chord)>> {
+    let typing = |name: &str| TYPING.iter().any(|(t, _)| *t == name);
+    Rc::new(chords.iter().filter(|(n, _)| !typing(n)).cloned().collect())
+}
+
+/// The theme after this one, in every window, and kept.
+pub(super) fn next_theme(cx: &mut App) {
+    let d = live::design(cx);
+    let at = d.themes.iter().position(|t| t.name == d.ui.theme);
+    let Some(next) = (d.themes)
+        .get(at.map_or(0, |i| i + 1) % d.themes.len().max(1))
+        .map(|t| t.name.clone())
+    else {
+        return;
+    };
+    if let Err(e) = live::set(cx, "ui/theme", next.into()) {
+        log::warn!("theme: {e}");
+    }
+}
+
+impl Scute {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with(State::default(), None, window, cx)
+    }
+
+    /// A window with `state`'s tabs, rail and folders (one new tab when it has none).
+    fn with(state: State, tab: Option<Tab>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let look = Look::new(live::design(cx), Screen::of(window, cx));
+        look.apply(cx);
+        let side = look.ui.tabs.side;
+        let shown = wallpaper::shown(&look.ui.wallpaper);
+        let picture = !matches!(shown, wallpaper::Shown::Field | wallpaper::Shown::Broken(_));
+        let (frame_source, rail_w) = (look.frame_shader(picture), look.g(look.ui.tabs.rail));
+        // Only a registered source counts as current, or a failed registration is never retried.
+        let frame_shader = cx
+            .register_material_shader(&frame_source)
+            .inspect_err(|e| log::warn!("frame shader: {e}"))
+            .ok();
+        let frame_source = if frame_shader.is_some() {
+            frame_source
+        } else {
+            String::new()
+        };
+        // A tight window starts with the side rail shut, so the terminal keeps its room.
+        let viewport = window.viewport_size().map(f32::from);
+        let tabs_open = match room(viewport, look.ui.grid, &look.ui.fit).0 {
+            Room::Tight => false,
+            Room::Regular | Room::Wide => true,
+        };
+        let mut this = Self {
+            chords: chords(&look),
+            look,
+            tabs: Vec::new(),
+            active: 0,
+            side,
+            tabs_open,
+            rail_w: state.rail.map_or(rail_w, px),
+            app_icons: HashMap::new(),
+            drag: None,
+            over: Over::None,
+            next_tab: 0,
+            closed: Vec::new(),
+            folders: state.folders.clone(),
+            spots: Rc::new(RefCell::new(HashMap::new())),
+            states: HashMap::new(),
+            title: String::new(),
+            recent: Vec::new(),
+            rex: Vec::new(),
+            launch: None,
+            host_sessions: HashMap::new(),
+            followed: HashMap::new(),
+            frame_shader,
+            frame_source,
+            wallpaper: shown,
+            film: None,
+            _tick: None,
+            seen: Rc::new(Cell::new([[0.; 4]; 3])),
+            _activation: None,
+            resizing: None,
+            _bounds: None,
+            _design: cx.observe_global_in::<Live>(window, Self::wear),
+            settings: None,
+            served_rex: HashSet::new(),
+            toast: crate::toast::Toast::Quiet,
+        };
+        this.watch(window, cx);
+        this.keep_time(window, cx);
+        let moved = tab.is_some();
+        if let Some(tab) = tab {
+            for p in tab.root.panes() {
+                this.wire(&p, window, cx);
+            }
+            // Its number comes with it; the next tab's is past it.
+            this.next_tab = tab.id;
+            this.tabs.push(tab);
+        }
+        for saved in state.tabs.iter().filter(|_| !moved) {
+            this.open_saved(saved, window, cx);
+        }
+        let launch = crate::args::launch();
+        if moved {
+            this.select(0, window, cx);
+        } else if launch.folder.is_some() || !launch.command.is_empty() {
+            this.launch = Some(launch);
+            this.new_tab(None, window, cx);
+        } else if this.tabs.is_empty() {
+            this.new_tab(None, window, cx);
+        } else {
+            this.select(state.active, window, cx);
+        }
+        // No shell could be opened at all (the log says why): a window with nothing to show goes.
+        if this.tabs.is_empty() {
+            window.remove_window();
+        }
+        this.serve_rex(window, cx, None);
+        if state.greet {
+            this.settings(Open::Welcome, window, cx);
+        }
+        this
+    }
+
+    /// What the window hears of the world: a word said anywhere, coming to the front, a resize, the close button and
+    /// a notification opened.
+    fn watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A word said anywhere in the app shows in the window in front, and goes by itself.
+        cx.observe_global_in::<crate::toast::Said>(window, |s, window, cx| {
+            if window.is_window_active() {
+                s.show_said(cx);
+            }
+        })
+        .detach();
+        // A Rex terminal takes its size from the client that owns it, and another window (or device) on the same
+        // session may have taken it: coming to the front takes it back.
+        self._activation = Some(cx.observe_window_activation(window, |s, window, cx| {
+            if window.is_window_active() {
+                s.claim(cx);
+                // A word said while another app was in front shows now, not never.
+                s.show_said(cx);
+            }
+        }));
+        self._bounds = Some(cx.observe_window_bounds(window, |s, window, cx| {
+            let rest = std::time::Duration::from_secs_f32(s.look.ui.motion.moving / 1000.);
+            s.resizing = Some(cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(rest).await;
+                let _ = this.update_in(cx, |s, window, cx| {
+                    s.resizing = None;
+                    s.save(window, cx);
+                    cx.notify()
+                });
+            }));
+        }));
+        // Closing the window asks first when a program runs; either way the tabs are kept for the next start.
+        let me = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            me.update(cx, |s, cx| {
+                if s.asks(Shut::Window, cx) {
+                    s.open(Over::Quit(window.mouse_position()), window, cx);
+                    return false;
+                }
+                s.save(window, cx);
+                true
+            })
+            .unwrap_or(true)
+        });
+        cx.observe_global_in::<Opened>(window, |s, window, cx| {
+            let Opened(page, reply) = cx.global::<Opened>();
+            let (page, reply) = (page.clone().unwrap_or_default(), reply.clone());
+            s.opened(&page, reply.as_deref(), window, cx);
+        })
+        .detach();
+    }
+
+    /// The window's clocks: the film under the frame, the field's steps and the save every `restore.every`, each
+    /// working while the window is in front.
+    fn keep_time(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.play(window, cx);
+        // The film's newest frame goes on show at its pace while the window is in front; behind others nobody takes
+        // frames and ffmpeg waits.
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let fps = this.update_in(cx, |s, window, cx| {
+                    if let Some((player, on_show)) = &mut s.film
+                        && window.is_window_active()
+                        && let Some(next) = player.next()
+                    {
+                        if let Some(old) = on_show.replace(next) {
+                            let _ = window.drop_image(old);
+                        }
+                        cx.notify()
+                    }
+                    s.look.ui.wallpaper.fps.max(1.)
+                });
+                let Ok(fps) = fps else { break };
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs_f32(1. / fps))
+                    .await;
+            }
+        })
+        .detach();
+        let fps = self.look.ui.backdrop.fps;
+        let reduce = cx.theme().motion.reduce_motion.resolve(cx.reduce_motion());
+        if fps > 0. && !reduce {
+            let step = std::time::Duration::from_secs_f32(1. / fps);
+            self._tick = Some(cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(step).await;
+                    let alive = this.update_in(cx, |_, window, cx| {
+                        if window.is_window_active() {
+                            cx.notify()
+                        }
+                    });
+                    if alive.is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let Ok(every) = this.update(cx, |s, _| s.look.ui.restore.every) else {
+                    return;
+                };
+                let every = std::time::Duration::from_millis(every.max(500));
+                cx.background_executor().timer(every).await;
+                let _ = this.update_in(cx, |s, window, cx| {
+                    if window.is_window_active() {
+                        s.save(window, cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// A setting changed: draw the design as it is now, here and in every pane.
+    /// Starts, keeps or ends the film under the frame to match the wallpaper; reduce motion shows its still.
+    fn play(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let reduce = cx.theme().motion.reduce_motion.resolve(cx.reduce_motion());
+        let want = match &self.wallpaper {
+            wallpaper::Shown::Film(file, _, still) if !reduce => Some((file.clone(), *still)),
+            _ => None,
+        };
+        if want.as_ref().map(|(f, _)| f) == self.film.as_ref().map(|(p, _)| &p.file) {
+            return;
+        }
+        if let Some((_, Some(old))) = self.film.take() {
+            let _ = window.drop_image(old);
+        }
+        let w = &self.look.ui.wallpaper;
+        self.film = want
+            .and_then(|(file, still)| {
+                let player = wallpaper::Player::start(&file, still, w);
+                player.inspect_err(|e| log::warn!("wallpaper: {e}")).ok()
+            })
+            .map(|p| (p, None));
+    }
+
+    /// Shows the last word said anywhere, unless this window already shows that very saying.
+    fn show_said(&mut self, cx: &mut Context<Self>) {
+        // Nothing said yet means no `Said` at all: the window may come to the front before the first word.
+        let Some(crate::toast::Said(said, word)) = cx.try_global::<crate::toast::Said>() else {
+            return;
+        };
+        let (said, word) = (*said, word.clone());
+        if said == 0
+            || matches!(&self.toast, crate::toast::Toast::Saying { said: shown, .. } if *shown == said)
+        {
+            return;
+        }
+        let wait = std::time::Duration::from_millis(self.look.ui.toast.ms);
+        let timer = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |s, cx| s.toasted(crate::toast::Event::Over(said), cx));
+        });
+        self.toast = std::mem::replace(&mut self.toast, crate::toast::Toast::Quiet)
+            .next(crate::toast::Event::Say { said, word, timer });
+        cx.notify();
+    }
+
+    /// The one place the toast changes.
+    pub(super) fn toasted(&mut self, ev: crate::toast::Event<Task<()>>, cx: &mut Context<Self>) {
+        let toast = std::mem::replace(&mut self.toast, crate::toast::Toast::Quiet);
+        self.toast = toast.next(ev);
+        cx.notify();
+    }
+
+    pub(super) fn wear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let side = self.look.ui.tabs.side;
+        self.look = Look::new(live::design(cx), Screen::of(window, cx));
+        self.look.apply(cx);
+        self.chords = chords(&self.look);
+        window.set_background_appearance(see_through(&self.look.ui.window));
+        self.wallpaper = wallpaper::shown(&self.look.ui.wallpaper);
+        let picture = !matches!(
+            self.wallpaper,
+            wallpaper::Shown::Field | wallpaper::Shown::Broken(_)
+        );
+        self.play(window, cx);
+        let source = self.look.frame_shader(picture);
+        if source != self.frame_source {
+            match cx.register_material_shader(&source) {
+                Ok(id) => {
+                    self.frame_shader = Some(id);
+                    self.frame_source = source;
+                }
+                Err(e) => log::warn!("frame shader: {e}"),
+            }
+        }
+        if self.look.ui.tabs.side != side {
+            self.side = self.look.ui.tabs.side;
+            // A rail moved to a new side starts as a fresh window's would: open, room permitting.
+            let viewport = window.viewport_size().map(f32::from);
+            self.tabs_open = matches!(
+                room(viewport, self.look.ui.grid, &self.look.ui.fit).0,
+                Room::Regular | Room::Wide
+            );
+        }
+        for p in self.tabs.iter().flat_map(|t| t.root.panes()) {
+            let (look, chords) = (self.look.clone(), grid_chords(&self.chords));
+            p.update(cx, |p, cx| p.set_look(look, chords, cx));
+        }
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_keys_reach_the_program() {
+        let (store, _) = scute_config::store::Store::load(None).expect("the bundled design parses");
+        for platform in [Platform::Mac, Platform::Other] {
+            let (chords, bad) = store.design.ui.chords(platform);
+            assert!(bad.is_empty(), "{bad:?}");
+            let taken: Vec<_> = grid_chords(&chords)
+                .iter()
+                .filter(|(_, c)| !(c.ctrl || c.shift || c.alt || c.super_))
+                .map(|(n, c)| (n.clone(), c.key.clone()))
+                .collect();
+            assert_eq!(taken, [("fullscreen".to_owned(), "f11".to_owned())]);
+        }
+    }
+}

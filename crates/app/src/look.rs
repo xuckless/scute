@@ -225,7 +225,8 @@ impl Look {
         }
     }
 
-    /// `n` steps of the grid every size of the chrome sits on (`ui.json` `grid`).
+    /// `n` steps of the grid every size of the chrome sits on (`ui.json` `grid`, logical px): 4 is a whole 5 device px
+    /// at 1.25x.
     pub fn g(&self, n: f32) -> Pixels {
         px(n * self.ui.grid)
     }
