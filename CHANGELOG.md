@@ -3,6 +3,14 @@
 All notable changes are here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- The pane header no longer flickers with the program's top row: it showed the frame before the newest (so it ran
+  out of step with the row), and it blinked with every redraw that clears the row first. It now takes a colour once it
+  has held for `pane.headerSettleMs` (150 ms) and redraws as soon as it does.
+
 ## [1.0.2] - 2026-12-18
 
 ### Added

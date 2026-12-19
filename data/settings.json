@@ -43,6 +43,7 @@
     ["ui/pane/radius", {"name": "Corner radius", "min": 0, "max": 40, "unit": "px"}],
     ["ui/pane/pad", {"name": "Padding", "min": 0, "max": 24, "unit": "px"}],
     ["ui/pane/header", {"name": "Header row"}],
+    ["ui/pane/headerSettleMs", {"name": "Header colour follows after", "unit": "ms", "min": 0, "max": 1000, "step": 10, "help": "How long the program's top-row colour must hold before the header wears it"}],
     ["ui/pane/restDim", {"name": "Dim panes without focus"}],
     ["ui/prompt", {"name": "Prompt"}],
     ["ui/prompt/caret", {"choices": ["bar", "block", "underline"]}],

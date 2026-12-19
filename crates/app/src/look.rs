@@ -937,6 +937,7 @@ mod tests {
         "mouse.click",
         "mouse.autoscroll",
         "programs.lookMs",
+        "pane.headerSettleMs",
         "restore.every",
         "notify.finishedAfter",
         // Counts.

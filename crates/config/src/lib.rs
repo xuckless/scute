@@ -1502,6 +1502,9 @@ pub struct Pane {
     pub title: f32,
     pub header_gap: f32,
     pub header_pad: [f32; 2],
+    /// How long the program's top-row colour must hold before the header takes it, ms: a program that clears its
+    /// screen and paints it again shows the cleared row for a frame, and the header must not blink with it.
+    pub header_settle_ms: u64,
     /// A header button's size and corner, the gap between buttons (logical px), its wash under the pointer.
     pub button: f32,
     pub button_radius: f32,

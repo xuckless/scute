@@ -128,6 +128,8 @@ pub struct TermPane {
     term: Term,
     pane: Pane,
     frame: Option<Rc<Frame>>,
+    /// The colour the header wears, following the program's top row once a change has held.
+    header: Header,
     pub focus: FocusHandle,
     look: Look,
     chords: Rc<Vec<(String, Chord)>>,
@@ -268,6 +270,7 @@ impl TermPane {
             place: pane.place.clone(),
             pane,
             frame: None,
+            header: Header::Settled(None),
             focus: cx.focus_handle(),
             look,
             chords,
@@ -456,9 +459,14 @@ impl TermPane {
         (host, path)
     }
 
+    /// The colour the header wears: the program's top-row colour once it has held (`Header`).
+    pub fn header_ground(&self) -> Option<Hsla> {
+        self.header.shown()
+    }
+
     /// The colour the program paints most of its top row in (its own ground where it paints none): the pane header
     /// wears it, so the header and the program's first row read as one surface.
-    pub fn top_ground(&self) -> Option<Hsla> {
+    fn top_ground(&self) -> Option<Hsla> {
         let frame = self.frame.as_ref()?;
         let mut cover: Vec<(scute_vt::Rgb, u16)> = vec![(frame.bg, frame.cols)];
         for run in frame.rows.first()? {
@@ -1349,13 +1357,106 @@ fn status(f: &[(String, String)]) -> Status {
     }
 }
 
+/// The header's colour: the program's top-row colour, taken once a change has held for `pane.headerSettleMs`. A
+/// program that clears its screen and paints it again shows the cleared row for a frame; the header doesn't blink.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Header {
+    Settled(Option<Hsla>),
+    /// The top row turned `to` at `since`; `shown` stays until it holds.
+    Changing {
+        shown: Option<Hsla>,
+        to: Option<Hsla>,
+        since: Instant,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum HeaderEvent {
+    /// A frame was drawn with this top-row colour.
+    Drawn(Option<Hsla>),
+    /// A draw with no new frame: time passed.
+    Tick,
+}
+
+impl Header {
+    /// What the header wears now.
+    fn shown(self) -> Option<Hsla> {
+        match self {
+            Header::Settled(c) | Header::Changing { shown: c, .. } => c,
+        }
+    }
+
+    fn next(self, ev: HeaderEvent, now: Instant, settle: Duration) -> Header {
+        let held = |since: Instant| now.duration_since(since) >= settle;
+        match (self, ev) {
+            (Header::Settled(c), HeaderEvent::Drawn(top)) if top == c => Header::Settled(c),
+            (Header::Settled(c), HeaderEvent::Drawn(top)) => match settle.is_zero() {
+                true => Header::Settled(top),
+                false => Header::Changing {
+                    shown: c,
+                    to: top,
+                    since: now,
+                },
+            },
+            (Header::Settled(c), HeaderEvent::Tick) => Header::Settled(c),
+            // Back to what shows before it held: the blink that never was.
+            (Header::Changing { shown, .. }, HeaderEvent::Drawn(top)) if top == shown => {
+                Header::Settled(shown)
+            }
+            (Header::Changing { to, since, .. }, HeaderEvent::Drawn(top)) if top == to => {
+                match held(since) {
+                    true => Header::Settled(to),
+                    false => self,
+                }
+            }
+            (Header::Changing { to, since, .. }, HeaderEvent::Tick) => match held(since) {
+                true => Header::Settled(to),
+                false => self,
+            },
+            // Something else again: it starts holding from now.
+            (Header::Changing { shown, .. }, HeaderEvent::Drawn(top)) => Header::Changing {
+                shown,
+                to: top,
+                since: now,
+            },
+        }
+    }
+}
+
 impl Render for TermPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        match self.term.frame() {
-            Ok(Some(f)) => self.frame = Some(Rc::new(f)),
-            Ok(None) => {}
-            Err(e) => log::warn!("frame: {e:?}"),
+        let now = Instant::now();
+        let drawn = match self.term.frame() {
+            Ok(Some(f)) => {
+                self.frame = Some(Rc::new(f));
+                Some(self.top_ground())
+            }
+            Ok(None) => None,
+            Err(e) => {
+                log::warn!("frame: {e:?}");
+                None
+            }
+        };
+        let settle = Duration::from_millis(self.look.ui.pane.header_settle_ms);
+        let header = match drawn {
+            Some(top) => self.header.next(HeaderEvent::Drawn(top), now, settle),
+            None => self.header.next(HeaderEvent::Tick, now, settle),
+        };
+        // A change that starts holding now is looked at again when it would have held.
+        if let Header::Changing { since, .. } = header
+            && since == now
+        {
+            cx.spawn(async move |me, cx| {
+                cx.background_executor().timer(settle).await;
+                let _ = me.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
         }
+        // The window drew the header before this draw moved it on: a colour that now shows needs one more.
+        if header.shown() != self.header.shown() {
+            cx.notify();
+        }
+        self.header = header;
         let metrics = self.cell(window);
         let line = px(metrics.cell().1);
         if let Some(keys) = self.hand_keys.take() {
@@ -2124,6 +2225,66 @@ fn press(b: MouseButton) -> Press {
 
 #[cfg(test)]
 mod tests {
+    /// The header follows the top row only once a colour holds: a frame of something else in between is no blink.
+    #[test]
+    fn the_header_takes_a_colour_once_it_holds() {
+        use super::{Header as H, HeaderEvent as E};
+        use parallax::gpui::{Hsla, hsla};
+        use std::time::{Duration, Instant};
+        let settle = Duration::from_millis(150);
+        let t0 = Instant::now();
+        let (early, late) = (
+            t0 + Duration::from_millis(50),
+            t0 + Duration::from_millis(200),
+        );
+        let green: Option<Hsla> = Some(hsla(0.33, 0.5, 0.4, 1.));
+        let grey: Option<Hsla> = Some(hsla(0., 0., 0.1, 1.));
+        let blue: Option<Hsla> = Some(hsla(0.6, 0.5, 0.4, 1.));
+        let to_grey = H::Changing {
+            shown: green,
+            to: grey,
+            since: t0,
+        };
+        // (from, event, at, settle, to).
+        let rows = [
+            (
+                H::Settled(green),
+                E::Drawn(green),
+                early,
+                settle,
+                H::Settled(green),
+            ),
+            (H::Settled(green), E::Drawn(grey), t0, settle, to_grey),
+            (
+                H::Settled(green),
+                E::Drawn(grey),
+                t0,
+                Duration::ZERO,
+                H::Settled(grey),
+            ),
+            (H::Settled(green), E::Tick, late, settle, H::Settled(green)),
+            (to_grey, E::Drawn(green), early, settle, H::Settled(green)),
+            (to_grey, E::Drawn(grey), early, settle, to_grey),
+            (to_grey, E::Drawn(grey), late, settle, H::Settled(grey)),
+            (to_grey, E::Tick, early, settle, to_grey),
+            (to_grey, E::Tick, late, settle, H::Settled(grey)),
+            (
+                to_grey,
+                E::Drawn(blue),
+                early,
+                settle,
+                H::Changing {
+                    shown: green,
+                    to: blue,
+                    since: early,
+                },
+            ),
+        ];
+        for (i, (from, ev, at, settle, want)) in rows.into_iter().enumerate() {
+            assert_eq!(from.next(ev, at, settle), want, "row {i}");
+        }
+    }
+
     use super::*;
 
     #[test]

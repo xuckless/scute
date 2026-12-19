@@ -3093,7 +3093,7 @@ impl Scute {
                 let program = glyph(&ui.programs, &p.program());
                 // The header wears the program's top-row colour, so it blends into whatever the program paints; as
                 // see-through as the terminal's ground (`pane.opacity`).
-                let ground = p.top_ground().unwrap_or(hsla(r.ground));
+                let ground = p.header_ground().unwrap_or(hsla(r.ground));
                 let see_through = pn.opacity < 1.;
                 let header = div()
                     .flex_none()
