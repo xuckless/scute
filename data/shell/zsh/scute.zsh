@@ -56,7 +56,10 @@ _scute_kit() {
   local kit=$_scute_root/kit
   local -a ours=($_scute_root/bin(N/))
   [[ -e $kit/on ]] && ours+=($kit/bin(N/))
-  path=($ours ${path:|ours})
+  # Compared resolved: a folder can come spelled two ways (macOS's /var is a link to /private/var).
+  local d real=(${ours:A}) rest=()
+  for d in $path; do (( ${real[(Ie)${d:A}]} )) || rest+=($d); done
+  path=($ours $rest)
   [[ -e $kit/on ]] || return 0
   # Only what the kit wrote: where the person has their own Starship or Sheldon config, the kit wrote none.
   [[ -e $kit/starship.toml ]] && export STARSHIP_CONFIG=$kit/starship.toml

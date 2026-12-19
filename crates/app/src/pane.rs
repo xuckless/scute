@@ -650,6 +650,12 @@ impl TermPane {
                             }
                             _ => {}
                         },
+                        // `clear` or Ctrl+L: what showed on the screen's rows goes with them; the history keeps its own.
+                        Kind::Erased => {
+                            let term = &self.term;
+                            self.shown
+                                .retain(|s| s.anchor.as_ref().is_some_and(|a| !term.on_screen(a)));
+                        }
                         Kind::Rex | Kind::Iterm | Kind::Sixel => {}
                     }
                 }

@@ -103,6 +103,18 @@ fn scanner_splits_streams() {
         ("rex bad nonce dropped", b"\x1b_rex1;abc;{}\x1b\\", b"", &[]),
         ("double esc", b"\x1b\x1b[A", b"\x1b\x1b[A", &[]),
         (
+            "an erased screen is teed",
+            b"\x1b[H\x1b[2J\x1b[3J$ ",
+            b"\x1b[H\x1b[2J\x1b[3J$ ",
+            &[(Kind::Erased, b"")],
+        ),
+        (
+            "other erases pass",
+            b"\x1b[J\x1b[22J\x1b[2K",
+            b"\x1b[J\x1b[22J\x1b[2K",
+            &[],
+        ),
+        (
             "esc not followed by ST cancels the string",
             b"\x1b]7337;a=\x1bb\x07",
             b"\x1b]7337;a=\x1bb\x07",
@@ -786,6 +798,36 @@ fn anchors_follow_their_text() {
             t.resize(*c, 4, 8, 16).unwrap();
         }
         assert_eq!(t.row_of(&a).map(|(r, _)| r), *want, "{what}");
+    }
+}
+
+/// `clear` and Ctrl+L tell the app the main screen was erased, with what was on it; a full-screen program erasing
+/// its own screen tells nothing.
+#[test]
+fn an_erased_main_screen_is_told() {
+    // (what, bytes, told, the anchor on row 1 still on the screen after).
+    let rows: &[(&str, &[u8], bool, bool)] = &[
+        ("clear", b"\x1b[H\x1b[2J\x1b[3J", true, true),
+        ("ctrl+l", b"\x1b[H\x1b[2J", true, true),
+        (
+            "full-screen program",
+            b"\x1b[?1049h\x1b[2J\x1b[?1049l",
+            false,
+            true,
+        ),
+        (
+            "scrolled into the history",
+            b"\r\n1\r\n2\r\n3\r\n4\r\n5",
+            false,
+            false,
+        ),
+    ];
+    for (what, bytes, told, on) in rows {
+        let mut t = Term::new(10, 4, 100, Replies::Drop).unwrap();
+        t.feed(b"a\r\nb");
+        let a = t.anchor(1, 0).unwrap();
+        let erased = t.feed(bytes).iter().any(|s| s.kind == Kind::Erased);
+        assert_eq!((erased, t.on_screen(&a)), (*told, *on), "{what}");
     }
 }
 

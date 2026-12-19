@@ -724,6 +724,10 @@ impl Term {
                             .vt_write(&pictures::kitty(w, h, &rgba, (None, None)));
                     }
                 }
+                // A full-screen program erasing its own screen erases nothing of the main one under it.
+                Piece::Signal {
+                    kind: Kind::Erased, ..
+                } if self.alternate_screen() => {}
                 Piece::Signal { kind, body } => {
                     // Rex's resize sits in the stream exactly where the size changed: applied here, in order, our
                     // screen stays in step with Rex's byte for byte. Sizing ahead of it (when we asked) reflowed
@@ -779,6 +783,11 @@ impl Term {
     pub fn row_of(&self, anchor: &Anchor) -> Option<(i64, u16)> {
         let at = anchor.0.point(Space::Screen).ok()??;
         Some((i64::from(at.y), at.x))
+    }
+
+    /// Whether an anchor is on the active screen (not in the history above it): an erased screen takes it along.
+    pub fn on_screen(&self, anchor: &Anchor) -> bool {
+        anchor.0.point(Space::Active).is_ok_and(|p| p.is_some())
     }
 
     /// Bytes the terminal wants to send back to the program (answers to queries). Empty with `Replies::Drop`.

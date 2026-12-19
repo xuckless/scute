@@ -16,6 +16,8 @@ pub enum Kind {
     Iterm,
     /// A Sixel picture, `DCS <params> q <data> ST`: shown as a Kitty picture. Its parameters are dropped.
     Sixel,
+    /// The screen erased, `CSI 2 J` (`clear`, Ctrl+L): what was shown on its rows goes with them.
+    Erased,
 }
 
 /// Whether libghostty also gets the sequence.
@@ -32,6 +34,8 @@ enum Intro {
     Osc,
     Apc,
     Dcs,
+    /// Ends at its final byte, which is the last of its name: it has no body.
+    Csi,
 }
 
 /// Every sequence we read is a row here: introducer, the prefix that names it (a DCS's numeric parameters are
@@ -44,6 +48,7 @@ const ROUTES: &[(Intro, &[u8], Kind, Route, usize)] = &[
     (Intro::Osc, b"7501;", Kind::Status, Route::Tee, 1 << 20),
     (Intro::Osc, b"1337;File=", Kind::Iterm, Route::Own, 64 << 20),
     (Intro::Dcs, b"q", Kind::Sixel, Route::Own, 64 << 20),
+    (Intro::Csi, b"2J", Kind::Erased, Route::Tee, 0),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,6 +96,7 @@ fn intro_byte(intro: Intro) -> u8 {
         Intro::Osc => b']',
         Intro::Apc => b'_',
         Intro::Dcs => b'P',
+        Intro::Csi => b'[',
     }
 }
 
@@ -138,6 +144,10 @@ impl Scanner {
                     intro: Intro::Dcs,
                     name: Vec::new(),
                 },
+                b'[' => State::Head {
+                    intro: Intro::Csi,
+                    name: Vec::new(),
+                },
                 ESC => {
                     out.bytes(&[ESC]);
                     State::Esc
@@ -165,6 +175,10 @@ impl Scanner {
                     .filter(|(_, r)| r.0 == intro && r.1.starts_with(&named));
                 let mut candidates = candidates.peekable();
                 match candidates.peek() {
+                    Some((row, r)) if r.1.len() == named.len() && intro == Intro::Csi => {
+                        self.finish(intro, *row, Vec::new(), false, out);
+                        State::Ground
+                    }
                     Some((row, r)) if r.1.len() == named.len() && !named.is_empty() => {
                         State::Body {
                             intro,
@@ -234,7 +248,11 @@ impl Scanner {
             out.bytes(&[ESC, intro_byte(intro)]);
             out.bytes(name);
             out.bytes(&body);
-            out.bytes(if bel { &[BEL] } else { b"\x1b\\" });
+            out.bytes(match (intro, bel) {
+                (Intro::Csi, _) => b"",
+                (Intro::Osc | Intro::Apc | Intro::Dcs, true) => &[BEL],
+                (Intro::Osc | Intro::Apc | Intro::Dcs, false) => b"\x1b\\",
+            });
         }
         let body = match kind {
             Kind::Rex => match self.rex_body(&body) {
