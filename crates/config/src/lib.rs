@@ -1409,6 +1409,14 @@ pub enum Side {
     Right,
     Top,
 }
+/// Where a new tab or split's shell starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StartIn {
+    /// In the folder of the pane it was opened from.
+    Here,
+    Home,
+}
 /// The tabs: along the top in a row, or down the side in a rail. Sizes in grid units.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1456,6 +1464,8 @@ pub struct Tabs {
     pub rail_gap: f32,
     /// Closing a tab or window while a program (not a bare shell) runs asks first.
     pub confirm_close: bool,
+    /// Where a new tab or split's shell starts.
+    pub start_in: StartIn,
     /// Closing a tab or pane ends every program in it at once; else they run on in Rex.
     pub end_programs: bool,
     /// How many closed tabs `reopenTab` can bring back.

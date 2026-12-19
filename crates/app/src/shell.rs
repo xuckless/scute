@@ -1215,7 +1215,13 @@ impl Scute {
         cx: &mut Context<Self>,
     ) -> Option<Entity<TermPane>> {
         let (socket, label, on) = match at {
-            None => (default_socket(), "scute".to_owned(), On::Fresh),
+            None => (
+                default_socket(),
+                "scute".to_owned(),
+                On::Fresh {
+                    cwd: folder.clone(),
+                },
+            ),
             Some((socket, name, block)) => {
                 (Some(socket), name, block.map_or(On::Focused, On::Block))
             }
@@ -1306,10 +1312,10 @@ impl Scute {
     ) {
         // A program waiting to be started runs here, on this machine: its tab is never Rex's to make, or the
         // program would start in whichever pane came next.
-        if let (None, None, Some(r)) = (&at, &self.launch, self.followed_remote(window, cx)) {
-            return Self::tell_rex(async move { r.new_window().await }, cx);
-        }
         let here = at.is_none().then(|| self.here(window, cx)).flatten();
+        if let (None, None, Some(r)) = (&at, &self.launch, self.followed_remote(window, cx)) {
+            return Self::tell_rex(async move { r.new_window(here.as_deref()).await }, cx);
+        }
         self.tab_in(at, here, window, cx);
     }
 
@@ -1417,9 +1423,10 @@ impl Scute {
     }
 
     fn split(&mut self, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
+        let here = self.here(window, cx);
         if let Some(r) = self.followed_remote(window, cx) {
             let across = axis == Axis::Across;
-            return Self::tell_rex(async move { r.split(across).await }, cx);
+            return Self::tell_rex(async move { r.split(across, here.as_deref()).await }, cx);
         }
         let Some(at) = self.focused(window, cx) else {
             return;
@@ -1427,7 +1434,12 @@ impl Scute {
         // A split of a Rex shell is in its session, not a session of its own.
         let beside = at.read(cx).remote().cloned().map(|r| {
             let place = at.read(cx).place().to_owned();
-            r.split_pane(axis == Axis::Across, &place, &self.tuning())
+            r.split_pane(
+                axis == Axis::Across,
+                here.as_deref(),
+                &place,
+                &self.tuning(),
+            )
         });
         let new = match beside {
             Some(Ok(pane)) => Some(self.show(pane, window, cx)),
@@ -1435,10 +1447,7 @@ impl Scute {
                 log::error!("no split: {e}");
                 None
             }
-            None => {
-                let here = self.here(window, cx);
-                self.open_pane(None, here, window, cx)
-            }
+            None => self.open_pane(None, here, window, cx),
         };
         let Some(new) = new else {
             return;

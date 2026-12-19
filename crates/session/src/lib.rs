@@ -86,8 +86,9 @@ pub enum On {
     Focused,
     /// This block, which must be there.
     Block(String),
-    /// A new session's, with the first free label (`scute`, `scute-2`, ...): never a shell already running.
-    Fresh,
+    /// A new session's, with the first free label (`scute`, `scute-2`, ...): never a shell already running. Its
+    /// shell starts in `cwd`, at home when `None`.
+    Fresh { cwd: Option<PathBuf> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -36,6 +36,7 @@
     ["ui/type/size", {"name": "Text size", "min": 8, "max": 24, "step": 0.5, "unit": "px"}],
     ["ui/type/row", {"name": "Row height", "min": 12, "max": 40, "step": 1, "unit": "px"}],
     ["ui/tabs/side", {"name": "Tabs go", "choices": ["top", "left", "right"]}],
+    ["ui/tabs/startIn", {"name": "New tabs and splits start", "choices": ["here", "home"], "help": "Here is the folder of the pane you opened it from"}],
     ["ui/tabs/cols", {"name": "Tab width", "min": 8, "max": 60, "unit": "cols"}],
     ["ui/tabs/lastLine", {"name": "Show the last line"}],
     ["ui/tabs/answerHere", {"name": "Answer agents in the tab"}],

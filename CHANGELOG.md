@@ -3,6 +3,20 @@
 All notable changes are here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- New tabs and splits start in the folder of the pane they were opened from, Rex's included (`tabs.startIn`, in
+  Settings under Tabs: `here` or `home`).
+
+### Fixed
+
+- `clear` and Ctrl+L take away the pages, pictures and films that were on the screen; a full-screen program clearing
+  its own screen leaves them.
+- zsh on macOS no longer puts the kit's folder on PATH twice when it is reached through a link (`/var` is
+  `/private/var` there).
+
 ## [1.0.3] - 2026-12-19
 
 ### Fixed

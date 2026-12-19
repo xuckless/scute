@@ -15,6 +15,7 @@ use parallax::gpui::WindowBounds;
 use parallax::gpui::{
     AnyElement, App, Context, Entity, KeyDownEvent, MouseMoveEvent, SharedString, Window,
 };
+use scute_config::StartIn;
 use scute_session::default_socket;
 use scute_vt::Progress;
 
@@ -459,11 +460,17 @@ impl Scute {
         p.read(cx).whereabouts().1
     }
 
-    /// The active pane's folder, where a new tab or split starts.
+    /// Where a new tab or split starts (`tabs.startIn`): the active pane's folder, or home (`None`). The folder may
+    /// be on another machine, so it is not looked for here; a local shell given one that isn't there starts at home.
     pub(super) fn here(&self, window: &Window, cx: &App) -> Option<std::path::PathBuf> {
-        self.focused(window, cx)
-            .map(|p| real(&Self::folder(&p, cx)))
-            .filter(|d| d.is_dir())
+        match self.look.ui.tabs.start_in {
+            StartIn::Here => self
+                .focused(window, cx)
+                .map(|p| Self::folder(&p, cx))
+                .filter(|f| !f.is_empty())
+                .map(|f| real(&f)),
+            StartIn::Home => None,
+        }
     }
 
     fn saved_tab(&self, t: &Tab, cx: &App) -> SavedTab {

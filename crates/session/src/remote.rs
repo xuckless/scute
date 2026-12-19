@@ -3,14 +3,14 @@
 //! it from its own executor.
 
 use crate::Error;
-use crate::rex::{Block, Link, on_rex, text, within};
+use crate::rex::{Block, Link, on_rex, shell, text, within};
 use crate::{Killed, On, Pane, Tuning};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::path::Path;
 use tokio_tungstenite::tungstenite::Message;
 
-const SHELL: &str = "com.superlogical.terminal.shell";
 /// Rex's error codes for something that is not there any more.
 const GONE: [&str; 2] = ["not_found", "session_not_found"];
 
@@ -89,13 +89,19 @@ impl Remote {
     }
 
     /// Splits this block in Rex with a new shell after it, side by side (`across`) or below, and focuses it.
-    pub async fn split(&self, across: bool) -> Result<(), Error> {
-        self.beside(across).await.map(drop)
+    pub async fn split(&self, across: bool, cwd: Option<&Path>) -> Result<(), Error> {
+        self.beside(across, cwd).await.map(drop)
     }
 
     /// Splits this block and shows the new shell, in the same session; `place` is what the pane calls it.
-    pub fn split_pane(&self, across: bool, place: &str, tuning: &Tuning) -> Result<Pane, Error> {
-        let block = crate::rex::runtime()?.block_on(self.beside(across))?;
+    pub fn split_pane(
+        &self,
+        across: bool,
+        cwd: Option<&Path>,
+        place: &str,
+        tuning: &Tuning,
+    ) -> Result<Pane, Error> {
+        let block = crate::rex::runtime()?.block_on(self.beside(across, cwd))?;
         let mut pane = crate::rex::open(
             self.link.socket(),
             &self.at.session,
@@ -108,14 +114,14 @@ impl Remote {
         Ok(pane)
     }
 
-    async fn beside(&self, across: bool) -> Result<String, Error> {
+    async fn beside(&self, across: bool, cwd: Option<&Path>) -> Result<String, Error> {
         let direction = if across { "horizontal" } else { "vertical" };
         let made = self
             .link
             .call(
                 "session.new_split",
                 json!({"session_id": self.at.session, "anchor_id": self.at.block, "direction": direction,
-                    "side": "after", "layout": {"block": {"flavor": SHELL}}, "focus": true}),
+                    "side": "after", "layout": shell(cwd), "focus": true}),
             )
             .await?;
         made["block_ids"][0]
@@ -125,11 +131,11 @@ impl Remote {
     }
 
     /// A new Rex window (our tab) with one shell in this block's session.
-    pub async fn new_window(&self) -> Result<(), Error> {
+    pub async fn new_window(&self, cwd: Option<&Path>) -> Result<(), Error> {
         self.link
             .call(
                 "session.new_window",
-                json!({"session_id": self.at.session, "layout": {"block": {"flavor": SHELL}}}),
+                json!({"session_id": self.at.session, "layout": shell(cwd)}),
             )
             .await
             .map(drop)
@@ -322,7 +328,7 @@ impl Link {
         let v = self
             .call(
                 "session.create",
-                json!({"label": label, "initial_windows": [{"layout": {"block": {"flavor": SHELL}}}]}),
+                json!({"label": label, "initial_windows": [{"layout": shell(None)}]}),
             )
             .await?;
         text(&v, "session_id")

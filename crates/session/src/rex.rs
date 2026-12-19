@@ -964,12 +964,16 @@ async fn setup(
     rows: u16,
 ) -> Result<(String, Block), Error> {
     let list = link.call("session.list", json!({})).await?;
+    let fresh = match on {
+        On::Fresh { cwd } => cwd.as_deref(),
+        On::Focused | On::Block(_) => None,
+    };
     let find = |name: &str| {
         (list["sessions"].as_array()?.iter())
             .find(|s| s["label"] == name || s["session_id"] == name)
     };
     let name = match on {
-        On::Fresh => std::iter::once(name.to_owned())
+        On::Fresh { .. } => std::iter::once(name.to_owned())
             .chain((2..).map(|n| format!("{name}-{n}")))
             .find(|n| find(n).is_none())
             .unwrap_or_default(),
@@ -990,7 +994,7 @@ async fn setup(
             let made = link
                 .call(
                     "session.create",
-                    json!({"label": name, "initial_windows": [{"layout": {"block": {"flavor": SHELL_FLAVOR}}}]}),
+                    json!({"label": name, "initial_windows": [{"layout": shell(fresh)}]}),
                 )
                 .await?;
             text(&made, "session_id")?
@@ -1004,18 +1008,18 @@ async fn setup(
         .and_then(|w| w["focused_block_id"].as_str());
     let block = match on {
         On::Block(b) => Some(b.as_str()).filter(|b| blocks(&view).contains(*b)),
-        On::Focused | On::Fresh => focused,
+        On::Focused | On::Fresh { .. } => focused,
     }
     .map(str::to_owned);
     // An existing session whose last terminal closed has no block to focus: give it a window.
     // (An asked-for block, `On::Block`, is never invented.)
     let block = match block {
         Some(b) => Some(b),
-        None if matches!(on, On::Focused | On::Fresh) => {
+        None if matches!(on, On::Focused | On::Fresh { .. }) => {
             let made = link
                 .call(
                     "session.new_window",
-                    json!({"session_id": session, "layout": {"block": {"flavor": SHELL_FLAVOR}}}),
+                    json!({"session_id": session, "layout": shell(fresh)}),
                 )
                 .await?;
             made["block_ids"]
@@ -1057,6 +1061,14 @@ pub(crate) fn blocks(view: &Value) -> HashSet<String> {
         }
     }
     found
+}
+
+/// A layout of one shell, started in `cwd` (at home when `None`).
+pub(crate) fn shell(cwd: Option<&Path>) -> Value {
+    match cwd {
+        Some(dir) => json!({"block": {"flavor": SHELL_FLAVOR, "options": {"cwd": dir}}}),
+        None => json!({"block": {"flavor": SHELL_FLAVOR}}),
+    }
 }
 
 pub fn open(

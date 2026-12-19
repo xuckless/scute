@@ -419,3 +419,41 @@ fn typing_waits_for_rex_and_is_never_sent_twice() {
     );
     let _ = std::fs::remove_file(path);
 }
+
+/// A new session's shell starts where it is asked to; one opened by name, at home.
+#[test]
+fn a_fresh_shell_starts_in_its_folder() {
+    let shell = "com.superlogical.terminal.shell";
+    let rows: &[(&str, On, Value)] = &[
+        (
+            "fresh in a folder",
+            On::Fresh {
+                cwd: Some("/srv/x".into()),
+            },
+            json!({"block": {"flavor": shell, "options": {"cwd": "/srv/x"}}}),
+        ),
+        (
+            "fresh at home",
+            On::Fresh { cwd: None },
+            json!({"block": {"flavor": shell}}),
+        ),
+        ("by name", On::Focused, json!({"block": {"flavor": shell}})),
+    ];
+    for (i, (what, on, want)) in rows.iter().enumerate() {
+        let path = socket(&format!("cwd{i}"));
+        let seen = serve(path.clone(), Fake::default());
+        let backend = Backend::Rex {
+            socket: path.clone(),
+            label: "lane-rex-fake".into(),
+            on: on.clone(),
+            tuning: tuning(),
+        };
+        drop(open(&backend, 80, 24).expect("pane"));
+        let made = requests(&seen, "session.create", 1);
+        assert_eq!(
+            made[0]["payload"]["initial_windows"][0]["layout"], *want,
+            "{what}"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+}
