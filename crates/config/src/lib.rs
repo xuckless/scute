@@ -1466,6 +1466,19 @@ pub struct Tabs {
     pub confirm_close: bool,
     /// Where a new tab or split's shell starts.
     pub start_in: StartIn,
+    /// How far a pressed tab moves before it is dragged, in grid steps (less is a click).
+    pub drag_from: f32,
+    /// How much bigger a dragged tab is drawn, lifted off the row.
+    pub lift: f32,
+    /// A tab let go over a pane of the tab on show lands beside it, as a split.
+    pub drop_split: bool,
+    /// The landing place shown over that pane: the accent at this alpha, this many grid steps in from its edges.
+    pub drop_tint: f32,
+    pub drop_inset: f32,
+    /// A tab let go far from the tabs (or out of the window) opens in a window of its own.
+    pub tear_off: bool,
+    /// How far from the tabs is far, in grid steps.
+    pub tear_off_at: f32,
     /// Closing a tab or pane ends every program in it at once; else they run on in Rex.
     pub end_programs: bool,
     /// How many closed tabs `reopenTab` can bring back.

@@ -9,9 +9,17 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 - New tabs and splits start in the folder of the pane they were opened from, Rex's included (`tabs.startIn`, in
   Settings under Tabs: `here` or `home`).
+- Tabs drag like real tabs: the dragged one lifts and follows the pointer, the others slide aside to make room,
+  and it eases into its place when let go. Dropped on a pane of the tab on show, it becomes a split on that side
+  (the half it would take is frosted while it is over it). Dragged far from the tabs, or out of the window, it opens
+  in a window of its own. Both can be turned off in Settings under Tabs (`tabs.dropSplit`, `tabs.tearOff`,
+  `tabs.tearOffAt`).
 
 ### Fixed
 
+- Clicking a tab right after the row changed under the pointer selects that tab, not the one that was there before.
+- A Rex link said it was ready a moment before it took requests, so the very first call could fail with "Rex is
+  reconnecting".
 - `clear` and Ctrl+L take away the pages, pictures and films that were on the screen; a full-screen program clearing
   its own screen leaves them.
 - zsh on macOS no longer puts the kit's folder on PATH twice when it is reached through a link (`/var` is

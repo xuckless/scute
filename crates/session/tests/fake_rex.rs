@@ -448,7 +448,7 @@ fn a_fresh_shell_starts_in_its_folder() {
             on: on.clone(),
             tuning: tuning(),
         };
-        drop(open(&backend, 80, 24).expect("pane"));
+        drop(open(&backend, 80, 24).unwrap_or_else(|e| panic!("{what}: {e:?}")));
         let made = requests(&seen, "session.create", 1);
         assert_eq!(
             made[0]["payload"]["initial_windows"][0]["layout"], *want,

@@ -5,6 +5,7 @@ mod actions;
 mod menus;
 mod rex;
 mod sheets;
+mod tabdrag;
 mod tabs;
 mod view;
 mod window;
@@ -42,6 +43,13 @@ enum Axis {
     Down,
 }
 
+/// Which side of a pane a new split goes on: before it (left or above) or after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum End {
+    Before,
+    After,
+}
+
 /// A tab's panes: one, or a run of splits along an axis, each with its weight (its share of the run) and a split again.
 enum Split {
     Pane(Entity<TermPane>),
@@ -56,20 +64,18 @@ impl Split {
         }
     }
 
-    /// Puts `new` after the pane `at` along `axis`: into the run `at` is in when that run goes the same way (taking
-    /// half of `at`'s share), else into a new run of the two. Gives `new` back when `at` isn't here.
-    fn split(
-        &mut self,
-        at: EntityId,
-        axis: Axis,
-        new: Entity<TermPane>,
-    ) -> Option<Entity<TermPane>> {
+    /// Puts `new` (a pane, or a whole tab's splits) on the `end` side of the pane `at` along `axis`: into the run
+    /// `at` is in when that run goes the same way (taking half of `at`'s share), else into a new run of the two.
+    /// Gives `new` back when `at` isn't here.
+    fn split(&mut self, at: EntityId, axis: Axis, end: End, new: Split) -> Option<Split> {
         match self {
             Split::Pane(p) if p.entity_id() == at => {
-                *self = Split::Run(
-                    axis,
-                    vec![(1., Split::Pane(p.clone())), (1., Split::Pane(new))],
-                );
+                let here = Split::Pane(p.clone());
+                let pair = match end {
+                    End::Before => [new, here],
+                    End::After => [here, new],
+                };
+                *self = Split::Run(axis, pair.into_iter().map(|s| (1., s)).collect());
                 None
             }
             Split::Pane(_) => Some(new),
@@ -80,10 +86,14 @@ impl Split {
                     {
                         kids[i].0 /= 2.;
                         let half = kids[i].0;
-                        kids.insert(i + 1, (half, Split::Pane(new)));
+                        let to = match end {
+                            End::Before => i,
+                            End::After => i + 1,
+                        };
+                        kids.insert(to, (half, new));
                         return None;
                     }
-                    new = kids[i].1.split(at, axis, new)?;
+                    new = kids[i].1.split(at, axis, end, new)?;
                 }
                 Some(new)
             }
@@ -168,11 +178,14 @@ struct Tab {
     muted: bool,
 }
 
-/// What the pointer is dragging: the rail's edge, or the gap after child `.1` of the run at path `.0`.
+/// What the pointer is dragging: the rail's edge, the gap after child `.1` of the run at path `.0`, or a tab; and the
+/// one frame a dragged tab lands in, drawn `by` from its new place with nothing easing, before it eases in.
 #[derive(Clone, Debug, PartialEq)]
 enum Drag {
     Rail,
     Gap(Vec<usize>, usize),
+    Tab(tabdrag::TabDrag),
+    Landing { tab: u64, by: [f32; 2] },
 }
 
 /// What's measured on screen each frame, for the pointer and the direction keys.
@@ -181,6 +194,8 @@ enum Spot {
     Pane(EntityId),
     /// A run of splits by its path from the tab's root.
     Run(Vec<usize>),
+    /// A tab in the row, by its `Tab::id`.
+    Tab(u64),
 }
 
 /// What a close is of; a tab by its `Tab::id`.
@@ -652,7 +667,8 @@ impl Scute {
             return;
         };
         if let Some(t) = self.tabs.get_mut(self.active) {
-            t.root.split(at.entity_id(), axis, new.clone());
+            t.root
+                .split(at.entity_id(), axis, End::After, Split::Pane(new.clone()));
             t.zoomed = false;
         }
         self.focus_pane(new, window, cx);

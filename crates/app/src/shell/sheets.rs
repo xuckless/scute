@@ -6,7 +6,7 @@ use crate::look::hsla;
 use crate::pane::TermPane;
 use crate::programs::{glyph, sign};
 use parallax::gpui::{
-    AnyElement, Context, CornerShape, Div, Entity, EntityId, InteractiveElement, IntoElement,
+    AnyElement, App, Context, CornerShape, Div, Entity, EntityId, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, div, px,
 };
 use parallax::icons::icon;
@@ -145,6 +145,7 @@ impl Scute {
             .flex()
             .child(spot(&self.spots, Spot::Pane(pane.entity_id())))
             .child(sheet)
+            .children(self.landing_zone(pane.entity_id(), cx))
             .map(|d| {
                 let glide = SharedString::from(format!("sheet-{id}"));
                 // The same id either way, so what the pane holds keeps its state.
@@ -156,6 +157,39 @@ impl Scute {
                         .into_any_element(),
                 }
             })
+    }
+
+    /// Where a dragged tab would land beside `pane`: the half it would take, in the row's light frost washed with the
+    /// accent,
+    /// sliding from half to half as the pointer moves and fading in and out.
+    fn landing_zone(&self, pane: EntityId, cx: &App) -> Option<impl IntoElement + use<>> {
+        let edge = match &self.drag {
+            Some(Drag::Tab(d)) => d.beside(pane)?,
+            Some(Drag::Landing { .. } | Drag::Rail | Drag::Gap(..)) | None => return None,
+        };
+        let [_, _, w, h] = *self.spots.borrow().get(&Spot::Pane(pane))?;
+        let (tb, pn) = (&self.look.ui.tabs, &self.look.ui.pane);
+        let inset = f32::from(self.look.g(tb.drop_inset));
+        let [top, right, bottom, left] = edge.half(w, h, inset);
+        let tint = hsla(self.look.roles.accent).opacity(tb.drop_tint);
+        Some(
+            div()
+                .id(("landing", pane.as_u64()))
+                .absolute()
+                .top(px(top))
+                .right(px(right))
+                .bottom(px(bottom))
+                .left(px(left))
+                .rounded(px((pn.radius - inset).max(0.)))
+                .corner_shape(CornerShape::Continuous)
+                .backdrop(self.look.milk(tb.milk).fallback(tint))
+                .bg(tint)
+                .transition(
+                    Props::INSET | Props::OPACITY,
+                    cx.theme().motion.fast_spatial.clone(),
+                )
+                .starting_style(|s| s.opacity(0.)),
+        )
     }
 
     /// A pane's header: the program's mark, the pane's name and its buttons (`pane.buttons`), on the program's top-row

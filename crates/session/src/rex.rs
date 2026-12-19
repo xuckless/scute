@@ -409,11 +409,8 @@ impl Link {
                 Ok((ws, w)) => {
                     // The newest welcome's token is the token, or none: a stale one is not resent.
                     token = w.token;
-                    if let Some(r) = ready.take() {
-                        let _ = r.send(Ok(()));
-                    }
                     let up = std::time::Instant::now();
-                    self.serve(ws, w.resumed).await;
+                    self.serve(ws, w.resumed, ready.take()).await;
                     // Only a connection that lived counts as success toward the attempt budget:
                     // a server that welcomes then drops must still exhaust it and give up.
                     if up.elapsed() >= STABLE {
@@ -462,12 +459,21 @@ impl Link {
     }
 
     /// Serves one connection until it drops: writes the outbox, pings on the API's schedule, reads answers and
-    /// events. A connection silent for longer than `silence_ms` counts as dropped (a sleep, a dead server).
-    async fn serve(&self, ws: Ws, resumed: bool) {
+    /// events. A connection silent for longer than `silence_ms` counts as dropped (a sleep, a dead server). The
+    /// first one says it is `ready` only once it takes requests: said sooner, a first call could find no outbox.
+    async fn serve(
+        &self,
+        ws: Ws,
+        resumed: bool,
+        ready: Option<oneshot::Sender<Result<(), Error>>>,
+    ) {
         let (mut sink, mut stream) = ws.split();
         let (send, mut outbox) = mpsc::unbounded_channel::<Message>();
         lock(&self.0.conn).outbox = Some(send);
         self.set(LinkState::Connected);
+        if let Some(r) = ready {
+            let _ = r.send(Ok(()));
+        }
         // ping_ms 0 turns pings off (an interval of 0 would panic the writer task).
         let ping_ms = self.0.tuning.ping_ms;
         let writer = tokio::spawn(async move {

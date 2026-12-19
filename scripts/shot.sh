@@ -10,6 +10,7 @@
 #   key:ctrl+shift+e   a chord (ctrl shift alt super, then a key: a letter, enter, escape, tab, f5, comma, ...)
 #   text:hello world   typed as it is
 #   move:x,y  click:x,y  dclick:x,y  rclick:x,y  drag:x,y:x2,y2  wheel:x,y:-3 (negative scrolls up)
+#   down:x,y  up       press and let go of the left button (moves in between drag, with shots mid-way)
 #   wait:500           milliseconds
 #   shot:/abs/b.png    a screenshot now, too
 #   restart            quits the app and starts it again on the same config folder
@@ -167,6 +168,11 @@ if steps:
             for i in range(1, 21):
                 move(x0 + (x1 - x0) * i / 20, y0 + (y1 - y0) * i / 20)
                 time.sleep(0.02)
+            button(LEFT, False)
+        elif kind == "down":
+            move(*point(arg))
+            button(LEFT, True)
+        elif kind == "up":
             button(LEFT, False)
         elif kind == "wheel":
             a, n = arg.rsplit(":", 1)
