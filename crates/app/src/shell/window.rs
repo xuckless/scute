@@ -259,7 +259,7 @@ impl Scute {
             closed: Vec::new(),
             folders: state.folders.clone(),
             spots: Rc::new(RefCell::new(HashMap::new())),
-            states: HashMap::new(),
+            known: HashMap::new(),
             title: String::new(),
             recent: Vec::new(),
             rex: Vec::new(),
@@ -304,10 +304,6 @@ impl Scute {
             this.new_tab(None, window, cx);
         } else {
             this.select(state.active, window, cx);
-        }
-        // No shell could be opened at all (the log says why): a window with nothing to show goes.
-        if this.tabs.is_empty() {
-            window.remove_window();
         }
         this.serve_rex(window, cx, None);
         if state.greet {

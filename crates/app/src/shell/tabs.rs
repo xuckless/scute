@@ -2,13 +2,15 @@
 //! a tab's new name), closing with a question when a program runs, reopening, splits by direction and weight, agents
 //! waiting for an answer, and the state kept for the next start.
 
-use super::{ACTIONS, Axis, Drag, Over, Pick, Scute, Shut, Split, Spot, TYPING, Tab};
+use super::{
+    ACTIONS, Axis, Drag, Known, Over, Pick, SESSION, Scute, Shut, Split, Spot, TYPING, Tab,
+};
 use crate::live;
 use crate::look::caps;
 use crate::menu::{Place, Row};
 use crate::notify::{choices, tell};
 use crate::palette::{Step, rank, type_into};
-use crate::pane::{PaneEvent, TermPane};
+use crate::pane::{Opening, PaneEvent, TermPane};
 use crate::programs::glyph;
 use crate::restore::{Saved, SavedTab, State, real};
 use parallax::gpui::WindowBounds;
@@ -16,7 +18,7 @@ use parallax::gpui::{
     AnyElement, App, Context, Entity, KeyDownEvent, MouseMoveEvent, SharedString, Window,
 };
 use scute_config::StartIn;
-use scute_session::default_socket;
+use scute_session::{On, default_socket};
 use scute_vt::Progress;
 
 /// What a tab shows of its pane, a word in `STATES`: the program's own state, else its progress (OSC 9;4), else a
@@ -477,6 +479,10 @@ impl Scute {
         fn save(s: &Split, cx: &App) -> Saved {
             match s {
                 Split::Pane(p) => {
+                    // Still opening: kept as it was, or a crash meanwhile would lose the shell it is on.
+                    if let Some(saved) = p.read(cx).opening() {
+                        return saved.clone();
+                    }
                     let dir = Scute::folder(p, cx);
                     // Another machine's sessions are reached only once asked for.
                     match p.read(cx).remote() {
@@ -517,15 +523,16 @@ impl Scute {
             let (axis, kids) = match s {
                 Saved::Pane(dir) | Saved::Shell(dir, ..) => {
                     let running = match s {
-                        Saved::Shell(_, session, block) => me.running(session, block),
-                        _ => None,
+                        Saved::Shell(_, session, block) => {
+                            me.on_rex(default_socket(), session, On::Block(block.clone()))
+                        }
+                        Saved::Pane(_) | Saved::Across(_) | Saved::Down(_) => None,
                     };
                     // Its shell gone (closed, or the computer restarted), a new one starts where it was.
-                    return match running {
-                        Some(pane) => Some(me.show(pane, window, cx)),
-                        None => me.open_pane(None, Some(real(dir)), window, cx),
-                    }
-                    .map(Split::Pane);
+                    let folder = Some(real(dir)).filter(|d| !d.as_os_str().is_empty());
+                    let backends = running.into_iter().chain(me.new_shell(folder)).collect();
+                    let opening = Opening::first(backends, SESSION, s.clone());
+                    return Some(Split::Pane(me.show(opening, window, cx)));
                 }
                 Saved::Across(kids) => (Axis::Across, kids),
                 Saved::Down(kids) => (Axis::Down, kids),
@@ -734,8 +741,8 @@ impl Scute {
     /// How long ago tab `i`'s state changed, short ("now", "46m", "2h", "3d" as `activity.ago` words it).
     pub(super) fn ago(&self, i: usize) -> String {
         let since = (self.tabs.get(i))
-            .and_then(|t| self.states.get(&t.focused.entity_id()))
-            .map_or(0, |(_, at)| at.elapsed().as_secs());
+            .and_then(|t| self.known.get(&t.focused.entity_id()))
+            .map_or(0, |k| k.since.elapsed().as_secs());
         let a = &self.look.ui.activity;
         // (seconds in the unit, its word), largest first; under a minute is `now`.
         let units = [(86_400, &a.days), (3_600, &a.hours), (60, &a.minutes)];
@@ -774,34 +781,45 @@ impl Scute {
         }
     }
 
-    /// A pane's state changed: an agent now waiting tells you, when you can't see it.
-    pub(super) fn heard(
+    /// Whether the pane is in the tab that shows.
+    pub(super) fn on_show(&self, pane: &Entity<TermPane>) -> bool {
+        (self.tabs.get(self.active)).is_some_and(|t| t.root.panes().contains(pane))
+    }
+
+    /// A pane has news. The chrome draws again only when what it says of the pane changed, or it lists what every tab
+    /// does. An agent now waiting tells you, when you can't see it.
+    pub(super) fn hear(
         &mut self,
         pane: &Entity<TermPane>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(self.over, Over::Activity { .. }) {
+            cx.notify();
+        }
         let p = pane.read(cx);
-        let (state, message) = (state_of(p).to_owned(), p.status.message.clone());
-        // When it last changed, for the activity menu's "46m".
-        let was = match self.states.get(&pane.entity_id()) {
-            Some((w, _)) if *w == state => Some(state.clone()),
-            other => {
-                let was = other.map(|(w, _)| w.clone());
-                (self.states).insert(pane.entity_id(), (state.clone(), std::time::Instant::now()));
-                was
-            }
+        let was = self.known.get(&pane.entity_id());
+        let state = state_of(p).to_owned();
+        let now = Known {
+            // When it last changed, for the activity menu's "46m".
+            since: (was.filter(|k| k.state == state))
+                .map_or_else(std::time::Instant::now, |k| k.since),
+            state,
+            message: p.status.message.clone(),
+            name: p.names().0,
+            program: p.program(),
         };
-        let shown = window.is_window_active()
-            && self
-                .tabs
-                .get(self.active)
-                .is_some_and(|t| t.root.panes().contains(pane));
+        if was == Some(&now) {
+            return;
+        }
+        cx.notify();
+        let waits = now.state == "blocked" && was.is_none_or(|k| k.state != "blocked");
+        let (name, message) = (now.name.clone(), now.message.clone());
+        self.known.insert(pane.entity_id(), now);
+        let shown = window.is_window_active() && self.on_show(pane);
         let n = &self.look.ui.notify;
         let muted = (self.tabs.iter()).any(|t| t.muted && t.root.panes().contains(pane));
-        if !muted && state == "blocked" && was.as_deref() != Some("blocked") && !shown && n.desktop
-        {
-            let name = p.names().0;
+        if !muted && waits && !shown && n.desktop {
             let body = if message.is_empty() { name } else { message };
             let reply = n.reply.clone();
             tell(
@@ -829,11 +847,7 @@ impl Scute {
         if matches!(news, PaneEvent::Ended) {
             return self.drop_pane(pane, window, cx);
         }
-        let shown = window.is_window_active()
-            && self
-                .tabs
-                .get(self.active)
-                .is_some_and(|t| t.root.panes().contains(pane));
+        let shown = window.is_window_active() && self.on_show(pane);
         let muted = (self.tabs.iter()).any(|t| t.muted && t.root.panes().contains(pane));
         if muted {
             return cx.notify();
@@ -864,6 +878,8 @@ impl Scute {
             | PaneEvent::Progress(_)
             | PaneEvent::Run(_)
             | PaneEvent::Action(_)
+            | PaneEvent::Opened
+            | PaneEvent::Output
             | PaneEvent::Ended => {}
         }
         cx.notify()
@@ -938,18 +954,17 @@ impl Scute {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(pane) = self.open_pane(at, folder, window, cx) {
-            self.next_tab += 1;
-            self.tabs.push(Tab {
-                id: self.next_tab,
-                root: Split::Pane(pane.clone()),
-                focused: pane,
-                zoomed: false,
-                name: None,
-                muted: false,
-            });
-            self.select(self.tabs.len() - 1, window, cx);
-        }
+        let pane = self.open_pane(at, folder, window, cx);
+        self.next_tab += 1;
+        self.tabs.push(Tab {
+            id: self.next_tab,
+            root: Split::Pane(pane.clone()),
+            focused: pane,
+            zoomed: false,
+            name: None,
+            muted: false,
+        });
+        self.select(self.tabs.len() - 1, window, cx);
     }
 
     pub(super) fn type_command(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {

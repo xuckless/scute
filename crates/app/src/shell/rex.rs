@@ -96,7 +96,7 @@ impl Scute {
         // Ending what the last tab shows leaves a new session behind it, not a closed window.
         let on_it = |t: &Tab| {
             (t.root.panes().iter())
-                .any(|p| (p.read(cx).remote()).is_some_and(|r| r.at.session == id))
+                .any(|p| (p.read(cx).at()).is_some_and(|(session, _)| session == id))
         };
         if self.tabs.iter().all(on_it) {
             let at = self.server(cx).map(|k| (k, String::new(), None));
@@ -208,7 +208,7 @@ impl Scute {
                             ("session_view", _) => {
                                 let session = n.session.clone().unwrap_or_default();
                                 let _ = this.update_in(cx, |s, window, cx| {
-                                    s.follow(&session, p, window, cx)
+                                    s.follow(link.socket(), &session, p, window, cx)
                                 });
                                 continue;
                             }
@@ -334,8 +334,8 @@ impl Scute {
             let panes = root.panes();
             let focused = (panes.iter())
                 .find(|p| {
-                    let at = p.read(cx).remote().map(|r| r.at.block.clone());
-                    at.is_some() && at == w.focused
+                    let at = p.read(cx).at().map(|(_, block)| block);
+                    at.is_some() && at == w.focused.as_deref()
                 })
                 .or(panes.first())
                 .cloned();
@@ -358,6 +358,7 @@ impl Scute {
     /// where they were, keeping the panes of blocks still there.
     fn follow(
         &mut self,
+        socket: &Path,
         session: &str,
         view: &serde_json::Value,
         window: &mut Window,
@@ -369,19 +370,11 @@ impl Scute {
         }
         self.followed.insert(session.to_owned(), wins.clone());
         let of_session = |t: &Tab, cx: &App| {
-            (t.root.panes().iter())
-                .all(|p| p.read(cx).remote().is_some_and(|r| r.at.session == session))
+            (t.root.panes().iter()).all(|p| p.read(cx).at().is_some_and(|(s, _)| s == session))
         };
         let Some(first) = self.tabs.iter().position(|t| of_session(t, cx)) else {
             return;
         };
-        let socket = (self.tabs.get(first)).and_then(|t| {
-            t.focused
-                .read(cx)
-                .remote()
-                .map(|r| r.link.socket().to_owned())
-        });
-        let Some(socket) = socket else { return };
         let shown = self.tabs.get(self.active).map(|t| t.focused.clone());
         let (mut old, rest): (Vec<Tab>, Vec<Tab>) = std::mem::take(&mut self.tabs)
             .into_iter()
@@ -389,10 +382,10 @@ impl Scute {
         self.tabs = rest;
         let mut keep: HashMap<String, Entity<TermPane>> = (old.iter())
             .flat_map(|t| t.root.panes())
-            .filter_map(|p| Some((p.read(cx).remote()?.at.block.clone(), p.clone())))
+            .filter_map(|p| Some((p.read(cx).at()?.1.to_owned(), p.clone())))
             .collect();
-        let mut tabs = self.tabs_of(&socket, session, wins, &mut keep, window, cx);
-        // A window that was here is the same tab laid out again: it keeps its number, its name and its silence.
+        let mut tabs = self.tabs_of(socket, session, wins, &mut keep, window, cx);
+        // A window that was here is the same tab laid out again: it keeps its number and its silence.
         for t in &mut tabs {
             let panes = t.root.panes();
             let was = (old.iter()).position(|o| o.root.panes().iter().any(|p| panes.contains(p)));
@@ -430,7 +423,7 @@ impl Scute {
                     return Some(Split::Pane(p));
                 }
                 let at = (socket.to_owned(), session.to_owned(), Some(b.clone()));
-                self.open_pane(Some(at), None, window, cx).map(Split::Pane)
+                Some(Split::Pane(self.open_pane(Some(at), None, window, cx)))
             }
             Layout::Split {
                 across,
@@ -677,7 +670,7 @@ impl Scute {
     pub(super) fn open_sessions(&self, cx: &App) -> Vec<String> {
         let panes = self.tabs.iter().flat_map(|t| t.root.panes());
         panes
-            .filter_map(|p| p.read(cx).remote().map(|r| r.at.session.clone()))
+            .filter_map(|p| p.read(cx).at().map(|(session, _)| session.to_owned()))
             .collect()
     }
 }

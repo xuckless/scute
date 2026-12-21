@@ -7,7 +7,8 @@ use crate::pane::TermPane;
 use crate::programs::{glyph, sign};
 use parallax::gpui::{
     AnyElement, App, Context, CornerShape, Div, Entity, EntityId, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, div, px,
+    MouseButton, ParentElement, Role, SharedString, StatefulInteractiveElement, StyleRefinement,
+    Styled, div, px,
 };
 use parallax::icons::icon;
 use parallax::prelude::*;
@@ -122,12 +123,15 @@ impl Scute {
             )
             .when(pn.header, |d| d.child(header))
             .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(pane.clone()),
+                div().relative().flex_1().min_h_0().flex().child(
+                    match pane.read(cx).keeps_still() {
+                        // Drawn again only when it changed, not with every step of the field around it.
+                        true => (pane.clone())
+                            .cached(StyleRefinement::default().size_full())
+                            .into_any_element(),
+                        false => pane.clone().into_any_element(),
+                    },
+                ),
             )
             // A pane resting out of focus dims a little, as a tiler does (ui.json `pane.restDim`).
             .opacity(if on || !pn.rest_dim { 1. } else { pn.dim })

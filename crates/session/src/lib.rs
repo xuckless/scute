@@ -173,9 +173,12 @@ impl Pane {
                     let _ = done.send(Killed::Failed(e.to_string()));
                 }
             },
+            // On a thread of its own: it reads every process there is, and the window doesn't wait for it.
             (None, Some(pid)) => {
-                kill::kill_tree(pid);
-                let _ = done.send(Killed::Closed);
+                std::thread::spawn(move || {
+                    kill::kill_tree(pid);
+                    let _ = done.send(Killed::Closed);
+                });
             }
             (None, None) => {
                 let _ = done.send(Killed::AlreadyGone);
@@ -205,7 +208,8 @@ pub enum Error {
     Pty(String),
 }
 
-/// Start a pane of `cols` × `rows`. Returns once the program runs and output can flow.
+/// Start a pane of `cols` × `rows`. Returns once the program runs and output can flow: a server may take its time, so
+/// never call it (or `open_first`) on a window's thread.
 pub fn open(backend: &Backend, cols: u16, rows: u16) -> Result<Pane, Error> {
     match backend {
         Backend::Local { command, cwd } => local::open(command, cwd.as_deref(), cols, rows),
@@ -218,39 +222,19 @@ pub fn open(backend: &Backend, cols: u16, rows: u16) -> Result<Pane, Error> {
     }
 }
 
-/// Rex if its server answers at `socket`, else a local shell in `cwd`. This is the fallback the app starts with.
-pub fn open_best(
-    socket: Option<PathBuf>,
-    cwd: Option<PathBuf>,
-    label: &str,
-    on: On,
-    tuning: &Tuning,
-    cols: u16,
-    rows: u16,
-) -> Result<Pane, Error> {
-    if let Some(socket) = socket.filter(|s| s.exists()) {
-        match open(
-            &Backend::Rex {
-                socket,
-                label: label.to_owned(),
-                on,
-                tuning: tuning.clone(),
-            },
-            cols,
-            rows,
-        ) {
-            Ok(p) => return Ok(p),
-            Err(e) => log::warn!("Rex unavailable ({e}); using a local shell"),
+/// The first of `backends` that opens: a shell still running in Rex, say, then a new one there, then a local one.
+pub fn open_first(backends: &[Backend], cols: u16, rows: u16) -> Result<Pane, Error> {
+    let mut why = Error::Unreachable("nothing to open".into());
+    for b in backends {
+        match open(b, cols, rows) {
+            Ok(pane) => return Ok(pane),
+            Err(e) => {
+                log::warn!("not opened ({e}): {b:?}");
+                why = e;
+            }
         }
     }
-    open(
-        &Backend::Local {
-            command: Vec::new(),
-            cwd,
-        },
-        cols,
-        rows,
-    )
+    Err(why)
 }
 
 /// Whether a `rex` program is on the `PATH`.

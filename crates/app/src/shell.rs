@@ -19,8 +19,8 @@ use window::{grid_chords, next_theme, window_for};
 use crate::field::Field;
 use crate::look::Look;
 use crate::palette::Step;
-use crate::pane::{PaneEvent, TermPane};
-use crate::restore::SavedTab;
+use crate::pane::{Opening, PaneEvent, TermPane};
+use crate::restore::{Saved, SavedTab};
 use crate::settings::Open;
 use crate::wallpaper;
 use parallax::gpui::{
@@ -29,12 +29,15 @@ use parallax::gpui::{
 };
 use parallax::gpui::{Image, RenderImage};
 use scute_config::{Chord, Side};
-use scute_session::{Link, On, SessionRow, Window as RexWindow, default_socket, open_best};
+use scute_session::{Backend, Link, On, SessionRow, Window as RexWindow, default_socket};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+
+/// The label of a Rex session of ours; the next ones are `scute-2`, `scute-3`...
+const SESSION: &str = "scute";
 
 /// How a run of splits lays its panes: side by side, or one above the other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -292,8 +295,8 @@ pub struct Scute {
     folders: Vec<String>,
     /// Where panes and runs landed last frame, window px (x, y, w, h).
     spots: Rc<RefCell<HashMap<Spot, [f32; 4]>>>,
-    /// Each pane's last state, so a change to `blocked` is told once.
-    states: HashMap<EntityId, (String, std::time::Instant)>,
+    /// What the chrome last heard of each pane.
+    known: HashMap<EntityId, Known>,
     /// The window title last set.
     title: String,
     /// Actions run from the palette, newest first.
@@ -331,6 +334,17 @@ pub struct Scute {
     served_rex: HashSet<PathBuf>,
     /// The short word in the corner (`toast.rs`).
     toast: crate::toast::Toast<Task<()>>,
+}
+
+/// What the chrome shows of a pane, so it draws again only when that changes and a change to `blocked` is told once.
+#[derive(Clone, PartialEq)]
+struct Known {
+    state: String,
+    /// When the state last changed.
+    since: std::time::Instant,
+    message: String,
+    name: String,
+    program: String,
 }
 
 /// The bar's menus.
@@ -427,57 +441,69 @@ impl Scute {
         folder: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<Entity<TermPane>> {
-        let (socket, label, on) = match at {
-            None => (
-                default_socket(),
-                "scute".to_owned(),
-                On::Fresh {
-                    cwd: folder.clone(),
-                },
-            ),
+    ) -> Entity<TermPane> {
+        let dir = (folder.as_ref()).map_or(String::new(), |f| f.display().to_string());
+        // What the command line asked for runs on this machine, never in a session already doing something.
+        if let Some(l) = self.launch.take() {
+            let local = Backend::Local {
+                command: l.command,
+                cwd: l.folder.or(folder),
+            };
+            let opening = Opening::first(vec![local], "local", Saved::Pane(dir));
+            return self.show(opening, window, cx);
+        }
+        let (backends, name, saved) = match at {
+            None => (self.new_shell(folder), SESSION.to_owned(), Saved::Pane(dir)),
             Some((socket, name, block)) => {
-                (Some(socket), name, block.map_or(On::Focused, On::Block))
+                let on = block.clone().map_or(On::Focused, On::Block);
+                let rex = self.on_rex(Some(socket), &name, on);
+                let local = Backend::Local {
+                    command: Vec::new(),
+                    cwd: folder,
+                };
+                let saved = match block {
+                    Some(block) => Saved::Shell(dir, name.clone(), block),
+                    None => Saved::Pane(dir),
+                };
+                (rex.into_iter().chain([local]).collect(), name, saved)
             }
         };
-        let tuning = self.tuning();
-        // What the command line asked for runs on this machine, never in a session already doing something.
-        let pane = match self.launch.take() {
-            Some(l) => scute_session::open(
-                &scute_session::Backend::Local {
-                    command: l.command,
-                    cwd: l.folder.or(folder),
-                },
-                80,
-                24,
-            ),
-            None => open_best(socket, folder, &label, on, &tuning, 80, 24),
-        };
-        let pane = pane.inspect_err(|e| log::error!("no session: {e}")).ok()?;
-        Some(self.show(pane, window, cx))
+        self.show(Opening::first(backends, &name, saved), window, cx)
     }
 
-    /// The shell still running in Rex that a saved pane was on, if it is.
-    pub(super) fn running(&self, session: &str, block: &str) -> Option<scute_session::Pane> {
-        let backend = scute_session::Backend::Rex {
-            socket: default_socket().filter(|s| s.exists())?,
-            label: session.to_owned(),
-            on: On::Block(block.to_owned()),
+    /// Where a new shell in `folder` opens: a session of its own in this machine's Rex, else here.
+    pub(super) fn new_shell(&self, folder: Option<PathBuf>) -> Vec<Backend> {
+        let fresh = On::Fresh {
+            cwd: folder.clone(),
+        };
+        let local = Backend::Local {
+            command: Vec::new(),
+            cwd: folder,
+        };
+        (self.on_rex(default_socket(), SESSION, fresh).into_iter())
+            .chain([local])
+            .collect()
+    }
+
+    /// The session `label` (a label or an id) on the Rex at `socket`, when there is one.
+    pub(super) fn on_rex(&self, socket: Option<PathBuf>, label: &str, on: On) -> Option<Backend> {
+        Some(Backend::Rex {
+            socket: socket.filter(|s| s.exists())?,
+            label: label.to_owned(),
+            on,
             tuning: self.tuning(),
-        };
-        scute_session::open(&backend, 80, 24)
-            .inspect_err(|e| log::info!("not restored: {e}"))
-            .ok()
+        })
     }
 
+    /// Shows a pane at once; its program is reached meanwhile (`PaneEvent::Opened`).
     pub(super) fn show(
         &mut self,
-        pane: scute_session::Pane,
+        opening: Opening,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<TermPane> {
         let (look, chords) = (self.look.clone(), grid_chords(&self.chords));
-        let pane = cx.new(|cx| TermPane::new(pane, look, chords, cx));
+        let pane = cx.new(|cx| TermPane::new(opening, look, chords, cx));
         self.wire(&pane, window, cx);
         pane
     }
@@ -491,8 +517,7 @@ impl Scute {
         };
         cx.observe_in(pane, window, move |s, pane, window, cx| {
             if held(s, pane.entity_id()) {
-                s.heard(&pane, window, cx);
-                cx.notify()
+                s.hear(&pane, window, cx)
             }
         })
         .detach();
@@ -501,6 +526,12 @@ impl Scute {
                 return;
             }
             match ev {
+                PaneEvent::Output if s.on_show(from) => from.update(cx, |_, cx| cx.notify()),
+                PaneEvent::Output => s.hear(from, window, cx),
+                PaneEvent::Opened => {
+                    s.serve_rex(window, cx, None);
+                    s.save(window, cx)
+                }
                 PaneEvent::Action(name) => s.act(name, window, cx),
                 PaneEvent::Run(command) => {
                     s.launch = Some(crate::args::Launch {
@@ -646,25 +677,22 @@ impl Scute {
             return;
         };
         // A split of a Rex shell is in its session, not a session of its own.
-        let beside = at.read(cx).remote().cloned().map(|r| {
-            let place = at.read(cx).place().to_owned();
-            r.split_pane(
-                axis == Axis::Across,
-                here.as_deref(),
-                &place,
-                &self.tuning(),
-            )
-        });
-        let new = match beside {
-            Some(Ok(pane)) => Some(self.show(pane, window, cx)),
-            Some(Err(e)) => {
-                log::error!("no split: {e}");
-                None
+        let new = match at.read(cx).remote().cloned() {
+            Some(r) => {
+                let (place, tuning) = (at.read(cx).place().to_owned(), self.tuning());
+                let saved =
+                    Saved::Pane((here.as_ref()).map_or(String::new(), |f| f.display().to_string()));
+                let called = place.clone();
+                let across = axis == Axis::Across;
+                let open = move || r.split_pane(across, here.as_deref(), &called, &tuning);
+                let opening = Opening {
+                    open: Box::new(open),
+                    place,
+                    saved,
+                };
+                self.show(opening, window, cx)
             }
             None => self.open_pane(None, here, window, cx),
-        };
-        let Some(new) = new else {
-            return;
         };
         if let Some(t) = self.tabs.get_mut(self.active) {
             t.root

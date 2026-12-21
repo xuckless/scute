@@ -15,6 +15,14 @@ and the project follows [Semantic Versioning](https://semver.org/).
   in a window of its own. Both can be turned off in Settings under Tabs (`tabs.dropSplit`, `tabs.tearOff`,
   `tabs.tearOffAt`).
 
+### Changed
+
+- The window no longer waits for anything slow. A tab, a split or the tabs of the last time show at once and their
+  shells open meanwhile (what is typed before then is kept, in order); a server that takes its time no longer freezes
+  the window. Closing a tab and finding a program's icon happen off the window's thread too.
+- A program that floods the screen no longer holds up drawing or keys, in its own tab or behind another. Output is
+  taken in short turns, a tab behind another draws nothing for it, and a pane is drawn again only when it changed.
+
 ### Fixed
 
 - After Ctrl+C on a program that had the mouse, the shell could seem to hang: the mouse still reported to it, and every

@@ -181,9 +181,24 @@ impl Scute {
     fn tabs_view(&mut self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         for t in &self.tabs {
             let command = t.focused.read(cx).program();
-            self.app_icons
-                .entry(command)
-                .or_insert_with_key(|name| app_icon(name));
+            if self.app_icons.contains_key(&command) {
+                continue;
+            }
+            // Looked for off this thread, as it reads every desktop entry there is; our glyph stands in until then.
+            self.app_icons.insert(command.clone(), None);
+            cx.spawn(async move |this, cx| {
+                let name = command.clone();
+                let found = cx
+                    .background_executor()
+                    .spawn(async move { app_icon(&name) });
+                if let icon @ Some(_) = found.await {
+                    let _ = this.update(cx, |s, cx| {
+                        s.app_icons.insert(command, icon);
+                        cx.notify()
+                    });
+                }
+            })
+            .detach();
         }
         let ui = &self.look.ui;
         let (room, _) = room(window.viewport_size().map(f32::from), ui.grid, &ui.fit);

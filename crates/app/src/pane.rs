@@ -8,6 +8,7 @@ use crate::inlay::{Effect, Shown};
 use crate::look::{Look, caps, to_vt, vt};
 use crate::menu::{Place, Row};
 use crate::metrics::{Face, Metrics};
+use crate::restore::Saved;
 use base64::Engine as _;
 use parallax::gpui::{
     AppContext as _, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler,
@@ -20,7 +21,9 @@ use parallax::motion::{Curves, Timing};
 use parallax::prelude::*;
 use scute_config::scee::Show;
 use scute_config::{Allow, Chord, Platform};
-use scute_session::{Answers, Colours, Input, Killed, LinkState, Output, Pane, Remote};
+use scute_session::{
+    Answers, Backend, Colours, Error, Input, Killed, LinkState, Output, Pane, Remote, open_first,
+};
 use scute_vt::keys::Stroke;
 use scute_vt::links::path_and_place;
 use scute_vt::scan::{Kind, fields};
@@ -47,8 +50,49 @@ pub enum Life {
     Closed(String),
 }
 
+/// A pane about to be: how it opens (off the window's thread: a server may take its time), what it is called until
+/// then, and what it is kept as meanwhile (`State`).
+pub struct Opening {
+    pub open: Box<dyn FnOnce() -> Result<Pane, Error> + Send>,
+    pub place: String,
+    pub saved: Saved,
+}
+
+impl Opening {
+    /// On the first of `backends` that opens.
+    pub fn first(backends: Vec<Backend>, place: &str, saved: Saved) -> Self {
+        Self {
+            open: Box::new(move || open_first(&backends, 80, 24)),
+            place: place.to_owned(),
+            saved,
+        }
+    }
+}
+
+/// Where the pane's program is reached.
+enum Seat {
+    /// On its way. What is typed meanwhile is held, in order, and goes to the program first.
+    Opening {
+        pane: async_channel::Receiver<Pane>,
+        held: (async_channel::Sender<Input>, async_channel::Receiver<Input>),
+        saved: Saved,
+    },
+    Open(Pane),
+}
+
+/// How long the window's thread feeds one pane before it draws and hears keys again, and the pause between two such
+/// turns. The pause is a timer because GPUI runs every task that is ready before it looks at the window's events: a
+/// pane that never waited would lock them out for as long as its program floods it.
+const TURN: Duration = Duration::from_millis(4);
+const PAUSE: Duration = Duration::from_millis(1);
+
 /// What a pane asks of the window around it.
 pub enum PaneEvent {
+    /// Its program is reached: `TermPane::remote` and `at` are the real ones from here on.
+    Opened,
+    /// Its program said something. An event and no `notify`: the tab strip reads every pane, so GPUI would draw the
+    /// whole window again for the output of one behind another tab. The window notifies the ones on show.
+    Output,
     /// Run this program in a tab of its own.
     Run(Vec<String>),
     /// An app action by its `ui.json` name, such as `newTab`, from the pane's menu.
@@ -126,7 +170,7 @@ enum Popup {
 
 pub struct TermPane {
     term: Term,
-    pane: Pane,
+    seat: Seat,
     frame: Option<Rc<Frame>>,
     /// The colour the header wears, following the program's top row once a change has held.
     header: Header,
@@ -220,16 +264,12 @@ fn is_text(path: &std::path::Path) -> bool {
 
 impl TermPane {
     pub fn new(
-        pane: Pane,
+        opening: Opening,
         look: Look,
         chords: Rc<Vec<(String, Chord)>>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let replies = if pane.answers == Answers::Us {
-            Replies::Send
-        } else {
-            Replies::Drop
-        };
+        let replies = Replies::Drop;
         let mut term = Term::new(80, 24, look.ui.scroll.scrollback, replies).unwrap_or_else(|e| {
             // A setting the terminal core rejects costs one pane its fancy size, not the app.
             log::error!("terminal ({e:?}); retrying with the default scrollback");
@@ -238,26 +278,51 @@ impl TermPane {
                 std::process::exit(1)
             })
         });
-        Self::colour(&mut term, &look, pane.remote.as_ref());
-        let output = pane.output.clone();
-        let pump = cx.spawn(async move |this, cx| {
-            while let Ok(first) = output.recv().await {
-                let mut batch = vec![first];
-                while let Ok(more) = output.try_recv() {
-                    batch.push(more);
-                    if batch.len() >= 256 {
-                        break;
-                    }
+        Self::colour(&mut term, &look, None);
+        let Opening { open, place, saved } = opening;
+        let (arrived, arriving) = async_channel::bounded(1);
+        cx.background_executor()
+            .spawn(async move {
+                match open() {
+                    // Nobody waits any more when the window closed meanwhile: a local program goes with it, one in Rex
+                    // stays there, as they do for an open pane.
+                    Ok(pane) => drop(arrived.send(pane).await),
+                    Err(e) => log::error!("no session: {e}"),
                 }
+            })
+            .detach();
+        let seat = Seat::Opening {
+            pane: arriving.clone(),
+            held: async_channel::unbounded(),
+            saved,
+        };
+        let pump = cx.spawn(async move |this, cx| {
+            let Ok(pane) = arriving.recv().await else {
+                let _ = this.update(cx, |p, cx| p.take(Output::Exited(None), cx));
+                return;
+            };
+            let output = pane.output.clone();
+            if this.update(cx, |p, cx| p.opened(pane, cx)).is_err() {
+                return;
+            }
+            while let Ok(first) = output.recv().await {
                 let alive = this.update(cx, |p, cx| {
-                    for out in batch {
-                        p.take(out, cx);
+                    let end = Instant::now() + TURN;
+                    p.take(first, cx);
+                    while Instant::now() < end
+                        && let Ok(more) = output.try_recv()
+                    {
+                        p.take(more, cx);
                     }
-                    cx.notify();
+                    if p.look.ui.scroll.idle > 0.0 {
+                        p.rest(cx);
+                    }
+                    cx.emit(PaneEvent::Output);
                 });
                 if alive.is_err() {
                     break;
                 }
+                cx.background_executor().timer(PAUSE).await;
             }
         });
         let blink = Self::blink(look.ui.prompt.blink, cx);
@@ -267,8 +332,8 @@ impl TermPane {
             _autoscroll: None,
             had_focus: false,
             _blink: blink,
-            place: pane.place.clone(),
-            pane,
+            place,
+            seat,
             frame: None,
             header: Header::Settled(None),
             focus: cx.focus_handle(),
@@ -307,6 +372,28 @@ impl TermPane {
         };
         pane.limits(cx);
         pane
+    }
+
+    /// The program is reached: it hears what was typed meanwhile, and its output comes from here on.
+    fn opened(&mut self, pane: Pane, cx: &mut Context<Self>) {
+        self.place = pane.place.clone();
+        self.term.set_replies(match pane.answers {
+            Answers::Us => Replies::Send,
+            Answers::Server => Replies::Drop,
+        });
+        Self::colour(&mut self.term, &self.look, pane.remote.as_ref());
+        match std::mem::replace(&mut self.seat, Seat::Open(pane)) {
+            Seat::Opening {
+                held: (_, held), ..
+            } => {
+                while let Ok(input) = held.try_recv() {
+                    self.send(cx, input);
+                }
+            }
+            Seat::Open(_) => {}
+        }
+        cx.emit(PaneEvent::Opened);
+        cx.notify();
     }
 
     /// The caret's blink, a half every `period` ms; none at 0.
@@ -401,14 +488,61 @@ impl TermPane {
         }
     }
 
-    /// The Rex block behind this pane, for files, status and the rest; `None` for a local shell.
-    /// Ends its shell and every program in it.
+    /// Ends its shell and every program in it. One still opening is ended as soon as it is there.
     pub fn kill(&self) -> std::sync::mpsc::Receiver<Killed> {
-        self.pane.kill()
+        match &self.seat {
+            Seat::Open(pane) => pane.kill(),
+            Seat::Opening { pane, .. } => {
+                let (done, gone) = std::sync::mpsc::channel();
+                let pane = pane.clone();
+                std::thread::spawn(move || {
+                    let killed = pane.recv_blocking().ok().and_then(|p| p.kill().recv().ok());
+                    let _ = done.send(killed.unwrap_or(Killed::AlreadyGone));
+                });
+                gone
+            }
+        }
     }
 
+    /// The Rex block behind this pane, for files, status and the rest; `None` for a local shell, and until it is open.
     pub fn remote(&self) -> Option<&Remote> {
-        self.pane.remote.as_ref()
+        match &self.seat {
+            Seat::Open(pane) => pane.remote.as_ref(),
+            Seat::Opening { .. } => None,
+        }
+    }
+
+    /// The Rex session and block it shows, or is opening on.
+    pub fn at(&self) -> Option<(&str, &str)> {
+        match &self.seat {
+            Seat::Open(pane) => (pane.remote.as_ref()).map(|r| (&*r.at.session, &*r.at.block)),
+            Seat::Opening { saved, .. } => match saved {
+                Saved::Shell(_, session, block) => Some((session, block)),
+                Saved::Pane(_) | Saved::Across(_) | Saved::Down(_) => None,
+            },
+        }
+    }
+
+    /// Whether its last drawing holds until it is notified. Pages, films and controls in it are placed anew by every
+    /// draw, so a pane with any is drawn each time.
+    pub fn keeps_still(&self) -> bool {
+        self.shown.is_empty()
+    }
+
+    /// What it is kept as while it is still opening.
+    pub fn opening(&self) -> Option<&Saved> {
+        match &self.seat {
+            Seat::Opening { saved, .. } => Some(saved),
+            Seat::Open(_) => None,
+        }
+    }
+
+    /// Whether Rex answers for the terminal, or it is ours to answer and size.
+    fn answers(&self) -> Answers {
+        match &self.seat {
+            Seat::Open(pane) => pane.answers,
+            Seat::Opening { .. } => Answers::Us,
+        }
     }
 
     pub fn set_look(
@@ -417,7 +551,8 @@ impl TermPane {
         chords: Rc<Vec<(String, Chord)>>,
         cx: &mut Context<Self>,
     ) {
-        Self::colour(&mut self.term, &look, self.pane.remote.as_ref());
+        let remote = self.remote().cloned();
+        Self::colour(&mut self.term, &look, remote.as_ref());
         if look.ui.prompt.blink != self.look.ui.prompt.blink {
             self._blink = Self::blink(look.ui.prompt.blink, cx);
         }
@@ -434,10 +569,9 @@ impl TermPane {
 
     /// Rex or this machine: who runs the program.
     pub fn via(&self) -> &'static str {
-        if self.pane.answers == Answers::Server {
-            "rex"
-        } else {
-            "local"
+        match self.answers() {
+            Answers::Server => "rex",
+            Answers::Us => "local",
         }
     }
 
@@ -610,9 +744,6 @@ impl TermPane {
                 self.look(false, cx);
                 self.caret_on = true;
                 self.streamed = Instant::now();
-                if self.look.ui.scroll.idle > 0.0 {
-                    self.rest(cx);
-                }
                 let signals = self.term.feed(&b);
                 // A Rex snapshot that could not be taken: the screen starts empty, and the person is told why.
                 if let Some(why) = self.term.take_snapshot_fault() {
@@ -737,7 +868,9 @@ impl TermPane {
             }
             Output::Exited(code) => {
                 self.life = Life::Exited(code);
-                self.pane.pid = None;
+                if let Seat::Open(pane) = &mut self.seat {
+                    pane.pid = None;
+                }
                 self.rest_hands();
                 cx.emit(PaneEvent::Ended)
             }
@@ -776,7 +909,13 @@ impl TermPane {
     /// Hands input to the session. A full queue loses it, and the person is told; a closed one is a session
     /// already gone, which the pane shows by itself.
     fn send(&self, cx: &mut App, input: Input) {
-        match self.pane.input.try_send(input) {
+        let to = match &self.seat {
+            Seat::Open(pane) => &pane.input,
+            Seat::Opening {
+                held: (hold, _), ..
+            } => hold,
+        };
+        match to.try_send(input) {
             Ok(()) => {}
             Err(async_channel::TrySendError::Full(_)) => crate::toast::say(cx, "typingLost"),
             Err(async_channel::TrySendError::Closed(_)) => {
@@ -1330,7 +1469,7 @@ impl TermPane {
 
     /// Sizes the screen (a local one at once, a Rex one when Rex says so) and tells the session.
     fn resize_now(&mut self, cols: u16, rows: u16, w: u16, h: u16, cx: &mut App) {
-        if self.pane.answers != Answers::Server
+        if self.answers() == Answers::Us
             && let Err(e) = self.term.resize(cols, rows, u32::from(w), u32::from(h))
         {
             log::warn!("resize: {e:?}");
@@ -1572,7 +1711,7 @@ impl Render for TermPane {
                 None => true,
             });
         let mut pictures = Vec::new();
-        let remote = self.pane.remote.clone();
+        let remote = self.remote().cloned();
         let remote = remote.as_ref();
         let ground = frame.as_ref().map(|f| vt(f.bg));
         for (i, s) in self.shown.iter_mut().enumerate() {
@@ -1796,8 +1935,7 @@ impl Render for TermPane {
             .id("pane")
             .track_focus(&self.focus)
             .key_context("Terminal")
-            .flex_1()
-            .min_w_0()
+            .size_full()
             .flex()
             .flex_col()
             // Keys typed in the find bar bubble through here: only the grid's own go to the program.

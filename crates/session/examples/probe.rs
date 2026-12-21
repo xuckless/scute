@@ -2,7 +2,7 @@
 //! as libghostty sees it; on Rex also download a file, list a directory, read program status and the sessions, then
 //! end the session it made. `cargo run -p scute-session --example probe -- [local] [label]`
 //! (the label defaults to `lane-rex-probe`; use only a session of your own).
-use scute_session::{Answers, Backend, Input, Output, Tuning, default_socket, open, open_best};
+use scute_session::{Answers, Backend, Input, Output, Tuning, default_socket, open, open_first};
 use scute_vt::{Replies, Term};
 use serde_json::json;
 use std::time::{Duration, Instant};
@@ -23,15 +23,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             cols,
             rows,
         )?,
-        _ => open_best(
-            default_socket(),
-            None,
-            label,
-            scute_session::On::Focused,
-            &Tuning::default(),
-            cols,
-            rows,
-        )?,
+        _ => {
+            let rex = default_socket().map(|socket| Backend::Rex {
+                socket,
+                label: label.to_owned(),
+                on: scute_session::On::Focused,
+                tuning: Tuning::default(),
+            });
+            let local = Backend::Local {
+                command: Vec::new(),
+                cwd: None,
+            };
+            let all: Vec<Backend> = rex.into_iter().chain([local]).collect();
+            open_first(&all, cols, rows)?
+        }
     };
     let replies = if pane.answers == Answers::Us {
         Replies::Send

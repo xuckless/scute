@@ -4,7 +4,7 @@
 #![cfg(unix)]
 
 use futures_util::{SinkExt, StreamExt};
-use scute_session::{Backend, Input, Link, LinkState, On, Output, Tuning, open};
+use scute_session::{Backend, Input, Link, LinkState, On, Output, Tuning, open, open_first};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -417,6 +417,70 @@ fn typing_waits_for_rex_and_is_never_sent_twice() {
         requests(&seen, "com.superlogical.terminal.write", 0).len(),
         2
     );
+    let _ = std::fs::remove_file(path);
+}
+
+/// Tabs opened at the same moment (the app's start) share one connection, wait for it, and pick their names in turn.
+#[test]
+fn panes_opened_at_once_share_the_link_and_take_turns() {
+    let path = socket("at-once");
+    let seen = serve(path.clone(), Fake::default());
+    let backend = Backend::Rex {
+        socket: path.clone(),
+        label: "lane-rex-fake".into(),
+        on: On::Fresh { cwd: None },
+        tuning: tuning(),
+    };
+    std::thread::scope(|s| {
+        for n in 0..4 {
+            let backend = &backend;
+            s.spawn(move || {
+                open(backend, 80, 24).unwrap_or_else(|e| panic!("pane {n}: {e:?}"));
+            });
+        }
+    });
+    let seen = seen.lock().expect("seen");
+    assert_eq!(seen.hellos.len(), 1);
+    let naming: Vec<&str> = (seen.requests.iter())
+        .filter_map(|r| r["method"].as_str())
+        .filter(|m| ["session.list", "session.create"].contains(m))
+        .collect();
+    assert_eq!(naming, ["session.list", "session.create"].repeat(4));
+    let _ = std::fs::remove_file(path);
+}
+
+/// The first place that opens is used, in order; none is an error, said once each.
+#[test]
+fn the_first_place_that_opens_is_used() {
+    let path = socket("first");
+    serve(path.clone(), Fake::default());
+    let rex = |socket: &str, on| Backend::Rex {
+        socket: socket.into(),
+        label: "lane-rex-fake".into(),
+        on,
+        tuning: tuning(),
+    };
+    let here = path.to_string_lossy().into_owned();
+    let gone = || rex("/nowhere/rex.sock", On::Fresh { cwd: None });
+    let block = || rex(&here, On::Block("block:gone".into()));
+    let fresh = || rex(&here, On::Fresh { cwd: None });
+    let local = || Backend::Local {
+        command: vec!["true".into()],
+        cwd: None,
+    };
+    let rows: &[(&str, Vec<Backend>, Option<bool>)] = &[
+        ("a server", vec![fresh(), local()], Some(true)),
+        ("its block is gone", vec![block(), fresh()], Some(true)),
+        ("no server", vec![gone(), local()], Some(false)),
+        ("nothing answers", vec![gone(), block()], None),
+        ("nothing asked", vec![], None),
+    ];
+    for (what, backends, on_rex) in rows {
+        let got = open_first(backends, 80, 24)
+            .ok()
+            .map(|p| p.remote.is_some());
+        assert_eq!(got, *on_rex, "{what}");
+    }
     let _ = std::fs::remove_file(path);
 }
 

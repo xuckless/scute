@@ -642,7 +642,7 @@ impl Scute {
                     t.root
                         .panes()
                         .iter()
-                        .any(|p| p.read(cx).remote().is_some_and(|r| r.at.session == id))
+                        .any(|p| p.read(cx).at().is_some_and(|(session, _)| session == id))
                 });
                 match (shown, default_socket()) {
                     (Some(t), _) => self.select(t, window, cx),

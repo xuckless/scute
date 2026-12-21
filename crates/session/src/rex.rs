@@ -195,6 +195,8 @@ struct Shared {
     revisions: Mutex<HashMap<String, u64>>,
     /// The `client.keymap` payload we declared: Rex forgets it for a client it starts afresh, so it goes again.
     declared: Mutex<Option<Value>>,
+    /// Held from reading the sessions to making one, so two tabs opened at once never pick the same free label.
+    naming: tokio::sync::Mutex<()>,
     notices: (
         async_channel::Sender<Notice>,
         async_channel::Receiver<Notice>,
@@ -220,12 +222,39 @@ impl Link {
     /// The link to `socket`, connecting on first use. Fails when no Rex answers there, or it speaks no revision of ours.
     pub fn get(socket: &Path, tuning: &Tuning) -> Result<Link, Error> {
         static LINKS: OnceLock<Mutex<HashMap<PathBuf, Link>>> = OnceLock::new();
-        let links = LINKS.get_or_init(Mutex::default);
-        if let Some(l) = lock(links).get(socket)
-            && !matches!(*l.0.state.borrow(), LinkState::Gone(_))
-        {
-            return Ok(l.clone());
+        let link = {
+            let mut links = lock(LINKS.get_or_init(Mutex::default));
+            match links.get(socket) {
+                Some(l) if !matches!(*l.0.state.borrow(), LinkState::Gone(_)) => l.clone(),
+                Some(_) | None => {
+                    let link = Self::start(socket, tuning)?;
+                    links.insert(socket.to_owned(), link.clone());
+                    link
+                }
+            }
+        };
+        // Whoever asks waits for the same attempt: several tabs open at once when the app starts, and a link that
+        // just dropped is usually back within the wait.
+        let mut state = link.state();
+        let up = state.wait_for(|s| match s {
+            LinkState::Connected | LinkState::Gone(_) => true,
+            LinkState::Reconnecting { .. } => false,
+        });
+        let wait = Duration::from_millis(link.0.tuning.connect_ms);
+        let up = runtime()?.block_on(async { tokio::time::timeout(wait, up).await });
+        match up.map(|s| s.map(|s| s.clone())) {
+            Ok(Ok(LinkState::Connected)) => Ok(link),
+            Ok(Ok(LinkState::Gone(why))) => Err(Error::Protocol(why)),
+            Ok(Ok(LinkState::Reconnecting { .. }) | Err(_)) => {
+                Err(Error::Protocol("Rex link ended".into()))
+            }
+            // The attempt lives on: the next caller joins it.
+            Err(_) => Err(Error::Protocol("Rex didn't answer in time".into())),
         }
+    }
+
+    /// A new link to `socket`, connecting.
+    fn start(socket: &Path, tuning: &Tuning) -> Result<Link, Error> {
         // Degenerate settings (0 = off, huge = overflow) are sanitised once, here (`silence_window` reads silence).
         let mut tuning = tuning.clone();
         tuning.ping_ms = tuning.ping_ms.min(86_400_000);
@@ -243,39 +272,12 @@ impl Link {
             sessions: Mutex::default(),
             revisions: Mutex::default(),
             declared: Mutex::default(),
+            naming: tokio::sync::Mutex::default(),
             notices: async_channel::unbounded(),
             state: watch::channel(LinkState::Reconnecting { attempt: 0 }).0,
         }));
-        let (ready_tx, ready_rx) = oneshot::channel();
-        runtime()?.spawn(link.clone().keep(ready_tx));
-        // In the map before the wait: concurrent callers join this attempt instead of connecting twice.
-        lock(links).insert(socket.to_owned(), link.clone());
-        let connect_ms = link.0.tuning.connect_ms;
-        let waited = runtime()?.block_on(async {
-            tokio::time::timeout(Duration::from_millis(connect_ms), ready_rx).await
-        });
-        let drop_mine = |link: &Link| {
-            let mut links = lock(links);
-            if links
-                .get(socket)
-                .is_some_and(|l| Arc::ptr_eq(&l.0, &link.0))
-            {
-                links.remove(socket);
-            }
-        };
-        match waited {
-            Ok(Ok(Ok(()))) => Ok(link),
-            Ok(Ok(Err(e))) => {
-                drop_mine(&link);
-                Err(e)
-            }
-            Ok(Err(_)) => {
-                drop_mine(&link);
-                Err(Error::Protocol("Rex link ended".into()))
-            }
-            // Timed out, but the attempt lives on: the next caller joins it rather than duplicating it.
-            Err(_) => Err(Error::Protocol("Rex didn't answer in time".into())),
-        }
+        runtime()?.spawn(link.clone().keep());
+        Ok(link)
     }
 
     /// The server's socket.
@@ -400,8 +402,8 @@ impl Link {
     }
 
     /// Keeps the control connection: connect, serve until it drops, wait, connect again with our token.
-    async fn keep(self, ready: oneshot::Sender<Result<(), Error>>) {
-        let mut ready = Some(ready);
+    /// A first attempt that fails is the end of it: no Rex answers there.
+    async fn keep(self) {
         let mut token: Option<String> = None;
         let mut attempt = 0;
         loop {
@@ -410,20 +412,18 @@ impl Link {
                     // The newest welcome's token is the token, or none: a stale one is not resent.
                     token = w.token;
                     let up = std::time::Instant::now();
-                    self.serve(ws, w.resumed, ready.take()).await;
+                    self.serve(ws, w.resumed).await;
                     // Only a connection that lived counts as success toward the attempt budget:
                     // a server that welcomes then drops must still exhaust it and give up.
                     if up.elapsed() >= STABLE {
                         attempt = 0;
                     }
                 }
-                Err(e) => {
-                    if let Some(r) = ready.take() {
-                        let _ = r.send(Err(e));
-                        self.set(LinkState::Gone("no Rex".into()));
-                        return;
-                    }
+                Err(e) if attempt == 0 => {
+                    self.set(LinkState::Gone(e.to_string()));
+                    return;
                 }
+                Err(_) => {}
             }
             attempt += 1;
             if attempt > self.0.tuning.attempts {
@@ -459,21 +459,13 @@ impl Link {
     }
 
     /// Serves one connection until it drops: writes the outbox, pings on the API's schedule, reads answers and
-    /// events. A connection silent for longer than `silence_ms` counts as dropped (a sleep, a dead server). The
-    /// first one says it is `ready` only once it takes requests: said sooner, a first call could find no outbox.
-    async fn serve(
-        &self,
-        ws: Ws,
-        resumed: bool,
-        ready: Option<oneshot::Sender<Result<(), Error>>>,
-    ) {
+    /// events. A connection silent for longer than `silence_ms` counts as dropped (a sleep, a dead server). It is
+    /// `Connected` only once it takes requests: said sooner, a first call could find no outbox.
+    async fn serve(&self, ws: Ws, resumed: bool) {
         let (mut sink, mut stream) = ws.split();
         let (send, mut outbox) = mpsc::unbounded_channel::<Message>();
         lock(&self.0.conn).outbox = Some(send);
         self.set(LinkState::Connected);
-        if let Some(r) = ready {
-            let _ = r.send(Ok(()));
-        }
         // ping_ms 0 turns pings off (an interval of 0 would panic the writer task).
         let ping_ms = self.0.tuning.ping_ms;
         let writer = tokio::spawn(async move {
@@ -969,6 +961,7 @@ async fn setup(
     cols: u16,
     rows: u16,
 ) -> Result<(String, Block), Error> {
+    let naming = link.0.naming.lock().await;
     let list = link.call("session.list", json!({})).await?;
     let fresh = match on {
         On::Fresh { cwd } => cwd.as_deref(),
@@ -1006,6 +999,7 @@ async fn setup(
             text(&made, "session_id")?
         }
     };
+    drop(naming);
     let view = link.attach(&session).await?;
     let active = view["active_window_id"].clone();
     let focused = view["windows"]
