@@ -17,6 +17,9 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- After Ctrl+C on a program that had the mouse, the shell could seem to hang: the mouse still reported to it, and every
+  move was typed at the prompt and run as commands. A prompt now ends what such a program left on (mouse reports and a
+  held screen).
 - Clicking a tab right after the row changed under the pointer selects that tab, not the one that was there before.
 - A Rex link said it was ready a moment before it took requests, so the very first call could fail with "Rex is
   reconnecting".

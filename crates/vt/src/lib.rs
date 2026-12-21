@@ -562,6 +562,11 @@ pub struct Term {
     born: std::time::Instant,
 }
 
+/// What a shell's prompt (OSC 133 A) turns off: mouse reports (modes 9, 1000, 1002, 1003) and a held screen (2026). A
+/// program killed before it could (Ctrl+C) leaves them on, and then every move of the mouse is typed at the shell,
+/// which runs the pieces as commands. No shell asks for them at its prompt.
+const PROMPT_ENDS: &[u8] = b"\x1b[?9;1000;1002;1003;2026l";
+
 impl Term {
     pub fn new(cols: u16, rows: u16, scrollback: usize, replies: Replies) -> Result<Self> {
         // Kitty graphics PNGs decode with the bindings' own decoder, installed once per process.
@@ -751,6 +756,9 @@ impl Term {
                             );
                         }
                     }
+                    if kind == Kind::Prompt && body.first() == Some(&b'A') {
+                        self.term.vt_write(PROMPT_ENDS);
+                    }
                     let (col, row) = self.cursor_on_screen();
                     signals.push(Signal {
                         kind,
@@ -815,6 +823,14 @@ impl Term {
 
     fn effects(&mut self) -> Option<&mut Effects> {
         self.term.effect_handler_mut::<Effects>().ok()
+    }
+
+    /// Who answers the program's queries, once it is known where the program runs.
+    pub fn set_replies(&mut self, replies: Replies) {
+        self.replies = replies;
+        if let Some(e) = self.effects() {
+            e.keep_replies = replies == Replies::Send;
+        }
     }
 
     /// What happened that the app acts on, since the last call.

@@ -5890,6 +5890,7 @@ dependencies = [
  "base64 0.23.1",
  "image",
  "libghostty-vt",
+ "memchr",
  "serde_json",
 ]
 

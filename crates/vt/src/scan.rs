@@ -117,8 +117,20 @@ impl Scanner {
     /// Split `input` into pass-through bytes and signals, in stream order. State carries over to the next call.
     pub fn push(&mut self, input: &[u8]) -> Vec<Piece> {
         let mut out = Out(Vec::new());
-        for &b in input {
-            self.step(b, &mut out);
+        let mut rest = input;
+        while let Some(&b) = rest.first() {
+            // Plain text, nearly all of a stream, passes whole up to the next ESC.
+            let plain = match self.state {
+                State::Ground => memchr::memchr(ESC, rest).unwrap_or(rest.len()),
+                State::Esc | State::Head { .. } | State::Body { .. } => 0,
+            };
+            if plain > 0 {
+                out.bytes(&rest[..plain]);
+                rest = &rest[plain..];
+            } else {
+                self.step(b, &mut out);
+                rest = &rest[1..];
+            }
         }
         out.0
     }
@@ -168,25 +180,22 @@ impl Scanner {
                 }
                 name.push(b);
                 let params = |c: &u8| intro == Intro::Dcs && (c.is_ascii_digit() || *c == b';');
-                let named: Vec<u8> = name.iter().filter(|c| !params(c)).copied().collect();
-                let candidates = ROUTES
+                let named = || name.iter().filter(|c| !params(c));
+                let len = named().count();
+                let candidate = ROUTES
                     .iter()
-                    .enumerate()
-                    .filter(|(_, r)| r.0 == intro && r.1.starts_with(&named));
-                let mut candidates = candidates.peekable();
-                match candidates.peek() {
-                    Some((row, r)) if r.1.len() == named.len() && intro == Intro::Csi => {
-                        self.finish(intro, *row, Vec::new(), false, out);
+                    .position(|r| r.0 == intro && r.1.iter().take(len).eq(named()));
+                match candidate.map(|row| (row, ROUTES[row].1.len() == len)) {
+                    Some((row, true)) if intro == Intro::Csi => {
+                        self.finish(intro, row, Vec::new(), false, out);
                         State::Ground
                     }
-                    Some((row, r)) if r.1.len() == named.len() && !named.is_empty() => {
-                        State::Body {
-                            intro,
-                            row: *row,
-                            body: Vec::new(),
-                            esc: false,
-                        }
-                    }
+                    Some((row, true)) if len > 0 => State::Body {
+                        intro,
+                        row,
+                        body: Vec::new(),
+                        esc: false,
+                    },
                     Some(_) => State::Head { intro, name },
                     None => {
                         // Not ours: hand back what we held and read the breaking byte afresh.

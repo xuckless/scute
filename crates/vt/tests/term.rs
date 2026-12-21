@@ -744,6 +744,50 @@ fn render_hold_keeps_the_last_frame() {
     assert!(text.starts_with("before half done"), "{text:?}");
 }
 
+/// A program killed by Ctrl+C leaves what it turned on; the shell's next prompt takes it off, and nothing else does.
+#[test]
+fn a_prompt_ends_what_a_dead_program_left_on() {
+    // (what, bytes, the mouse is still reported, a new frame shows).
+    let rows: &[(&str, &[u8], bool, bool)] = &[
+        ("mouse on", b"\x1b[?1003h\x1b[?1006h", true, true),
+        ("then a prompt", b"\x1b[?1003h\x1b]133;A\x07$ ", false, true),
+        (
+            "clicks only",
+            b"\x1b[?1000h\x1b]133;A;redraw=1\x07$ ",
+            false,
+            true,
+        ),
+        ("drags", b"\x1b[?1002h\x1b]133;A\x07$ ", false, true),
+        ("old X10 clicks", b"\x1b[?9h\x1b]133;A\x07$ ", false, true),
+        ("a held screen", b"\x1b[?2026h\x1b]133;A\x07$ ", false, true),
+        ("held, no prompt", b"\x1b[?2026hx", false, false),
+        (
+            "a command starting",
+            b"\x1b]133;C\x07\x1b[?1003h",
+            true,
+            true,
+        ),
+        (
+            "a command's end",
+            b"\x1b[?1003h\x1b]133;D;130\x07",
+            true,
+            true,
+        ),
+        (
+            "asked again after",
+            b"\x1b]133;A\x07$ \x1b[?1003hx",
+            true,
+            true,
+        ),
+    ];
+    for (what, bytes, mouse, shows) in rows {
+        let mut t = Term::new(20, 5, 100, Replies::Drop).unwrap();
+        t.feed(bytes);
+        let got = (t.mouse_tracking(), t.frame().unwrap().is_some());
+        assert_eq!(got, (*mouse, *shows), "{what}");
+    }
+}
+
 /// A cursor that only moves (a space typed at the end of a line, a trailing space deleted) is a new frame.
 #[test]
 fn a_cursor_move_alone_is_a_new_frame() {
