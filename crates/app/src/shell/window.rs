@@ -351,10 +351,16 @@ impl Scute {
                     return false;
                 }
                 s.save(window, cx);
+                s.end_closed(&[], cx);
                 true
             })
             .unwrap_or(true)
         });
+        cx.on_app_quit(|s, cx| {
+            s.end_closed(&[], cx);
+            std::future::ready(())
+        })
+        .detach();
         cx.observe_global_in::<Opened>(window, |s, window, cx| {
             let Opened(page, reply) = cx.global::<Opened>();
             let (page, reply) = (page.clone().unwrap_or_default(), reply.clone());

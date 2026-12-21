@@ -1483,6 +1483,9 @@ pub struct Tabs {
     pub tear_off_at: f32,
     /// Closing a tab or pane ends every program in it at once; else they run on in Rex.
     pub end_programs: bool,
+    /// How many seconds a closed tab's programs run on (with `endPrograms`), so `reopenTab` brings it back as it was; 0
+    /// ends them at once.
+    pub keep_closed: f32,
     /// How many closed tabs `reopenTab` can bring back.
     pub reopen: usize,
     /// A waiting agent's choices show under its tab in the activity menu.

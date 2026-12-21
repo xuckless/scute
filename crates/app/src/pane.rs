@@ -1391,6 +1391,14 @@ impl TermPane {
         }
     }
 
+    /// Its tab closed but may come back: nothing in it plays on meanwhile.
+    pub fn hush(&mut self, cx: &mut Context<Self>) {
+        let aside = self.aside.iter_mut().map(|a| &mut a.shown);
+        for s in self.shown.iter_mut().chain(aside) {
+            s.rest(cx)
+        }
+    }
+
     /// Opens the right-click menu at `at`, about `link` when it is on one.
     pub fn open_menu(&mut self, at: Point<Pixels>, link: Option<String>, cx: &mut Context<Self>) {
         self.popup = Popup::Menu { at, link };

@@ -356,7 +356,7 @@ impl Scute {
 
     /// Follows a Rex session opened whole when its windows or splits change elsewhere: its tabs are laid out again
     /// where they were, keeping the panes of blocks still there.
-    fn follow(
+    pub(super) fn follow(
         &mut self,
         socket: &Path,
         session: &str,

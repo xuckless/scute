@@ -2,6 +2,7 @@
 //! tab's panes sit on. Every app key is an action named in `ui.json`; `ACTIONS` maps each name to what it does.
 
 mod actions;
+mod closed;
 mod kept;
 mod menus;
 mod rex;
@@ -10,6 +11,8 @@ mod tabdrag;
 mod tabs;
 mod view;
 mod window;
+
+use closed::Closed;
 
 pub(crate) use actions::ACTIONS;
 use actions::{MENUS, TYPING};
@@ -21,7 +24,7 @@ use crate::field::Field;
 use crate::look::Look;
 use crate::palette::Step;
 use crate::pane::{Opening, PaneEvent, TermPane};
-use crate::restore::{Saved, SavedTab};
+use crate::restore::Saved;
 use crate::settings::Open;
 use crate::wallpaper;
 use parallax::gpui::{
@@ -298,7 +301,7 @@ pub struct Scute {
     /// The next tab's `Tab::id`.
     next_tab: u64,
     /// Closed tabs, newest last, for `reopenTab`.
-    closed: Vec<SavedTab>,
+    closed: Vec<Closed>,
     /// Folders worked in lately (the state file's), for the palette.
     folders: Vec<String>,
     /// Where panes and runs landed last frame, window px (x, y, w, h).
@@ -586,7 +589,7 @@ impl Scute {
         if i >= self.tabs.len() {
             return;
         }
-        self.remember(i, cx);
+        let saved = self.saved_tab(&self.tabs[i], cx);
         let gone = self.tabs.remove(i);
         // What was open about this tab goes with it.
         let about = match &self.over {
@@ -605,21 +608,16 @@ impl Scute {
         if about == Some(gone.id) {
             self.over = Over::None;
         }
-        let dying = gone.root.panes();
-        let ends = self.look.ui.tabs.end_programs;
-        let dying: Vec<_> = (dying.iter().filter(|_| ends))
-            .map(|p| p.read(cx).kill())
-            .collect();
         if self.tabs.is_empty() {
             // The app may quit with its last window: its shells go first.
-            for gone in dying {
-                let _ = gone.recv_timeout(std::time::Duration::from_secs(1));
-            }
+            let ends = self.look.ui.tabs.end_programs;
+            let dying: Vec<_> = (gone.root.panes().into_iter().filter(|_| ends)).collect();
+            self.end_closed(&dying, cx);
             self.save(window, cx);
             window.remove_window();
             return;
         }
-        Self::tell_ended(dying, cx);
+        self.put_away(gone, saved, cx);
         // The tab being looked at stays the one looked at, and an open menu keeps the typing.
         if i == self.active {
             self.select(i.min(self.tabs.len() - 1), window, cx);

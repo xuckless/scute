@@ -948,6 +948,7 @@ mod tests {
         "restore.every",
         "notify.finishedAfter",
         // Counts.
+        "tabs.keepClosed",
         "tabs.reopen",
         "bar.stripAt",
         "palette.rows",

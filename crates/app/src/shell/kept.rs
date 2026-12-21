@@ -132,6 +132,15 @@ impl Scute {
         alone.then_some((rex, change))
     }
 
+    /// What closing `gone`, just taken out of the row, is to Rex, when a tab of the same session stays to show it come
+    /// back (`follow`).
+    pub(super) fn closes(&self, gone: &Tab, cx: &App) -> Option<(Remote, Change)> {
+        let (rex, w) = self.kept(gone, cx)?;
+        let stays = (self.tabs.iter().filter_map(|t| self.kept(t, cx)))
+            .any(|(r, _)| r.at.session == rex.at.session);
+        stays.then(|| (rex, Change::Close(w.id.clone())))
+    }
+
     /// Two panes of the active tab traded places.
     pub(super) fn keep_swap(&self, a: &Entity<TermPane>, b: &Entity<TermPane>, cx: &App) {
         self.keep(self.active, cx, |_, _| {

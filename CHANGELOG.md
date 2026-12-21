@@ -10,6 +10,9 @@ and the project follows [Semantic Versioning](https://semver.org/).
 - Files dropped on a pane still type their paths, and a small menu at the pointer now offers Copy here and Move here:
   into the folder the pane is in. Nothing there is written over (a taken name gets a number), and typing on closes the
   menu. `mouse.dropMenu` turns it off. For folders on this computer; files don't go to another machine yet.
+- A closed tab's programs run on for a minute, and Reopen closed tab brings it back as it was, still running
+  (`tabs.keepClosed`, in Settings under Tabs; 0 ends them at once, as before). In a Rex session opened whole, Rex holds
+  them, for about a minute. Closing the window still ends everything.
 - Split any pane, any way: right-click a pane, or its header (also when a program has the mouse), for Split right, left,
   down and up, Zoom and Close pane. `splitLeft` and `splitUp` can have shortcuts too.
 - `scee` shows things in a split beside the terminal that asked, not in its text: the next one takes the same place, the

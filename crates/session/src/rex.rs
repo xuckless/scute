@@ -302,6 +302,16 @@ impl Link {
         on_rex(async move { link.answer(&id, answer).await }).await
     }
 
+    /// Brings back the window this client closed last (`Change::Close`), its programs still running: its session,
+    /// the block to show, and the session's view with it. An error when there is none any more.
+    pub async fn undo_close(&self) -> Result<(String, String, Value), Error> {
+        let back = self.call("client.undo_close", json!({})).await?;
+        let word = |k: &str| back[k].as_str().unwrap_or_default().to_owned();
+        let session = word("session_id");
+        let view = (self.call("session.view", json!({"session_id": session}))).await?;
+        Ok((session, word("block_id"), view))
+    }
+
     /// Makes a call nobody waits for, in the order asked; a failure is logged.
     pub fn tell(&self, method: &'static str, payload: Value) {
         let asked = self.ask(method, payload).and_then(|a| Ok((a, runtime()?)));

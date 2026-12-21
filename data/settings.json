@@ -40,6 +40,7 @@
     ["ui/tabs/tearOff", {"name": "Drag a tab away for a new window"}],
     ["ui/tabs/tearOffAt", {"name": "Away is this far from the tabs", "min": 4, "max": 60, "step": 1, "help": "In grid steps; out of the window is always away"}],
     ["ui/tabs/startIn", {"name": "New tabs and splits start", "choices": ["here", "home"], "help": "Here is the folder of the pane you opened it from"}],
+    ["ui/tabs/keepClosed", {"name": "A closed tab's programs run on for", "unit": "s", "min": 0, "max": 600, "step": 10, "help": "Reopen closed tab brings it back running until then; 0 ends them at once. In a Rex session opened whole, Rex holds them for about a minute"}],
     ["ui/tabs/cols", {"name": "Tab width", "min": 8, "max": 60, "unit": "cols"}],
     ["ui/tabs/lastLine", {"name": "Show the last line"}],
     ["ui/tabs/answerHere", {"name": "Answer agents in the tab"}],
@@ -142,7 +143,7 @@
       {"name": "Suggest a nicer setup", "about": "When Scute sees a plain command line, it offers to make it look better.", "set": {"shell/offer": [false, true]}}
     ]},
     {"name": "When you close a tab", "choices": [
-      {"name": "Close every program in it", "about": "Everything in the tab stops at once, and anything you haven't saved is lost. Left off, it keeps running and you can come back to it from Sessions.", "set": {"ui/tabs/endPrograms": [false, true]}}
+      {"name": "Close every program in it", "about": "Everything in the tab stops soon after you close it (a minute, unless you change it), and anything you haven't saved is lost. Until then you can reopen it. Left off, it keeps running and you can come back to it from Sessions.", "set": {"ui/tabs/endPrograms": [false, true]}}
     ]}
   ],
   "general": "General",

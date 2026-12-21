@@ -428,24 +428,10 @@ impl Scute {
             }
             Shut::Window => {
                 self.save(window, cx);
+                self.end_closed(&[], cx);
                 self.tabs.clear();
                 window.remove_window();
             }
-        }
-    }
-
-    /// Keeps tab `i` for `reopenTab`.
-    pub(super) fn remember(&mut self, i: usize, cx: &App) {
-        if let Some(saved) = self.tabs.get(i).map(|t| self.saved_tab(t, cx)) {
-            self.closed.push(saved);
-            let over = self.closed.len().saturating_sub(self.look.ui.tabs.reopen);
-            self.closed.drain(..over);
-        }
-    }
-
-    pub(super) fn reopen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(saved) = self.closed.pop() {
-            self.open_saved(&saved, window, cx);
         }
     }
 
@@ -476,7 +462,7 @@ impl Scute {
         }
     }
 
-    fn saved_tab(&self, t: &Tab, cx: &App) -> SavedTab {
+    pub(super) fn saved_tab(&self, t: &Tab, cx: &App) -> SavedTab {
         fn save(s: &Split, cx: &App) -> Saved {
             match s {
                 Split::Pane(p) => {

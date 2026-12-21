@@ -280,6 +280,8 @@ pub enum Change {
         window: String,
         before: Option<String>,
     },
+    /// A window closes, its programs held for about a minute so `Link::undo_close` can bring it back.
+    Close(String),
 }
 
 impl Change {
@@ -321,6 +323,10 @@ impl Change {
             Change::Order { window, before } => (
                 "session.move_window",
                 json!({"window_id": window, "before_window_id": before}),
+            ),
+            Change::Close(window) => (
+                "session.close_window",
+                json!({"window_id": window, "undoable": true}),
             ),
         };
         payload["session_id"] = session.into();
@@ -791,6 +797,7 @@ mod tests {
             (name(None), "session.set_window_label", json!({"window_id": "w", "label": ""})),
             (order(Some("v")), "session.move_window", json!({"window_id": "w", "before_window_id": "v"})),
             (order(None), "session.move_window", json!({"window_id": "w", "before_window_id": null})),
+            (Change::Close(b("w")), "session.close_window", json!({"window_id": "w", "undoable": true})),
         ];
         for (change, method, mut payload) in rows {
             payload["session_id"] = "s".into();
