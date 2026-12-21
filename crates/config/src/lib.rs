@@ -1059,6 +1059,8 @@ pub struct Mouse {
     pub copy_on_select: bool,
     /// The middle button pastes the primary selection.
     pub middle_paste: bool,
+    /// Files dropped on a pane also open a small menu to copy or move them into its folder.
+    pub drop_menu: bool,
     /// The modifier that takes the mouse back from a program that reports it (`shift`, `alt`, `ctrl`, `super`).
     pub take_back: String,
     /// What ends a word when a double-click selects one.

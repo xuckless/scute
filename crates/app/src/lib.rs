@@ -6,6 +6,7 @@ pub mod card;
 pub mod choices;
 pub mod chrome;
 pub mod controls;
+pub mod drop;
 pub mod field;
 pub mod find;
 pub mod grid;

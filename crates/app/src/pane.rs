@@ -1,6 +1,7 @@
 //! One terminal pane: a session's bytes in, the grid out. libghostty parses; we draw each row's runs at their
 //! columns with GPUI's text system, and put shown things (pictures) over the rows `scee` reserved for them.
 
+use crate::drop::Put;
 use crate::field::{Field, FieldEvent};
 use crate::find::Find;
 use crate::grid::paint;
@@ -31,6 +32,7 @@ use scute_vt::scan::{Kind, fields};
 use scute_vt::{
     Frame, Leave, News, Pasted, Pointer, Press, Progress, Replies, Scroll, Surface, Term,
 };
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -161,6 +163,14 @@ enum Popup {
     Menu {
         at: Point<Pixels>,
         link: Option<String>,
+    },
+    /// Files dropped here, whose paths went to the prompt as `typed` letters: they can go `into` the pane's folder
+    /// instead.
+    Dropped {
+        at: Point<Pixels>,
+        paths: Vec<PathBuf>,
+        typed: usize,
+        into: PathBuf,
     },
     /// A paste that could run commands, waiting for a yes (`primary`: from the primary selection).
     Ask {
@@ -1236,6 +1246,107 @@ impl TermPane {
         }
     }
 
+    /// Files dropped on the grid: their paths, quoted, at the prompt, and a small menu to copy or move them into the
+    /// pane's folder instead (`mouse.dropMenu`); with Alt, shown with `scee`.
+    fn dropped(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        let words: Vec<String> = (paths.paths().iter())
+            .map(|p| p.display().to_string())
+            .collect();
+        let line = scute_config::scee::quote(&words);
+        if window.modifiers().alt {
+            return self.type_line(format!("scee {line}"), true, cx);
+        }
+        let line = format!("{line} ");
+        let programs = &self.look.ui.programs;
+        // Only a shell's own prompt takes the letters back one by one; what a program made of them is its own.
+        let at_prompt = programs.of(&self.program()) == &programs.shell;
+        let typed = match at_prompt && !self.term.alternate_screen() {
+            true => line.chars().count(),
+            false => 0,
+        };
+        self.type_line(line, false, cx);
+        if !self.look.ui.mouse.drop_menu {
+            return;
+        }
+        let (at, paths) = (window.mouse_position(), paths.paths().to_vec());
+        let (host, folder) = self.whereabouts();
+        let folder = (cx.background_executor())
+            .spawn(async move { crate::drop::here(&host, crate::restore::real(&folder)) });
+        cx.spawn(async move |this, cx| {
+            if let Some(into) = folder.await {
+                let _ = this.update(cx, |p, cx| {
+                    p.popup = Popup::Dropped {
+                        at,
+                        paths,
+                        typed,
+                        into,
+                    };
+                    cx.notify()
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Copies or moves the files just dropped into the pane's folder; their paths leave the prompt.
+    fn put_dropped(&mut self, how: Put, cx: &mut Context<Self>) {
+        let Popup::Dropped {
+            paths, typed, into, ..
+        } = std::mem::replace(&mut self.popup, Popup::None)
+        else {
+            return;
+        };
+        self.send(cx, Input::Bytes(vec![0x7f; typed]));
+        let done =
+            (cx.background_executor()).spawn(async move { crate::drop::put(how, &paths, &into) });
+        cx.spawn(async move |_, cx| {
+            let word = match (done.await, how) {
+                (Ok(()), Put::Copy) => "putCopy",
+                (Ok(()), Put::Move) => "putMove",
+                (Err(e), _) => {
+                    log::warn!("dropped files: {e}");
+                    "notPut"
+                }
+            };
+            cx.update(|cx| crate::toast::say(cx, word))
+        })
+        .detach();
+        cx.notify()
+    }
+
+    /// The menu after a drop.
+    fn drop_menu(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let Popup::Dropped { at, .. } = &self.popup else {
+            return None;
+        };
+        let rows = (crate::drop::ROWS.iter())
+            .map(|(label, glyph, how)| Row::Item {
+                icon: (*glyph).into(),
+                label: (*label).into(),
+                keys: String::new(),
+                on: false,
+                lit: false,
+                pick: *how,
+            })
+            .collect();
+        let (pick, close) = (cx.entity().downgrade(), cx.entity().downgrade());
+        Some(crate::menu::panel(
+            "drop-menu",
+            &self.look,
+            rows,
+            Place::At(*at),
+            move |how, _, cx| {
+                let _ = pick.update(cx, |p, cx| p.put_dropped(how, cx));
+            },
+            move |_, cx| {
+                let _ = close.update(cx, |p, cx| {
+                    p.popup = Popup::None;
+                    cx.notify()
+                });
+            },
+        ))
+    }
+
     /// Something the person did to a shown thing (or a film's news): it changes, and may type at the prompt.
     pub fn inlay(&mut self, id: u64, what: crate::inlay::Do, cx: &mut Context<Self>) {
         let look = self.look.clone();
@@ -1424,6 +1535,11 @@ impl TermPane {
             cx.stop_propagation();
             cx.notify();
             return;
+        }
+        // Typing on is the answer to a drop's menu: the paths stay.
+        if matches!(self.popup, Popup::Dropped { .. }) && stroke == Stroke::Press {
+            self.popup = Popup::None;
+            cx.notify();
         }
         // Plain typing goes on to the input method, which hands back the text (dead keys, compose, IME).
         let typing = k
@@ -1875,7 +1991,7 @@ impl Render for TermPane {
         }
 
         let (menu_at, menu_link, asks) = match &self.popup {
-            Popup::None => (None, None, false),
+            Popup::None | Popup::Dropped { .. } => (None, None, false),
             Popup::Menu { at, link } => (Some(*at), link.clone(), false),
             Popup::Ask { .. } => (None, None, true),
         };
@@ -1918,9 +2034,10 @@ impl Render for TermPane {
                             {
                                 p.link_act(action, Some(to), cx)
                             }
-                            Popup::Menu { .. } | Popup::Ask { .. } | Popup::None => {
-                                cx.emit(PaneEvent::Action(action))
-                            }
+                            Popup::Menu { .. }
+                            | Popup::Dropped { .. }
+                            | Popup::Ask { .. }
+                            | Popup::None => cx.emit(PaneEvent::Action(action)),
                         }
                         cx.notify()
                     });
@@ -1957,7 +2074,10 @@ impl Render for TermPane {
                             Popup::Ask { text, primary } if yes => {
                                 p.paste_text(Some(text), primary, true, cx)
                             }
-                            Popup::Ask { .. } | Popup::Menu { .. } | Popup::None => {}
+                            Popup::Ask { .. }
+                            | Popup::Menu { .. }
+                            | Popup::Dropped { .. }
+                            | Popup::None => {}
                         }
                         cx.notify()
                     });
@@ -2008,6 +2128,7 @@ impl Render for TermPane {
                 });
             })
         });
+        let drop = self.drop_menu(cx);
         let (typing, keys) = (cx.entity().downgrade(), self.focus.clone());
         // What the input method is composing, underlined at the cursor in the grid's type.
         let composing = self
@@ -2061,19 +2182,9 @@ impl Render for TermPane {
             }))
             // A page in the grid keeps the keys until `keys.releaseKeys` gives them back to the grid.
             .capture_key_down(cx.listener(Self::release_keys))
-            // Files dropped on the grid: their paths, quoted, at the prompt; with Alt, shown with `scee`.
-            .on_drop(cx.listener(|p, paths: &ExternalPaths, window, cx| {
-                let words: Vec<String> = paths
-                    .paths()
-                    .iter()
-                    .map(|p| p.display().to_string())
-                    .collect();
-                let line = scute_config::scee::quote(&words);
-                match window.modifiers().alt {
-                    true => p.type_line(format!("scee {line}"), true, cx),
-                    false => p.type_line(format!("{line} "), false, cx),
-                }
-            }))
+            .on_drop(
+                cx.listener(|p, paths: &ExternalPaths, window, cx| p.dropped(paths, window, cx)),
+            )
             .on_scroll(cx.listener(move |p, ev: &ScrollEvent, _, cx| p.wheel(ev, line, cx)))
             .on_mouse_down(
                 MouseButton::Left,
@@ -2084,6 +2195,7 @@ impl Render for TermPane {
                 cx.listener(|p, _, window, cx| window.focus(&p.focus, cx)),
             )
             .children(menu)
+            .children(drop)
             .children(ask)
             .child(
                 div()

@@ -5805,6 +5805,7 @@ dependencies = [
  "async-channel",
  "base64 0.23.1",
  "env_logger",
+ "gethostname",
  "image",
  "log",
  "parallax",

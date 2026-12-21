@@ -17,6 +17,7 @@ scute-kit = { path = "../kit" }
 scute-vt = { path = "../vt" }
 async-channel = "2.5"
 env_logger = "0.11"
+gethostname = "1.1"
 log = "0.4"
 base64 = "0.23.1"
 parallax-looks = "0.10"

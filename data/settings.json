@@ -93,6 +93,7 @@
     ["ui/menu/places/*/side", {"choices": ["top", "left", "right"]}],
     ["ui/actions", {"map": true}],
     ["ui/keyboard/optionAsAlt", {"name": "Option as Alt", "choices": ["none", "left", "right", "both"]}],
+    ["ui/mouse/dropMenu", {"name": "Dropped files offer to copy or move here", "help": "Their paths go to the prompt either way"}],
     ["ui/mouse/takeBack", {"choices": ["shift", "alt", "ctrl", "super"]}],
     ["ui/links/open", {"choices": ["ctrl", "alt", "shift", "super", "mod"]}],
     ["ui/actions/*/icon", {"choices": ["@icons"]}],
