@@ -4,7 +4,7 @@
 
 use crate::Error;
 use crate::rex::{Block, Link, on_rex, shell, text, within};
-use crate::{Killed, On, Pane, Tuning};
+use crate::{Change, Killed, On, Pane, Tuning};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -86,6 +86,18 @@ impl Remote {
                 args,
             )
             .await
+    }
+
+    /// Has Rex keep a change made to this block's session.
+    pub fn change(&self, change: &Change) {
+        let (method, payload) = change.call(&self.at.session);
+        self.link.tell(method, payload);
+    }
+
+    /// Has Rex clear its terminal's screen and history, or reset it: else they come back with the next attach.
+    pub fn wipe(&self, method: &'static str) {
+        let at = json!({"session_id": self.at.session, "block_id": self.at.block, "args": {}});
+        self.link.tell(method, at);
     }
 
     /// Splits this block in Rex with a new shell after it, side by side (`across`) or below, and focuses it.

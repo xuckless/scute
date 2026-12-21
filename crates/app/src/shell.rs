@@ -2,6 +2,7 @@
 //! tab's panes sit on. Every app key is an action named in `ui.json`; `ACTIONS` maps each name to what it does.
 
 mod actions;
+mod kept;
 mod menus;
 mod rex;
 mod sheets;
@@ -529,6 +530,9 @@ impl Scute {
                 PaneEvent::Output if s.on_show(from) => from.update(cx, |_, cx| cx.notify()),
                 PaneEvent::Output => s.hear(from, window, cx),
                 PaneEvent::Opened => {
+                    if s.tabs.get(s.active).is_some_and(|t| t.focused == *from) {
+                        s.keep_focus(cx)
+                    }
                     s.serve_rex(window, cx, None);
                     s.save(window, cx)
                 }
@@ -652,6 +656,7 @@ impl Scute {
             t.focused = pane;
         }
         window.focus(&focus, cx);
+        self.keep_focus(cx);
         // Kept as it goes, so a crash or a killed app loses no tab or split.
         self.save(window, cx);
         cx.notify();

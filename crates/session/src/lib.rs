@@ -13,7 +13,7 @@ pub use local::install_zsh;
 pub use remote::{Colours, Entry, Listing, Remote, SessionRow, Status};
 pub use rex::{Block, Link, Notice, default_socket};
 use std::path::PathBuf;
-pub use wire::{Layout, Window, windows};
+pub use wire::{Change, Layout, Window, windows};
 
 /// Most messages a pane's output channel holds (each of at most 64 KiB) before whoever fills it waits: a flood
 /// (`cat /dev/urandom`) slows the program down instead of growing memory. And most inputs a pane's input channel holds.

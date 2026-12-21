@@ -345,8 +345,8 @@ impl Scute {
                     id: self.next_tab,
                     root,
                     focused,
-                    zoomed: false,
-                    name: None,
+                    zoomed: w.zoomed.is_some(),
+                    name: w.name,
                     muted: false,
                 });
             }
@@ -391,7 +391,7 @@ impl Scute {
             let was = (old.iter()).position(|o| o.root.panes().iter().any(|p| panes.contains(p)));
             if let Some(was) = was {
                 let was = old.swap_remove(was);
-                (t.id, t.name, t.muted) = (was.id, was.name, was.muted);
+                (t.id, t.muted) = (was.id, was.muted);
             }
         }
         let at = first.min(self.tabs.len());
@@ -402,6 +402,12 @@ impl Scute {
             Some(i) => self.active = i,
             None if self.tabs.is_empty() => {}
             None => self.select(self.active.min(self.tabs.len() - 1), window, cx),
+        }
+        // Rex says which pane has the focus: the keys go there with it, when they were in this tab.
+        if let Some(t) = self.tabs.get(self.active)
+            && (t.root.panes().iter()).any(|p| p.read(cx).focus.is_focused(window))
+        {
+            window.focus(&t.focused.read(cx).focus.clone(), cx)
         }
         cx.notify();
     }

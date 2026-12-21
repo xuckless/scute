@@ -989,8 +989,10 @@ impl TermPane {
     /// Clears the screen the way the shell does (Ctrl+L) and forgets the scrollback.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.term.clear_history();
-        if !self.term.alternate_screen() {
-            self.send(cx, Input::Bytes(b"\x0c".to_vec()));
+        match self.remote() {
+            Some(r) => r.wipe("com.superlogical.terminal.clear"),
+            None if self.term.alternate_screen() => {}
+            None => self.send(cx, Input::Bytes(b"\x0c".to_vec())),
         }
         self.shown.clear();
         cx.notify();
@@ -999,6 +1001,9 @@ impl TermPane {
     /// A fresh terminal, as `reset` would leave it.
     pub fn reset(&mut self, cx: &mut Context<Self>) {
         self.term.reset();
+        if let Some(r) = self.remote() {
+            r.wipe("com.superlogical.terminal.reset");
+        }
         self.shown.clear();
         self.frame = None;
         // Fresh means fresh: no pre-reset agent state survives on the tab.

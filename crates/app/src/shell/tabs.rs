@@ -333,8 +333,9 @@ impl Scute {
             }
             Over::Rename { tab, text } => {
                 let name = Some(text.trim().to_owned()).filter(|n| !n.is_empty());
-                if let Some(t) = self.at(*tab).and_then(|i| self.tabs.get_mut(i)) {
-                    t.name = name;
+                if let Some(i) = self.at(*tab) {
+                    self.tabs[i].name = name;
+                    self.keep_name(i, cx);
                 }
                 self.open(Over::None, window, cx)
             }
@@ -676,6 +677,7 @@ impl Scute {
             kids[i].0 += moved;
             break;
         }
+        self.keep_sizes(cx);
         cx.notify();
     }
 
@@ -720,6 +722,7 @@ impl Scute {
         if let Some(t) = self.tabs.get_mut(self.active) {
             t.root.equalize();
         }
+        self.keep_sizes(cx);
         cx.notify();
     }
 
@@ -731,8 +734,11 @@ impl Scute {
         if let Some(t) = self.tabs.get_mut(self.active) {
             let panes = t.root.panes();
             let i = panes.iter().position(|p| *p == at).unwrap_or(0);
-            if let Some(next) = panes.get((i + 1) % panes.len().max(1)).cloned() {
+            if let Some(next) = panes.get((i + 1) % panes.len().max(1)).cloned()
+                && next != at
+            {
                 t.root.swap(&at, &next);
+                self.keep_swap(&at, &next, cx);
             }
         }
         cx.notify();
@@ -931,6 +937,7 @@ impl Scute {
             a if to <= a && a < from => a + 1,
             a => a,
         };
+        self.keep_order(to, cx);
         cx.notify();
     }
 

@@ -322,6 +322,7 @@ impl Scute {
         if from == self.active || from >= self.tabs.len() {
             return;
         }
+        let told = self.beside(from, pane, edge.split(), cx);
         let (tab, was) = (self.tabs.remove(from), self.active);
         let into = self.active - usize::from(from < self.active);
         self.active = into;
@@ -332,7 +333,12 @@ impl Scute {
         };
         t.zoomed = false;
         match t.root.split(pane, axis, end, tab.root) {
-            None => self.focus_pane(focused, window, cx),
+            None => {
+                if let Some((rex, change)) = told {
+                    rex.change(&change);
+                }
+                self.focus_pane(focused, window, cx)
+            }
             // The pane went while it was dragged: the tab goes back where it was.
             Some(root) => {
                 self.tabs.insert(from, super::Tab { root, ..tab });

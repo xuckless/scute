@@ -244,6 +244,7 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
         if let Some(t) = s.tabs.get_mut(s.active) {
             t.zoomed = !t.zoomed;
         }
+        s.keep_zoom(cx);
         cx.notify()
     }),
     ("newWindow", "New window", "window", |_, _, cx| {

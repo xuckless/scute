@@ -841,6 +841,7 @@ impl Scute {
         match self.drag {
             Some(Drag::Rail | Drag::Gap(..)) => {
                 self.drag = None;
+                self.keep_sizes(cx);
                 self.save(window, cx);
             }
             // A tab is let go where `follow_tab` hears it, over the bar or out of the window too.

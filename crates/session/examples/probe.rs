@@ -140,7 +140,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(id) = made.ok().and_then(|m| m["session_id"].as_str().map(str::to_owned)) {
             let view = remote.link.attach(&id).await;
             for w in view.map(|v| scute_session::windows(&v)).unwrap_or_default() {
-                println!("window {}: {:?}", w.label, w.layout);
+                println!("window {:?}: {:?}", w.name, w.layout);
             }
             // Ours go to Rex: a split, a new window, then the split closed again.
             let view = remote.link.attach(&id).await.unwrap_or_default();

@@ -302,6 +302,22 @@ impl Link {
         on_rex(async move { link.answer(&id, answer).await }).await
     }
 
+    /// Makes a call nobody waits for, in the order asked; a failure is logged.
+    pub fn tell(&self, method: &'static str, payload: Value) {
+        let asked = self.ask(method, payload).and_then(|a| Ok((a, runtime()?)));
+        match asked {
+            Ok(((id, answer), rt)) => {
+                let link = self.clone();
+                rt.spawn(async move {
+                    if let Err(e) = link.answer(&id, answer).await {
+                        log::warn!("Rex {method}: {e}");
+                    }
+                });
+            }
+            Err(e) => log::warn!("Rex {method}: {e}"),
+        }
+    }
+
     /// The answer to request `id`. A silent-but-connected server must not hang the caller for ever, and a request
     /// given up on leaves nothing behind in `pending`.
     async fn answer(

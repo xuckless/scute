@@ -20,6 +20,11 @@ and the project follows [Semantic Versioning](https://semver.org/).
 - The window no longer waits for anything slow. A tab, a split or the tabs of the last time show at once and their
   shells open meanwhile (what is typed before then is kept, in order); a server that takes its time no longer freezes
   the window. Closing a tab and finding a program's icon happen off the window's thread too.
+- A Rex session opened whole is kept by Rex: resizing, swapping, zooming, focusing, renaming and reordering its tabs
+  and splits, and dropping a tab beside a pane, are told to Rex, so they are the same in every client and after a
+  restart. They used to last only until Rex's next change. Names and zoom set elsewhere show here.
+- Clear and Reset clear Rex's own copy of the terminal too, so the old history no longer comes back with the next
+  attach.
 - A program that floods the screen no longer holds up drawing or keys, in its own tab or behind another. Output is
   taken in short turns, a tab behind another draws nothing for it, and a pane is drawn again only when it changed.
 

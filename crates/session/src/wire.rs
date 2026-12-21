@@ -3,7 +3,7 @@
 
 use crate::Error;
 use serde_json::{Value, json};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 /// The control API revision we speak, and the oldest one we can use. An older server closes with 1008 and the app
@@ -200,12 +200,143 @@ pub enum Layout {
     },
 }
 
+impl Layout {
+    pub fn blocks(&self) -> Vec<&str> {
+        match self {
+            Layout::Block(b) => vec![b],
+            Layout::Split { before, after, .. } => [before.blocks(), after.blocks()].concat(),
+        }
+    }
+
+    /// The borders to move for the blocks to stand at `places` ([x, y, w, h], in any one unit).
+    pub fn shares(&self, places: &HashMap<String, [f32; 4]>) -> Vec<Change> {
+        let Layout::Split {
+            across,
+            ratio,
+            before,
+            after,
+        } = self
+        else {
+            return Vec::new();
+        };
+        let axis = usize::from(!across);
+        // How long a side is along the split, over all its blocks.
+        let long = |side: &Layout| {
+            let ends = (side.blocks().into_iter())
+                .filter_map(|b| places.get(b))
+                .map(|p| (p[axis], p[axis] + p[axis + 2]));
+            let all = ends.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+            all.map_or(0., |(from, to)| to - from)
+        };
+        let (one, two) = (long(before), long(after));
+        let want = one / (one + two);
+        let moved = one > 0. && two > 0. && (want - ratio).abs() > SAME_SHARE;
+        let border = moved.then(|| Change::Share {
+            across: *across,
+            before: before.blocks()[0].to_owned(),
+            after: after.blocks()[0].to_owned(),
+            ratio: want,
+        });
+        (border.into_iter())
+            .chain(before.shares(places))
+            .chain(after.shares(places))
+            .collect()
+    }
+}
+
+/// Shares closer than this are the same: less than a pixel of any window.
+const SAME_SHARE: f32 = 0.0001;
+
+/// What a person changed in a session, for Rex to keep and show wherever else the session is open.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Change {
+    Focus(String),
+    Zoom {
+        block: String,
+        on: bool,
+    },
+    Swap(String, String),
+    /// The border between blocks on its two sides moves, so the first side has `ratio` of the two.
+    Share {
+        across: bool,
+        before: String,
+        after: String,
+        ratio: f32,
+    },
+    /// A block goes to one end of another one.
+    Beside {
+        block: String,
+        anchor: String,
+        across: bool,
+        after: bool,
+    },
+    /// No name goes back to Rex's own.
+    Name {
+        window: String,
+        name: Option<String>,
+    },
+    /// A window goes before another, or last.
+    Order {
+        window: String,
+        before: Option<String>,
+    },
+}
+
+impl Change {
+    /// The call that makes it in `session`: its method and payload.
+    pub fn call(&self, session: &str) -> (&'static str, Value) {
+        let way = |across: &bool| if *across { "horizontal" } else { "vertical" };
+        let (method, mut payload) = match self {
+            Change::Focus(block) => ("session.focus_block", json!({"block_id": block})),
+            Change::Zoom { block, on } => {
+                ("session.zoom_block", json!({"block_id": block, "zoom": on}))
+            }
+            Change::Swap(a, b) => (
+                "session.swap_blocks",
+                json!({"block_id": a, "other_block_id": b}),
+            ),
+            Change::Share {
+                across,
+                before,
+                after,
+                ratio,
+            } => (
+                "session.resize_pane",
+                json!({"direction": way(across), "before_block_id": before, "after_block_id": after, "ratio": ratio}),
+            ),
+            Change::Beside {
+                block,
+                anchor,
+                across,
+                after,
+            } => (
+                "session.move_block",
+                json!({"block_id": block, "anchor_block_id": anchor, "direction": way(across),
+                    "side": if *after { "after" } else { "before" }}),
+            ),
+            Change::Name { window, name } => (
+                "session.set_window_label",
+                json!({"window_id": window, "label": name.as_deref().unwrap_or_default()}),
+            ),
+            Change::Order { window, before } => (
+                "session.move_window",
+                json!({"window_id": window, "before_window_id": before}),
+            ),
+        };
+        payload["session_id"] = session.into();
+        (method, payload)
+    }
+}
+
 /// One Rex window (a tab), from `session.view`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Window {
     pub id: String,
-    pub label: String,
+    /// The name someone gave it; `None` while it has the one Rex makes from its id.
+    pub name: Option<String>,
     pub focused: Option<String>,
+    /// The block that fills the window, its layout behind it.
+    pub zoomed: Option<String>,
     /// `None` when its tiled layer is empty.
     pub layout: Option<Layout>,
 }
@@ -225,6 +356,12 @@ fn layout(v: &Value) -> Option<Layout> {
     })
 }
 
+/// Whether a window's label is the one Rex makes itself: `Window ` and the end of its id.
+fn own_label(label: &str, id: &Value) -> bool {
+    (label.strip_prefix("Window "))
+        .is_some_and(|end| !end.is_empty() && id.as_str().is_some_and(|id| id.ends_with(end)))
+}
+
 /// A session view's windows in order, each with its tiled layout (floating layers aren't shown).
 pub fn windows(view: &Value) -> Vec<Window> {
     let none = Vec::new();
@@ -234,8 +371,12 @@ pub fn windows(view: &Value) -> Vec<Window> {
         .iter()
         .map(|w| Window {
             id: w["window_id"].as_str().unwrap_or_default().to_owned(),
-            label: w["label"].as_str().unwrap_or_default().to_owned(),
+            name: w["label"]
+                .as_str()
+                .filter(|l| !l.is_empty() && !own_label(l, &w["window_id"]))
+                .map(str::to_owned),
             focused: w["focused_block_id"].as_str().map(str::to_owned),
+            zoomed: w["tiled_zoomed_block_id"].as_str().map(str::to_owned),
             layout: w["layers"]
                 .as_array()
                 .and_then(|l| l.iter().find(|l| l["kind"] == "tiled").or(l.first()))
@@ -585,6 +726,116 @@ mod tests {
             assert_eq!(w.focused.as_deref(), Some("b1"));
         }
         assert!(windows(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn window_names_and_zooms() {
+        let rows = [
+            (
+                json!({"window_id": "window:12ab34cd", "label": "Window 12ab34cd"}),
+                (None, None),
+            ),
+            (
+                json!({"window_id": "window:12ab34cd", "label": ""}),
+                (None, None),
+            ),
+            (json!({"window_id": "window:12ab34cd"}), (None, None)),
+            (
+                json!({"window_id": "window:1", "label": "Window shopping"}),
+                (Some("Window shopping"), None),
+            ),
+            (
+                json!({"window_id": "window:1", "label": "editor", "tiled_zoomed_block_id": "b"}),
+                (Some("editor"), Some("b")),
+            ),
+        ];
+        for (w, want) in rows {
+            let got = windows(&json!({"windows": [w.clone()]})).remove(0);
+            assert_eq!((got.name.as_deref(), got.zoomed.as_deref()), want, "{w}");
+        }
+    }
+
+    #[test]
+    fn changes_are_calls() {
+        let b = |s: &str| s.to_owned();
+        let share = |across| Change::Share {
+            across,
+            before: b("a"),
+            after: b("b"),
+            ratio: 0.25,
+        };
+        let beside = |across, after| Change::Beside {
+            block: b("a"),
+            anchor: b("b"),
+            across,
+            after,
+        };
+        let name = |name: Option<&str>| Change::Name {
+            window: b("w"),
+            name: name.map(str::to_owned),
+        };
+        let order = |before: Option<&str>| Change::Order {
+            window: b("w"),
+            before: before.map(str::to_owned),
+        };
+        #[rustfmt::skip]
+        let rows = [
+            (Change::Focus(b("a")), "session.focus_block", json!({"block_id": "a"})),
+            (Change::Zoom { block: b("a"), on: false }, "session.zoom_block", json!({"block_id": "a", "zoom": false})),
+            (Change::Swap(b("a"), b("b")), "session.swap_blocks", json!({"block_id": "a", "other_block_id": "b"})),
+            (share(true), "session.resize_pane", json!({"direction": "horizontal", "before_block_id": "a", "after_block_id": "b", "ratio": 0.25})),
+            (share(false), "session.resize_pane", json!({"direction": "vertical", "before_block_id": "a", "after_block_id": "b", "ratio": 0.25})),
+            (beside(true, true), "session.move_block", json!({"block_id": "a", "anchor_block_id": "b", "direction": "horizontal", "side": "after"})),
+            (beside(false, false), "session.move_block", json!({"block_id": "a", "anchor_block_id": "b", "direction": "vertical", "side": "before"})),
+            (name(Some("x")), "session.set_window_label", json!({"window_id": "w", "label": "x"})),
+            (name(None), "session.set_window_label", json!({"window_id": "w", "label": ""})),
+            (order(Some("v")), "session.move_window", json!({"window_id": "w", "before_window_id": "v"})),
+            (order(None), "session.move_window", json!({"window_id": "w", "before_window_id": null})),
+        ];
+        for (change, method, mut payload) in rows {
+            payload["session_id"] = "s".into();
+            assert_eq!(change.call("s"), (method, payload), "{change:?}");
+        }
+    }
+
+    #[test]
+    fn borders_move_to_where_the_blocks_stand() {
+        let b = |id: &str| Box::new(Layout::Block(id.into()));
+        let split = |across, ratio, before, after| {
+            Box::new(Layout::Split {
+                across,
+                ratio,
+                before,
+                after,
+            })
+        };
+        let share = |across, before: &str, after: &str, ratio| Change::Share {
+            across,
+            before: before.into(),
+            after: after.into(),
+            ratio,
+        };
+        // Three in a row are two splits to Rex, whichever way it nests them.
+        let left = split(true, 0.5, split(true, 0.5, b("a"), b("b")), b("c"));
+        let right = split(true, 0.5, b("a"), split(true, 0.5, b("b"), b("c")));
+        let row = [
+            ("a", [0., 0., 1., 1.]),
+            ("b", [1., 0., 1., 1.]),
+            ("c", [2., 0., 2., 1.]),
+        ];
+        let stack = [("a", [0., 0., 1., 3.]), ("b", [0., 3., 1., 1.])];
+        #[rustfmt::skip]
+        let rows = [
+            ("nested left, already so", &left, &row[..], vec![]),
+            ("nested right", &right, &row[..], vec![share(true, "a", "b", 0.25), share(true, "b", "c", 1. / 3.)]),
+            ("down", &split(false, 0.5, b("a"), b("b")), &stack[..], vec![share(false, "a", "b", 0.75)]),
+            ("one block", &b("a"), &row[..], vec![]),
+            ("a side not on show", &split(true, 0.5, b("a"), b("z")), &row[..], vec![]),
+        ];
+        for (what, layout, places, want) in rows {
+            let places = places.iter().map(|(b, p)| ((*b).to_owned(), *p)).collect();
+            assert_eq!(layout.shares(&places), want, "{what}");
+        }
     }
 
     #[test]
