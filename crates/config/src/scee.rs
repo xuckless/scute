@@ -71,13 +71,34 @@ fn cells(v: &str) -> Option<u16> {
     )
 }
 
+/// Where a thing shows: in the text, over rows `scee` left blank for it, or in a split beside the terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Opens {
+    Line,
+    Split,
+}
+
+/// Each place's name, on the wire (`in=`), in `scee --in` and in `ui.json` `inlay.opens`.
+pub const OPENS: &[(Opens, &str)] = &[(Opens::Line, "line"), (Opens::Split, "split")];
+
+impl Opens {
+    pub fn name(self) -> &'static str {
+        (OPENS.iter().find(|(o, _)| *o == self)).map_or("line", |(_, n)| n)
+    }
+    pub fn named(name: &str) -> Option<Opens> {
+        OPENS.iter().find(|(_, n)| *n == name).map(|(o, _)| *o)
+    }
+}
+
 /// One thing to show, and the command that asked for it (so moving it can rewrite that command).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Show {
     pub kind: Kind,
     /// A path on the host the program ran on, or a URL.
     pub src: String,
-    /// Size in cells; `scee` already printed `rows` blank lines for it to sit in.
+    pub opens: Opens,
+    /// Size in cells; for `Opens::Line`, `scee` already printed `rows` blank lines for it to sit in.
     pub cols: u16,
     pub rows: u16,
     /// The command line, word by word.
@@ -89,9 +110,10 @@ impl Show {
     pub fn encode(&self) -> String {
         let argv = self.argv.join("\0");
         format!(
-            "kind={}:src={}:cols={}:rows={}:argv={}",
+            "kind={}:src={}:in={}:cols={}:rows={}:argv={}",
             self.kind.name(),
             B64.encode(&self.src),
+            self.opens.name(),
             self.cols,
             self.rows,
             B64.encode(argv)
@@ -113,6 +135,8 @@ impl Show {
         Some(Show {
             kind: Kind::named(get("kind")?)?,
             src: text("src")?,
+            // A `scee` from before there were splits says nothing, and left its rows blank.
+            opens: get("in").and_then(Opens::named).unwrap_or(Opens::Line),
             cols: cells(get("cols")?)?,
             rows: cells(get("rows")?)?,
             argv: text("argv")
@@ -505,6 +529,7 @@ mod tests {
             let show = Show {
                 kind: *kind,
                 src: "/tmp/a b:c.png".into(),
+                opens: Opens::Line,
                 cols: 40,
                 rows: 12,
                 argv: words("scee a.png --cols 40"),
@@ -606,6 +631,7 @@ mod tests {
             let show = Show {
                 kind: Kind::Image,
                 src: String::new(),
+                opens: Opens::Line,
                 cols: 1,
                 rows: 1,
                 argv: words(argv),
@@ -711,6 +737,7 @@ mod tests {
             let show = Show {
                 kind: Kind::Pdf,
                 src: String::new(),
+                opens: Opens::Line,
                 cols: 1,
                 rows: 1,
                 argv: words(argv),
@@ -904,6 +931,7 @@ mod tests {
         let show = Show {
             kind: Kind::Image,
             src: "a.png".into(),
+            opens: Opens::Line,
             cols: 10,
             rows: 5,
             argv: Vec::new(),

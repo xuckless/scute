@@ -43,6 +43,8 @@
     ["ui/tabs/cols", {"name": "Tab width", "min": 8, "max": 60, "unit": "cols"}],
     ["ui/tabs/lastLine", {"name": "Show the last line"}],
     ["ui/tabs/answerHere", {"name": "Answer agents in the tab"}],
+    ["ui/inlay/opens", {"name": "scee shows things", "choices": ["split", "line"], "labels": {"split": "In a split", "line": "In the text"}, "help": "scee --in line or --in split says it for one command"}],
+    ["ui/inlay/share", {"name": "Terminal keeps, beside a scee split", "min": 0.15, "max": 0.85, "step": 0.05}],
     ["ui/pane/gap", {"name": "Gap between panes", "min": 0, "max": 32, "unit": "px"}],
     ["ui/pane/radius", {"name": "Corner radius", "min": 0, "max": 40, "unit": "px"}],
     ["ui/pane/pad", {"name": "Padding", "min": 0, "max": 24, "unit": "px"}],

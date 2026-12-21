@@ -6,9 +6,9 @@ use crate::look::hsla;
 use crate::pane::TermPane;
 use crate::programs::{glyph, sign};
 use parallax::gpui::{
-    AnyElement, App, Context, CornerShape, Div, Entity, EntityId, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement, Role, SharedString, StatefulInteractiveElement,
-    StyleRefinement, Styled, div, px,
+    AnyElement, App, ClickEvent, Context, CornerShape, Div, Entity, EntityId, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement, Role, SharedString,
+    StatefulInteractiveElement, StyleRefinement, Styled, Window, div, px,
 };
 use parallax::icons::icon;
 use parallax::prelude::*;
@@ -27,61 +27,171 @@ impl Scute {
     ) -> AnyElement {
         match split {
             Split::Run(axis, kids) => {
-                let down = *axis == Axis::Down;
-                let last = kids.len().saturating_sub(1);
                 let total: f32 = kids.iter().map(|(w, _)| *w).sum::<f32>().max(f32::EPSILON);
-                let mut row: Vec<AnyElement> = Vec::new();
-                for (i, (weight, kid)) in kids.iter().enumerate() {
-                    let mut at = path.clone();
-                    at.push(i);
-                    row.push(
-                        div()
-                            .flex()
-                            .flex_shrink(1.)
-                            .flex_basis(parallax::gpui::relative(*weight / total))
-                            .min_w_0()
-                            .min_h_0()
-                            .child(self.sheets(kid, at, focused, cx))
-                            .into_any_element(),
-                    );
-                    // The gap after it, where the frame shows: dragged to share the run out again.
-                    if i < last {
-                        let gap = Drag::Gap(path.clone(), i);
-                        row.push(
-                            div()
-                                .id(SharedString::from(format!("gap-{path:?}-{i}")))
-                                .flex_none()
-                                .map(|d| {
-                                    if down {
-                                        d.h(px(self.look.ui.pane.gap)).w_full().cursor_row_resize()
-                                    } else {
-                                        d.w(px(self.look.ui.pane.gap)).h_full().cursor_col_resize()
-                                    }
-                                })
-                                .role(Role::Splitter)
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |s, _, window, cx| {
-                                        s.start_drag(gap.clone(), window, cx)
-                                    }),
-                                )
-                                .into_any_element(),
-                        );
-                    }
-                }
+                let sheets = (kids.iter().enumerate())
+                    .map(|(i, (weight, kid))| {
+                        let at = path.iter().copied().chain([i]).collect();
+                        (weight / total, self.sheets(kid, at, focused, cx))
+                    })
+                    .collect();
+                let gap = |i| Drag::Gap(path.clone(), i);
+                self.run(*axis, sheets, Spot::Run(path.clone()), gap, cx)
+            }
+            Split::Pane(pane) => {
+                let sheet = self.pane_sheet(pane, focused, cx);
+                let id = pane.entity_id();
+                let Some((axis, share)) = pane.read(cx).aside.as_ref().map(|a| (a.axis, a.share))
+                else {
+                    return sheet;
+                };
+                let aside = self.aside_sheet(pane, cx);
+                let both = vec![(share, sheet), (1. - share, aside)];
+                self.run(axis, both, Spot::Aside(id), |_| Drag::Aside(id), cx)
+            }
+        }
+    }
+
+    /// Sheets in a row or a column, each with its share, and between them the gaps where the frame shows: dragged to
+    /// share the run out again.
+    fn run(
+        &self,
+        axis: Axis,
+        sheets: Vec<(f32, AnyElement)>,
+        at: Spot,
+        gap: impl Fn(usize) -> Drag,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let down = axis == Axis::Down;
+        let last = sheets.len().saturating_sub(1);
+        let mut row: Vec<AnyElement> = Vec::new();
+        for (i, (share, sheet)) in sheets.into_iter().enumerate() {
+            row.push(
                 div()
-                    .relative()
                     .flex()
-                    .when(down, |d| d.flex_col())
-                    .flex_1()
+                    .flex_shrink(1.)
+                    .flex_basis(parallax::gpui::relative(share))
                     .min_w_0()
                     .min_h_0()
-                    .child(spot(&self.spots, Spot::Run(path)))
-                    .children(row)
-                    .into_any_element()
+                    .child(sheet)
+                    .into_any_element(),
+            );
+            if i < last {
+                let gap = gap(i);
+                row.push(
+                    div()
+                        .id(SharedString::from(format!("gap-{at:?}-{i}")))
+                        .flex_none()
+                        .map(|d| {
+                            if down {
+                                d.h(px(self.look.ui.pane.gap)).w_full().cursor_row_resize()
+                            } else {
+                                d.w(px(self.look.ui.pane.gap)).h_full().cursor_col_resize()
+                            }
+                        })
+                        .role(Role::Splitter)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |s, _, window, cx| {
+                                s.start_drag(gap.clone(), window, cx)
+                            }),
+                        )
+                        .into_any_element(),
+                );
             }
-            Split::Pane(pane) => self.pane_sheet(pane, focused, cx),
         }
+        div()
+            .relative()
+            .flex()
+            .when(down, |d| d.flex_col())
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(spot(&self.spots, at))
+            .children(row)
+            .into_any_element()
+    }
+
+    /// What a pane's `scee` shows, on a sheet of its own beside it: its name with a button to shut it, then the thing.
+    fn aside_sheet(&self, pane: &Entity<TermPane>, cx: &mut Context<Self>) -> AnyElement {
+        let (r, pn) = (&self.look.roles, &self.look.ui.pane);
+        let g = |n: f32| self.look.g(n);
+        let id = pane.entity_id().as_u64();
+        let Some((name, view)) =
+            (pane.read(cx).aside.as_ref()).map(|a| (a.shown.name(), a.view.clone()))
+        else {
+            return div().into_any_element();
+        };
+        // A press here is its terminal's: the keys stay there, unless a page in it takes them.
+        let owner = pane.clone();
+        let press = cx.listener(move |s, _: &MouseDownEvent, window, cx| {
+            s.focus_pane(owner.clone(), window, cx)
+        });
+        let me = pane.downgrade();
+        let shut = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            let _ = me.update(cx, |p, cx| {
+                p.aside = None;
+                cx.notify()
+            });
+        };
+        let shut = self.header_button(format!("aside-shut-{id}"), "x", "Close", shut, cx);
+        div()
+            .id(("aside", id))
+            .capture_any_mouse_down(press)
+            .size_full()
+            .flex()
+            .flex_col()
+            .rounded(px(pn.radius))
+            .corner_shape(CornerShape::Continuous)
+            .bg(hsla(r.ground))
+            .overflow_hidden()
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .h(g(pn.header_height))
+                    .pl(g(pn.header_pad[0]))
+                    .pr(g(pn.header_pad[1]))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(hsla(r.ink2))
+                            .child(SharedString::from(name)),
+                    )
+                    .child(shut),
+            )
+            .child(div().relative().flex_1().min_h_0().flex().child(view))
+            .into_any_element()
+    }
+
+    /// A small button in a sheet's header.
+    fn header_button(
+        &self,
+        id: String,
+        glyph: &str,
+        label: &str,
+        press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &App,
+    ) -> AnyElement {
+        let pn = &self.look.ui.pane;
+        div()
+            .id(SharedString::from(id))
+            .size(self.look.g(pn.button))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(self.look.g(pn.button_radius))
+            .corner_shape(CornerShape::Continuous)
+            .cursor_pointer()
+            .hover(|d| d.bg(self.look.wash(pn.button_hover)))
+            .role(Role::Button)
+            .aria_label(SharedString::from(label.to_owned()))
+            .on_click(press)
+            .child(icon(SharedString::from(glyph.to_owned())).color(hsla(self.look.roles.ink3)))
+            .transition(Props::COLORS, cx.theme().motion.hover.clone())
+            .into_any_element()
     }
 
     /// A pane on its own sheet: its header, then the terminal; out of focus it dims, and it glides to a new place.
@@ -169,7 +279,9 @@ impl Scute {
     fn landing_zone(&self, pane: EntityId, cx: &App) -> Option<impl IntoElement + use<>> {
         let edge = match &self.drag {
             Some(Drag::Tab(d)) => d.beside(pane)?,
-            Some(Drag::Landing { .. } | Drag::Rail | Drag::Gap(..)) | None => return None,
+            Some(Drag::Landing { .. } | Drag::Rail | Drag::Gap(..) | Drag::Aside(_)) | None => {
+                return None;
+            }
         };
         let [_, _, w, h] = *self.spots.borrow().get(&Spot::Pane(pane))?;
         let (tb, pn) = (&self.look.ui.tabs, &self.look.ui.pane);
@@ -204,29 +316,20 @@ impl Scute {
         let pn = &ui.pane;
         let g = |n: f32| self.look.g(n);
         let id = pane.entity_id().as_u64();
-        let hover = cx.theme().motion.hover.clone();
         let utilities = pn.buttons.iter().enumerate().map(|(i, b)| {
-            let me = pane.clone();
-            let action = b.act.clone();
-            div()
-                .id(SharedString::from(format!("pane-button-{id}-{i}")))
-                .size(g(pn.button))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(g(pn.button_radius))
-                .corner_shape(CornerShape::Continuous)
-                .cursor_pointer()
-                .hover(|d| d.bg(self.look.wash(pn.button_hover)))
-                .role(Role::Button)
-                .aria_label(SharedString::from(b.label.clone()))
-                .on_click(cx.listener(move |s, _, window, cx| {
-                    cx.stop_propagation();
-                    s.focus_pane(me.clone(), window, cx);
-                    s.act(&action, window, cx);
-                }))
-                .child(icon(SharedString::from(b.icon.clone())).color(hsla(r.ink3)))
-                .transition(Props::COLORS, hover.clone())
+            let (me, action) = (pane.clone(), b.act.clone());
+            let press = cx.listener(move |s, _, window, cx| {
+                cx.stop_propagation();
+                s.focus_pane(me.clone(), window, cx);
+                s.act(&action, window, cx);
+            });
+            self.header_button(
+                format!("pane-button-{id}-{i}"),
+                &b.icon,
+                &b.label,
+                press,
+                cx,
+            )
         });
         // The pane's menu, also where a program takes the right click for itself in the grid.
         let me = pane.clone();

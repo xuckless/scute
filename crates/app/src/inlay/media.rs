@@ -6,7 +6,7 @@ use crate::look::{Look, hsla};
 use crate::pane::TermPane;
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
-    AnyElement, App, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
+    AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
 };
 use parallax_inlay::{Inlay, NativeObject};
@@ -204,7 +204,6 @@ pub fn draw(
     m: &mut Media,
     show: &Show,
     id: u64,
-    (_, h): (Pixels, Pixels),
     look: &Look,
     pane: &WeakEntity<TermPane>,
     window: &mut Window,
@@ -309,6 +308,6 @@ pub fn draw(
         .flex()
         .flex_col()
         .child(div().flex_1().min_h_0().child(picture))
-        .when(film || h > px(0.), |d| d.child(bar))
+        .child(bar)
         .into_any_element()
 }

@@ -244,7 +244,10 @@ impl Scute {
         let moving = self.moving(i, t.id);
         let landed = match &self.drag {
             Some(Drag::Landing { tab, by }) if *tab == tid => Some(by[self.along()]),
-            Some(Drag::Landing { .. } | Drag::Tab(_) | Drag::Rail | Drag::Gap(..)) | None => None,
+            Some(
+                Drag::Landing { .. } | Drag::Tab(_) | Drag::Rail | Drag::Gap(..) | Drag::Aside(_),
+            )
+            | None => None,
         };
         let tab = div()
             .id(("tab", tid))
@@ -359,7 +362,9 @@ impl Scute {
                 debug_assert_eq!(d.tab == tid, d.from == i);
                 shown(i, d.from, &d.aim, moved, &d.rests, along)
             }
-            Some(Drag::Landing { .. } | Drag::Rail | Drag::Gap(..)) | None => Shown::Still,
+            Some(Drag::Landing { .. } | Drag::Rail | Drag::Gap(..) | Drag::Aside(_)) | None => {
+                Shown::Still
+            }
         }
     }
 
@@ -369,7 +374,7 @@ impl Scute {
         match &self.drag {
             Some(Drag::Tab(d)) if d.tab == tid => self.now(),
             Some(Drag::Landing { .. }) => self.now(),
-            Some(Drag::Tab(_) | Drag::Rail | Drag::Gap(..)) | None => {
+            Some(Drag::Tab(_) | Drag::Rail | Drag::Gap(..) | Drag::Aside(_)) | None => {
                 cx.theme().motion.fast_spatial.clone()
             }
         }
@@ -812,12 +817,13 @@ impl Scute {
             self.drag.clone(),
             ev.pressed_button == Some(MouseButton::Left),
         ) {
-            (Some(Drag::Rail | Drag::Gap(..)), false) => {
+            (Some(Drag::Rail | Drag::Gap(..) | Drag::Aside(_)), false) => {
                 self.drag = None;
                 return;
             }
             (Some(Drag::Rail), true) => {}
             (Some(Drag::Gap(path, i)), true) => return self.drag_gap(&path, i, ev, cx),
+            (Some(Drag::Aside(pane)), true) => return self.drag_aside(pane, ev, cx),
             // A tab follows the pointer wherever it goes (`follow_tab`), not only over the body.
             (Some(Drag::Tab(_) | Drag::Landing { .. }) | None, _) => return,
         }
@@ -839,7 +845,7 @@ impl Scute {
     /// The button let go, in the window or out of it: a drag ends, and what it changed is kept.
     fn drag_ended(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.drag {
-            Some(Drag::Rail | Drag::Gap(..)) => {
+            Some(Drag::Rail | Drag::Gap(..) | Drag::Aside(_)) => {
                 self.drag = None;
                 self.keep_sizes(cx);
                 self.save(window, cx);

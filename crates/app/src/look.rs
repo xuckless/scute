@@ -897,6 +897,7 @@ mod tests {
         "palette.top",
         "splits.step",
         "splits.least",
+        "inlay.share",
         "programs.tileContrast",
         "derive.lightAt",
         "derive.walk",

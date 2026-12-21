@@ -4,7 +4,8 @@
 //! every host, GUI or not. Outside Scute (or in tmux, which keeps the sequence out) it prints the thing plainly.
 
 use scute_config::Command;
-use scute_config::scee::{Kind, Show, flag_in};
+use scute_config::scee::{Kind, OPENS, Opens, Show, flag_in};
+use scute_config::store::{Store, config_dir};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
@@ -177,7 +178,7 @@ fn main() {
     }
     if argv.get(1).is_some_and(|w| w == "-h" || w == "--help") {
         let mut text = String::from(
-            "scee <file, folder or url> [--as kind] [--flag value]\nShows it in a Scute terminal.\nsee --init <zsh|bash|fish|nu> prints the line that sets up a shell Scute did not start.\n",
+            "scee <file, folder or url> [--as kind] [--in split|line] [--flag value]\nShows it in a Scute terminal: in a split beside it, or in its text.\nscee --init <zsh|bash|fish|nu> prints the line that sets up a shell Scute did not start.\n",
         );
         for c in commands
             .values()
@@ -328,14 +329,26 @@ fn main() {
         rows_given,
         explicit,
     ) + if explicit { 0 } else { cmd.bar };
+    // The command line's word, else the setting on this computer, else (a host without Scute) what Scute ships.
+    let opens = match flag_in(&argv, "in") {
+        Some(said) => Opens::named(said).unwrap_or_else(|| {
+            let known: Vec<_> = OPENS.iter().map(|(_, n)| *n).collect();
+            fail(2, &format!("--in takes one of {}", known.join(", ")))
+        }),
+        None => Store::load(config_dir()).map_or(Opens::Split, |(s, _)| s.design.ui.inlay.opens),
+    };
     let show = Show {
         kind,
         src: path,
+        opens,
         cols,
         rows,
         argv,
     };
-    let reserve = "\n".repeat(usize::from(rows));
+    let reserve = match opens {
+        Opens::Line => "\n".repeat(usize::from(rows)),
+        Opens::Split => String::new(),
+    };
     emit(
         &mut out,
         format!("\x1b]7337;{}\x07{reserve}", show.encode()).as_bytes(),

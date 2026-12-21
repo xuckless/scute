@@ -1546,6 +1546,10 @@ pub struct Prompt {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InlayUi {
+    /// Where `scee` shows things when its command line (`--in`) doesn't say.
+    pub opens: scee::Opens,
+    /// The terminal's share of the pane when a split opens beside it for a shown thing (0..1).
+    pub share: f32,
     /// Width in cells when the command doesn't say.
     pub cols: u16,
     /// Corner radius of a shown thing, logical px.

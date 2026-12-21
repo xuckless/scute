@@ -46,7 +46,10 @@ pub fn draw(show: &Show, look: &Look) -> AnyElement {
         .relative()
         .size_full()
         .child(
+            // Out of the flow: in it, the picture's own shape would set its height, past a split's.
             source
+                .absolute()
+                .inset_0()
                 .size_full()
                 .object_fit(ObjectFit::Contain)
                 .when(amount("colour") <= -100., |i| i.grayscale(true)),

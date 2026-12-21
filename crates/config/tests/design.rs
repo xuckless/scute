@@ -185,10 +185,11 @@ fn bundled_keys_are_distinct() {
 
 #[test]
 fn see_round_trips() {
-    use scute_config::scee::{Kind, Show};
+    use scute_config::scee::{Kind, Opens, Show};
     let show = Show {
         kind: Kind::Image,
         src: "/tmp/a:b é.png".into(),
+        opens: Opens::Split,
         cols: 48,
         rows: 16,
         argv: vec!["scee".into(), "a b.png".into()],
@@ -205,6 +206,12 @@ fn see_round_trips() {
         Show::decode(&fields),
         Some(show.clone()),
         "a colon and spaces in the path survive"
+    );
+    let old: Vec<_> = fields.into_iter().filter(|(k, _)| k != "in").collect();
+    assert_eq!(
+        Show::decode(&old).map(|s| s.opens),
+        Some(Opens::Line),
+        "an older scee left its rows blank in the text"
     );
     let rows: &[(&str, &[(&str, &str)])] = &[
         (
@@ -238,10 +245,11 @@ fn see_round_trips() {
 
 #[test]
 fn see_rewrites_flags() {
-    use scute_config::scee::{Kind, Show};
+    use scute_config::scee::{Kind, Opens, Show};
     let at = |argv: &[&str]| Show {
         kind: Kind::Image,
         src: String::new(),
+        opens: Opens::Split,
         cols: 1,
         rows: 1,
         argv: argv.iter().map(|s| s.to_string()).collect(),

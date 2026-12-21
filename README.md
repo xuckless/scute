@@ -97,18 +97,18 @@ that workflow on Linux, macOS (one universal build) and Windows, and it leaves a
 
 ## scee
 
-`scee` asks Scute to show something right here, in the scrollback:
+`scee` asks Scute to show something in a split beside the terminal:
 
 ```sh
 scee photo.jpg
 scee film.mp4
 scee https://example.com
-scee photo.jpg --cols 80
+scee photo.jpg --in line --cols 80   # in the scrollback, 80 columns wide
 ```
 
 A picture or film is shown by its extension; any other web address is a page. `scee` only prints a short escape
-sequence and leaves blank rows, so it is safe to run anywhere: in a terminal that doesn't understand it you get
-the blank rows. It is small and has no window code, so it also runs on the hosts you log in to.
+sequence (and with `--in line` blank rows for it to sit in), so it is safe to run anywhere. It is small and has no
+window code, so it also runs on the hosts you log in to.
 
 ## Your shell
 

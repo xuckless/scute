@@ -7,8 +7,8 @@ use crate::look::{Look, hsla};
 use crate::pane::TermPane;
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
-    StatefulInteractiveElement, Styled, WeakEntity, div, px,
+    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, WeakEntity, div, px, relative,
 };
 use parallax::icons::icon;
 use parallax_charts::LineChart;
@@ -84,7 +84,6 @@ pub fn draw(
     t: &Table,
     show: &Show,
     id: u64,
-    (w, _): (Pixels, Pixels),
     look: &Look,
     pane: &WeakEntity<TermPane>,
 ) -> AnyElement {
@@ -99,22 +98,15 @@ pub fn draw(
         | Kind::Web
         | Kind::Pdf
         | Kind::Page
-        | Kind::Diff => grid(t, show, id, w, look, pane),
+        | Kind::Diff => grid(t, show, id, look, pane),
     }
 }
 
-fn grid(
-    t: &Table,
-    show: &Show,
-    id: u64,
-    w: Pixels,
-    look: &Look,
-    pane: &WeakEntity<TermPane>,
-) -> AnyElement {
+fn grid(t: &Table, show: &Show, id: u64, look: &Look, pane: &WeakEntity<TermPane>) -> AnyElement {
     let r = &look.roles;
     let ui = &look.ui;
     let row_h = px(ui.kind.row);
-    let col_w = w / t.head.len().max(1) as f32;
+    let col_w = relative(1. / t.head.len().max(1) as f32);
     let sort = show.flag("sort").unwrap_or_default();
     let files = show.kind == Kind::Files;
     let cell = |text: String, colour| {

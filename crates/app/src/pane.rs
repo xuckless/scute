@@ -4,22 +4,23 @@
 use crate::field::{Field, FieldEvent};
 use crate::find::Find;
 use crate::grid::paint;
-use crate::inlay::{Effect, Shown};
+use crate::inlay::{Effect, Shown, Stands};
 use crate::look::{Look, caps, to_vt, vt};
 use crate::menu::{Place, Row};
 use crate::metrics::{Face, Metrics};
 use crate::restore::Saved;
+use crate::shell::Axis;
 use base64::Engine as _;
 use parallax::gpui::{
     AppContext as _, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler,
     EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle, HitboxBehavior, Hsla,
     IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollEvent, Size, Styled,
-    Task, UTF16Selection, Window, canvas, div, px,
+    Task, UTF16Selection, WeakEntity, Window, canvas, div, px,
 };
 use parallax::motion::{Curves, Timing};
 use parallax::prelude::*;
-use scute_config::scee::Show;
+use scute_config::scee::{Opens, Show};
 use scute_config::{Allow, Chord, Platform};
 use scute_session::{
     Answers, Backend, Colours, Error, Input, Killed, LinkState, Output, Pane, Remote, open_first,
@@ -201,6 +202,8 @@ pub struct TermPane {
     pub life: Life,
     pub place: String,
     shown: Vec<Shown>,
+    /// What `scee` shows in a split beside this terminal.
+    pub(crate) aside: Option<Aside>,
     /// The last shown thing's id; each new one takes the next.
     shown_ids: u64,
     /// What the program says of its progress (OSC 9;4), while it says anything.
@@ -236,6 +239,49 @@ pub struct TermPane {
 }
 
 impl EventEmitter<PaneEvent> for TermPane {}
+
+/// A split beside a terminal with what its `scee` shows. It is the pane's own, no pane of the tab: it goes where its
+/// terminal goes and closes with it, and Rex, which has no such thing, never hears of it.
+pub(crate) struct Aside {
+    pub shown: Shown,
+    pub axis: Axis,
+    /// The terminal's share of the two.
+    pub share: f32,
+    pub view: Entity<Viewer>,
+}
+
+/// Draws a pane's `Aside`.
+pub struct Viewer {
+    pane: WeakEntity<TermPane>,
+}
+
+impl Render for Viewer {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let drawn = self.pane.update(cx, |p, cx| {
+            let (remote, me) = (p.remote().cloned(), cx.entity().downgrade());
+            let shown = &mut p.aside.as_mut()?.shown;
+            let (stands, remote) = (Stands::Pane, remote.as_ref());
+            Some(crate::inlay::draw(
+                shown,
+                stands,
+                p.cell_size,
+                &p.look,
+                &me,
+                remote,
+                window,
+                cx,
+            ))
+        });
+        let pane = self.pane.clone();
+        div()
+            .relative()
+            .size_full()
+            .capture_key_down(move |ev, window, cx| {
+                let _ = pane.update(cx, |p, cx| p.release_keys(ev, window, cx));
+            })
+            .children(drawn.ok().flatten())
+    }
+}
 
 /// The pane's right-click menu: (label, action, icon); an empty label is a separator. Add a row to add an item; its
 /// shortcut comes from the action's binding in `ui.json`.
@@ -356,6 +402,7 @@ impl TermPane {
             status: Status::default(),
             life: Life::Running,
             shown: Vec::new(),
+            aside: None,
             shown_ids: 0,
             progress: None,
             unread: false,
@@ -766,15 +813,17 @@ impl TermPane {
                                     show.cols = self.look.ui.inlay.cols;
                                 }
                                 self.shown_ids += 1;
-                                let host = self.whereabouts().0;
-                                let anchor = self.term.anchor(s.row, s.col);
-                                self.shown.push(Shown::new(
-                                    self.shown_ids,
-                                    (s.row, s.col),
-                                    anchor,
-                                    show,
-                                    host,
-                                ));
+                                let (host, opens) = (self.whereabouts().0, show.opens);
+                                let anchor = match opens {
+                                    Opens::Line => self.term.anchor(s.row, s.col),
+                                    Opens::Split => None,
+                                };
+                                let at = (s.row, s.col);
+                                let shown = Shown::new(self.shown_ids, at, anchor, show, host);
+                                match opens {
+                                    Opens::Line => self.shown.push(shown),
+                                    Opens::Split => self.show_aside(shown, cx),
+                                }
                             }
                         }
                         Kind::Status => self.status = status(&fields(&s.body)),
@@ -1190,7 +1239,8 @@ impl TermPane {
     /// Something the person did to a shown thing (or a film's news): it changes, and may type at the prompt.
     pub fn inlay(&mut self, id: u64, what: crate::inlay::Do, cx: &mut Context<Self>) {
         let look = self.look.clone();
-        let Some(s) = self.shown.iter_mut().find(|s| s.id == id) else {
+        let aside = self.aside.iter_mut().map(|a| &mut a.shown);
+        let Some(s) = self.shown.iter_mut().chain(aside).find(|s| s.id == id) else {
             return;
         };
         match s.act(what, &look, self.cell_size, cx) {
@@ -1204,13 +1254,50 @@ impl TermPane {
             }
             Effect::None => {}
         }
+        if self.aside.as_ref().is_some_and(|a| a.shown.removed()) {
+            self.aside = None;
+        }
         cx.notify();
+    }
+
+    /// Shows a thing in the split beside this terminal: the one already there keeps its size, a new one takes the
+    /// longer side.
+    fn show_aside(&mut self, shown: Shown, cx: &mut Context<Self>) {
+        match &mut self.aside {
+            Some(aside) => aside.shown = shown,
+            None => {
+                let pane = cx.entity().downgrade();
+                self.aside = Some(Aside {
+                    shown,
+                    axis: match self.area.width >= self.area.height {
+                        true => Axis::Across,
+                        false => Axis::Down,
+                    },
+                    share: self.look.ui.inlay.share,
+                    view: cx.new(|_| Viewer { pane }),
+                });
+            }
+        }
     }
 
     /// Opens the right-click menu at `at`, about `link` when it is on one.
     pub fn open_menu(&mut self, at: Point<Pixels>, link: Option<String>, cx: &mut Context<Self>) {
         self.popup = Popup::Menu { at, link };
         cx.notify()
+    }
+
+    /// `keys.releaseKeys` gives the keys a page took back to the grid.
+    fn release_keys(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (k, m) = (&ev.keystroke, &ev.keystroke.modifiers);
+        let release = self.chords.iter().any(|(name, c)| {
+            name == "releaseKeys"
+                && (c.ctrl, c.shift, c.alt, c.super_) == (m.control, m.shift, m.alt, m.platform)
+                && c.key == k.key
+        });
+        if release {
+            window.focus(&self.focus, cx);
+            cx.stop_propagation();
+        }
     }
 
     /// Puts the selection on the clipboard.
@@ -1745,20 +1832,23 @@ impl Render for TermPane {
                     &look,
                 ));
             }
-            let corner = (Some(i) == follow).then_some((self.area.width, self.area.height));
-            match (s.visible(top, rows_on_screen) && !alt) || corner.is_some() {
-                true => pictures.push(crate::inlay::draw(
+            let stands = if Some(i) == follow {
+                Some(Stands::Corner(self.area.width))
+            } else {
+                (s.visible(top, rows_on_screen) && !alt).then_some(Stands::Rows(top))
+            };
+            match stands {
+                Some(stands) => pictures.push(crate::inlay::draw(
                     s,
-                    top,
+                    stands,
                     self.cell_size,
-                    corner,
                     &look,
                     &me,
                     remote,
                     window,
                     cx,
                 )),
-                false => s.rest(cx),
+                None => s.rest(cx),
             }
         }
 
@@ -1970,19 +2060,7 @@ impl Render for TermPane {
                 }
             }))
             // A page in the grid keeps the keys until `keys.releaseKeys` gives them back to the grid.
-            .capture_key_down(cx.listener(|p, ev: &KeyDownEvent, window, cx| {
-                let (k, m) = (&ev.keystroke, &ev.keystroke.modifiers);
-                let release = p.chords.iter().any(|(name, c)| {
-                    name == "releaseKeys"
-                        && (c.ctrl, c.shift, c.alt, c.super_)
-                            == (m.control, m.shift, m.alt, m.platform)
-                        && c.key == k.key
-                });
-                if release {
-                    window.focus(&p.focus, cx);
-                    cx.stop_propagation();
-                }
-            }))
+            .capture_key_down(cx.listener(Self::release_keys))
             // Files dropped on the grid: their paths, quoted, at the prompt; with Alt, shown with `scee`.
             .on_drop(cx.listener(|p, paths: &ExternalPaths, window, cx| {
                 let words: Vec<String> = paths

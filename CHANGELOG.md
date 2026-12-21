@@ -9,6 +9,9 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 - Split any pane, any way: right-click a pane, or its header (also when a program has the mouse), for Split right, left,
   down and up, Zoom and Close pane. `splitLeft` and `splitUp` can have shortcuts too.
+- `scee` shows things in a split beside the terminal that asked, not in its text: the next one takes the same place, the
+  border drags, and the keys stay in the terminal. `--in line` shows one in the text as before; Settings, Panes has
+  the choice for all (`inlay.opens`: `split` or `line`).
 - New tabs and splits start in the folder of the pane they were opened from, Rex's included (`tabs.startIn`, in
   Settings under Tabs: `here` or `home`).
 - Tabs drag like real tabs: the dragged one lifts and follows the pointer, the others slide aside to make room,

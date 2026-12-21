@@ -61,6 +61,17 @@ pub enum Lease {
     Again { pin: Pin, from: String },
 }
 
+/// Where a shown thing stands at a draw.
+#[derive(Clone, Copy)]
+pub enum Stands {
+    /// Over its rows, the screen's first row being this one.
+    Rows(u32),
+    /// A film whose rows scrolled off: in the corner of a pane this wide.
+    Corner(Pixels),
+    /// All of a split of its own.
+    Pane,
+}
+
 /// Where a shown thing is in its life: one value, with what each state holds. Every move is a row in `Body::next`.
 pub enum Body {
     /// Just arrived: its trust rule is read at its first draw.
@@ -644,6 +655,21 @@ impl Shown {
             && self.row < top.saturating_add(rows)
     }
 
+    /// The person took it out.
+    pub fn removed(&self) -> bool {
+        matches!(self.body, Body::Removed)
+    }
+
+    /// What it is called: its file's name, or its address.
+    pub fn name(&self) -> String {
+        match source(&self.show.src) {
+            Source::Url | Source::Refused => self.show.src.clone(),
+            Source::Path => Path::new(&self.show.src)
+                .file_name()
+                .map_or(self.show.src.clone(), |n| n.to_string_lossy().into_owned()),
+        }
+    }
+
     pub fn playing(&self) -> bool {
         matches!(&self.body, Body::Media(m) if m.playing())
     }
@@ -1014,9 +1040,8 @@ pub fn button(
 #[allow(clippy::too_many_arguments)]
 pub fn draw(
     s: &mut Shown,
-    top: u32,
+    stands: Stands,
     (cw, ch): (Pixels, Pixels),
-    corner: Option<(Pixels, Pixels)>,
     look: &Look,
     pane: &WeakEntity<TermPane>,
     remote: Option<&Remote>,
@@ -1038,20 +1063,27 @@ pub fn draw(
         f32::from(cw) * f32::from(s.show.cols),
         f32::from(ch) * f32::from(s.show.rows),
     );
-    let (x, y, w, h) = match corner {
-        Some((pw, _)) => {
+    let place = |x: f32, y: f32, w: f32, h: f32| {
+        (div().left(px(x)).top(px(y)).w(px(w)).h(px(h))).rounded(px(ui.radius))
+    };
+    let frame = match stands {
+        Stands::Corner(pw) => {
             let fw = f32::from(cw) * f32::from(ui.follow_cols);
             let fh = fw * h / w.max(1.);
-            (f32::from(pw) - fw - ui.follow_gap, ui.follow_gap, fw, fh)
+            let x = f32::from(pw) - fw - ui.follow_gap;
+            place(x, ui.follow_gap, fw, fh)
         }
-        None => (
+        Stands::Rows(top) => place(
             f32::from(cw) * f32::from(s.col),
             (s.row as f32 - top as f32) * f32::from(ch),
             w,
             h,
         ),
+        Stands::Pane => div()
+            .inset_0()
+            .size_full()
+            .rounded_b(px(look.ui.pane.radius)),
     };
-    let size = (px(w), px(h));
     // A placeholder's words, its icon and its click come from the state alone.
     let body = match &mut s.body {
         Body::Removed => return div().into_any_element(),
@@ -1068,10 +1100,10 @@ pub fn draw(
             placeholder(s, look, &why, None)
         }
         Body::Picture => picture::draw(&s.show, look),
-        Body::Media(m) => media::draw(m, &s.show, id, size, look, pane, window, cx),
+        Body::Media(m) => media::draw(m, &s.show, id, look, pane, window, cx),
         Body::Web(page) => web::draw(page, &s.show, id, look, pane, window, cx),
         Body::Pdf(page) => web::pdf(page, &s.show, id, look, pane),
-        Body::Table(t) => table::draw(t, &s.show, id, size, look, pane),
+        Body::Table(t) => table::draw(t, &s.show, id, look, pane),
         Body::Lines(lines) => page::draw(lines, s.show.kind, look),
     };
     let menu = match s.hand {
@@ -1105,14 +1137,9 @@ pub fn draw(
             let _ = pane.update(cx, |p, cx| p.inlay(id, Do::Menu(ev.position), cx));
         }
     };
-    div()
+    frame
         .id(("inlay", id))
         .absolute()
-        .left(px(x))
-        .top(px(y))
-        .w(px(w))
-        .h(px(h))
-        .rounded(px(ui.radius))
         .corner_shape(CornerShape::Continuous)
         .overflow_hidden()
         .bg(hsla(r.well))
@@ -1120,7 +1147,7 @@ pub fn draw(
         .on_mouse_down(MouseButton::Right, open_menu)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(body)
-        .when(corner.is_none(), |d| {
+        .when(matches!(stands, Stands::Rows(_)), |d| {
             d.child(grip("right")).child(grip("bottom"))
         })
         .children(menu)
@@ -1181,12 +1208,6 @@ fn placeholder(
     click: Option<(&WeakEntity<TermPane>, Do)>,
 ) -> AnyElement {
     let r = &look.roles;
-    let name = match source(&s.show.src) {
-        Source::Url | Source::Refused => s.show.src.clone(),
-        Source::Path => Path::new(&s.show.src)
-            .file_name()
-            .map_or(s.show.src.clone(), |n| n.to_string_lossy().into_owned()),
-    };
     let glyph = match click {
         Some(_) => "eye",
         None => "shield",
@@ -1213,7 +1234,7 @@ fn placeholder(
                 .min_w_0()
                 .truncate()
                 .text_color(hsla(r.ink))
-                .child(name),
+                .child(s.name()),
         )
         .child(
             div()

@@ -42,7 +42,7 @@ const SESSION: &str = "scute";
 
 /// How a run of splits lays its panes: side by side, or one above the other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Axis {
+pub(crate) enum Axis {
     Across,
     Down,
 }
@@ -188,8 +188,13 @@ struct Tab {
 enum Drag {
     Rail,
     Gap(Vec<usize>, usize),
+    /// The gap between a pane and what its `scee` shows beside it.
+    Aside(EntityId),
     Tab(tabdrag::TabDrag),
-    Landing { tab: u64, by: [f32; 2] },
+    Landing {
+        tab: u64,
+        by: [f32; 2],
+    },
 }
 
 /// What's measured on screen each frame, for the pointer and the direction keys.
@@ -198,6 +203,8 @@ enum Spot {
     Pane(EntityId),
     /// A run of splits by its path from the tab's root.
     Run(Vec<usize>),
+    /// A pane and its `Aside` together.
+    Aside(EntityId),
     /// A tab in the row, by its `Tab::id`.
     Tab(u64),
 }

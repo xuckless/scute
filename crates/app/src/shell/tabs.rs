@@ -15,7 +15,7 @@ use crate::programs::glyph;
 use crate::restore::{Saved, SavedTab, State, real};
 use parallax::gpui::WindowBounds;
 use parallax::gpui::{
-    AnyElement, App, Context, Entity, KeyDownEvent, MouseMoveEvent, SharedString, Window,
+    AnyElement, App, Context, Entity, EntityId, KeyDownEvent, MouseMoveEvent, SharedString, Window,
 };
 use scute_config::StartIn;
 use scute_session::{On, default_socket};
@@ -716,6 +716,35 @@ impl Scute {
         kids[i].0 = want;
         kids[i + 1].0 = pair - want;
         cx.notify();
+    }
+
+    /// The gap between `pane` and its `Aside` follows the pointer.
+    pub(super) fn drag_aside(
+        &mut self,
+        pane: EntityId,
+        ev: &MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let least = self.look.ui.splits.least;
+        let spot = self.spots.borrow().get(&Spot::Aside(pane)).copied();
+        let tab = self.tabs.get(self.active);
+        let found = tab.and_then(|t| (t.root.panes().into_iter()).find(|p| p.entity_id() == pane));
+        let (Some([x, y, w, h]), Some(pane)) = (spot, found) else {
+            return;
+        };
+        pane.update(cx, |p, cx| {
+            let Some(aside) = &mut p.aside else {
+                return;
+            };
+            let want = match aside.axis {
+                Axis::Across => (f32::from(ev.position.x) - x) / w,
+                Axis::Down => (f32::from(ev.position.y) - y) / h,
+            };
+            if let Some(share) = gap_share(want, 1., least) {
+                aside.share = share;
+                cx.notify()
+            }
+        });
     }
 
     pub(super) fn equalize(&mut self, cx: &mut Context<Self>) {
