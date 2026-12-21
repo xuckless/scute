@@ -7,8 +7,8 @@ use crate::pane::TermPane;
 use crate::programs::{glyph, sign};
 use parallax::gpui::{
     AnyElement, App, Context, CornerShape, Div, Entity, EntityId, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Role, SharedString, StatefulInteractiveElement, StyleRefinement,
-    Styled, div, px,
+    MouseButton, MouseDownEvent, ParentElement, Role, SharedString, StatefulInteractiveElement,
+    StyleRefinement, Styled, div, px,
 };
 use parallax::icons::icon;
 use parallax::prelude::*;
@@ -228,6 +228,12 @@ impl Scute {
                 .child(icon(SharedString::from(b.icon.clone())).color(hsla(r.ink3)))
                 .transition(Props::COLORS, hover.clone())
         });
+        // The pane's menu, also where a program takes the right click for itself in the grid.
+        let me = pane.clone();
+        let menu = cx.listener(move |s, ev: &MouseDownEvent, window, cx| {
+            s.focus_pane(me.clone(), window, cx);
+            me.update(cx, |p, cx| p.open_menu(ev.position, None, cx));
+        });
         let p = pane.read(cx);
         let (name, _) = p.names();
         let program = glyph(&ui.programs, &p.program());
@@ -246,6 +252,7 @@ impl Scute {
             // The sheet's top corners are the header's: a clip is square, so it rounds its own ground.
             .rounded_t(px(pn.radius))
             .corner_shape(CornerShape::Continuous)
+            .on_mouse_down(MouseButton::Right, menu)
             .bg(if see_through {
                 ground.opacity(pn.opacity)
             } else {

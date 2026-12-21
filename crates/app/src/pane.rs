@@ -248,6 +248,13 @@ const MENU: &[(&str, &str, &str)] = &[
     ("Find", "find", "search"),
     ("Clear", "clear", ""),
     ("", "", ""),
+    ("Split right", "splitRight", "split-right"),
+    ("Split left", "splitLeft", ""),
+    ("Split down", "splitDown", "split-down"),
+    ("Split up", "splitUp", ""),
+    ("Zoom pane", "zoomPane", "expand"),
+    ("Close pane", "closePane", "x"),
+    ("", "", ""),
     ("New tab", "newTab", "plus"),
     ("Close tab", "closeTab", "x"),
     ("", "", ""),
@@ -1200,6 +1207,12 @@ impl TermPane {
         cx.notify();
     }
 
+    /// Opens the right-click menu at `at`, about `link` when it is on one.
+    pub fn open_menu(&mut self, at: Point<Pixels>, link: Option<String>, cx: &mut Context<Self>) {
+        self.popup = Popup::Menu { at, link };
+        cx.notify()
+    }
+
     /// Puts the selection on the clipboard.
     pub fn copy(&mut self, cx: &mut Context<Self>) {
         match self.term.selected_text() {
@@ -1240,11 +1253,8 @@ impl TermPane {
             }
             (Pointer::Down(Press::Right), Mouse::Idle(_)) if ours => {
                 self.mouse = self.mouse.after(what).0;
-                self.popup = Popup::Menu {
-                    at,
-                    link: self.link_under(at).map(|l| l.to_url),
-                };
-                return cx.notify();
+                let link = self.link_under(at).map(|l| l.to_url);
+                return self.open_menu(at, link, cx);
             }
             (Pointer::Down(Press::Middle), Mouse::Idle(_))
                 if ours && self.look.ui.mouse.middle_paste =>

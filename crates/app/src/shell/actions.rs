@@ -1,7 +1,7 @@
 //! Every app action by name (`ACTIONS`), the bar's menus by name (`MENUS`) and the keys that work only while typing
 //! (`TYPING`): the tables keys, menus, the palette and Rex run actions from.
 
-use super::{Ask, Axis, Menu, Over, Scute, Shut, next_theme, window_for};
+use super::{Ask, Axis, End, Menu, Over, Scute, Shut, next_theme, window_for};
 use crate::live;
 use crate::palette::Step;
 use crate::restore::State;
@@ -205,10 +205,16 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
         s.select(s.active + s.tabs.len().saturating_sub(1), w, cx)
     }),
     ("splitRight", "Split right", "split-right", |s, w, cx| {
-        s.split(Axis::Across, w, cx)
+        s.split(Axis::Across, End::After, w, cx)
+    }),
+    ("splitLeft", "Split left", "", |s, w, cx| {
+        s.split(Axis::Across, End::Before, w, cx)
     }),
     ("splitDown", "Split down", "split-down", |s, w, cx| {
-        s.split(Axis::Down, w, cx)
+        s.split(Axis::Down, End::After, w, cx)
+    }),
+    ("splitUp", "Split up", "", |s, w, cx| {
+        s.split(Axis::Down, End::Before, w, cx)
     }),
     ("nextPane", "Next pane", "", |s, w, cx| s.next_pane(w, cx)),
     ("focusLeft", "Pane on the left", "", |s, w, cx| {

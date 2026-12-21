@@ -100,20 +100,22 @@ impl Remote {
         self.link.tell(method, at);
     }
 
-    /// Splits this block in Rex with a new shell after it, side by side (`across`) or below, and focuses it.
-    pub async fn split(&self, across: bool, cwd: Option<&Path>) -> Result<(), Error> {
-        self.beside(across, cwd).await.map(drop)
+    /// Splits this block in Rex with a new shell, side by side (`across`) or one above the other, `after` it or
+    /// before, and focuses it.
+    pub async fn split(&self, across: bool, after: bool, cwd: Option<&Path>) -> Result<(), Error> {
+        self.beside(across, after, cwd).await.map(drop)
     }
 
     /// Splits this block and shows the new shell, in the same session; `place` is what the pane calls it.
     pub fn split_pane(
         &self,
         across: bool,
+        after: bool,
         cwd: Option<&Path>,
         place: &str,
         tuning: &Tuning,
     ) -> Result<Pane, Error> {
-        let block = crate::rex::runtime()?.block_on(self.beside(across, cwd))?;
+        let block = crate::rex::runtime()?.block_on(self.beside(across, after, cwd))?;
         let mut pane = crate::rex::open(
             self.link.socket(),
             &self.at.session,
@@ -126,14 +128,15 @@ impl Remote {
         Ok(pane)
     }
 
-    async fn beside(&self, across: bool, cwd: Option<&Path>) -> Result<String, Error> {
+    async fn beside(&self, across: bool, after: bool, cwd: Option<&Path>) -> Result<String, Error> {
         let direction = if across { "horizontal" } else { "vertical" };
+        let side = if after { "after" } else { "before" };
         let made = self
             .link
             .call(
                 "session.new_split",
                 json!({"session_id": self.at.session, "anchor_id": self.at.block, "direction": direction,
-                    "side": "after", "layout": shell(cwd), "focus": true}),
+                    "side": side, "layout": shell(cwd), "focus": true}),
             )
             .await?;
         made["block_ids"][0]

@@ -147,7 +147,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let wins = scute_session::windows(&view);
             if let Some(b) = wins.first().and_then(|w| w.focused.clone()) {
                 let r = scute_session::Remote { link: remote.link.clone(), at: scute_session::Block { session: id.clone(), block: b } };
-                println!("split: {:?}, new window: {:?}", r.split(false, None).await, r.new_window(None).await);
+                println!("split: {:?}, new window: {:?}", r.split(false, true, None).await, r.new_window(None).await);
                 let after = remote.link.call("session.view", json!({"session_id": id})).await.unwrap_or_default();
                 for w in scute_session::windows(&after) {
                     println!("after: {:?}", w.layout);

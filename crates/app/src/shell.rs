@@ -672,11 +672,13 @@ impl Scute {
         Some(has_keys.unwrap_or_else(|| t.focused.clone()))
     }
 
-    fn split(&mut self, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
+    /// A new shell on the `end` side of the focused pane.
+    fn split(&mut self, axis: Axis, end: End, window: &mut Window, cx: &mut Context<Self>) {
         let here = self.here(window, cx);
+        let (across, after) = (axis == Axis::Across, end == End::After);
         if let Some(r) = self.followed_remote(window, cx) {
-            let across = axis == Axis::Across;
-            return Self::tell_rex(async move { r.split(across, here.as_deref()).await }, cx);
+            let told = async move { r.split(across, after, here.as_deref()).await };
+            return Self::tell_rex(told, cx);
         }
         let Some(at) = self.focused(window, cx) else {
             return;
@@ -688,8 +690,7 @@ impl Scute {
                 let saved =
                     Saved::Pane((here.as_ref()).map_or(String::new(), |f| f.display().to_string()));
                 let called = place.clone();
-                let across = axis == Axis::Across;
-                let open = move || r.split_pane(across, here.as_deref(), &called, &tuning);
+                let open = move || r.split_pane(across, after, here.as_deref(), &called, &tuning);
                 let opening = Opening {
                     open: Box::new(open),
                     place,
@@ -701,7 +702,7 @@ impl Scute {
         };
         if let Some(t) = self.tabs.get_mut(self.active) {
             t.root
-                .split(at.entity_id(), axis, End::After, Split::Pane(new.clone()));
+                .split(at.entity_id(), axis, end, Split::Pane(new.clone()));
             t.zoomed = false;
         }
         self.focus_pane(new, window, cx);

@@ -7,6 +7,8 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Split any pane, any way: right-click a pane, or its header (also when a program has the mouse), for Split right, left,
+  down and up, Zoom and Close pane. `splitLeft` and `splitUp` can have shortcuts too.
 - New tabs and splits start in the folder of the pane they were opened from, Rex's included (`tabs.startIn`, in
   Settings under Tabs: `here` or `home`).
 - Tabs drag like real tabs: the dragged one lifts and follows the pointer, the others slide aside to make room,
