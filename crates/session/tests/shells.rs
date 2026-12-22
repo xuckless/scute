@@ -36,8 +36,8 @@ const STEPS: [(&str, &[&str]); 4] = [
     ),
     ("false\r", &["\x1b]133;D;1", "\x1b]133;A", "theme"]),
     (
-        "printenv TERM_PROGRAM SCUTE LC_TERMINAL\r",
-        &["Scute\r\n1\r\nScute\r\n", "\x1b]133;D;0"],
+        "echo $TERM_PROGRAM $SCUTE $LC_TERMINAL\r",
+        &["Scute 1 Scute\r\n", "\x1b]133;D;0"],
     ),
 ];
 const WAIT: Duration = Duration::from_secs(10);
