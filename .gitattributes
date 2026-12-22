@@ -1,0 +1,2 @@
+# Files are the same on every system: a Windows checkout once gave a release an install.sh with CRLF, which no sh reads.
+* -text
