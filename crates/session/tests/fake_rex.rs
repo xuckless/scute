@@ -59,7 +59,21 @@ struct Fake {
     fresh: bool,
     /// How long a later connection's welcome waits.
     slow_welcome: Duration,
+    /// Its block is a plugin's, with this much of a terminal.
+    plugin: Option<Plugin>,
 }
+
+/// How far a plugin's block (made by `PLUGIN`) is a terminal.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Plugin {
+    Terminal,
+    /// It takes no size, and its stream closes with 1008: no such data.
+    NoStream,
+    /// It takes no size, and `data.connect` says `not_found`.
+    NoData,
+}
+
+const PLUGIN: &str = "com.example.files";
 
 /// A fake Rex at `socket`.
 fn serve(socket: PathBuf, fake: Fake) -> Arc<Mutex<Seen>> {
@@ -101,7 +115,7 @@ fn serve(socket: PathBuf, fake: Fake) -> Arc<Mutex<Seen>> {
                     controls += 1;
                     tokio::spawn(control(ws, seen, controls, fake));
                 } else {
-                    tokio::spawn(data(ws, seen));
+                    tokio::spawn(data(ws, seen, fake));
                 }
             }
         });
@@ -149,17 +163,41 @@ async fn control(
             json!({"ticket": "AAECAwQFBgcICQoLDA0ODw", "expires_in_ms": 60000}),
         ),
     ];
+    // What a plugin's block changes in them.
+    let layers =
+        json!([{"kind": "tiled", "blocks": [{"block_id": "block:1", "creator_name": PLUGIN}]}]);
+    let refused: &[(Plugin, String, &str)] = &[
+        (
+            Plugin::NoStream,
+            format!("{PLUGIN}.resize"),
+            "method_not_found",
+        ),
+        (
+            Plugin::NoData,
+            format!("{PLUGIN}.resize"),
+            "method_not_found",
+        ),
+        (Plugin::NoData, "data.connect".into(), "not_found"),
+    ];
     while let Some(Ok(Message::Text(t))) = ws.next().await {
         let req: Value = serde_json::from_str(&t).expect("request json");
         seen.lock().expect("seen").requests.push(req.clone());
         if n == 1 && fake.drop_on.is_some_and(|m| req["method"] == m) {
             return;
         }
-        let payload = answers
+        let mut payload = answers
             .iter()
             .find(|(m, _)| req["method"] == *m)
             .map_or(json!({}), |(_, a)| a.clone());
-        let res = json!({"type": "response", "id": req["id"], "seq": 0, "payload": payload});
+        if fake.plugin.is_some() && req["method"] == "session.attach" {
+            payload["view"]["windows"][0]["layers"] = layers.clone();
+        }
+        let mut res = json!({"type": "response", "id": req["id"], "seq": 0, "payload": payload});
+        let refusal =
+            (refused.iter()).find(|(p, m, _)| fake.plugin == Some(*p) && req["method"] == **m);
+        if let Some((_, _, code)) = refusal {
+            res["error"] = json!({"code": code, "message": "no"});
+        }
         if ws.send(Message::text(res.to_string())).await.is_err() {
             return;
         }
@@ -184,7 +222,7 @@ async fn control(
 const VIEW_EVENTS: [u64; 5] = [1, 0, 3, 2, 3];
 
 /// First data connection: welcome, `abc`, then a drop. A resume: welcome, `def`, then the stream ends (1000).
-async fn data(mut ws: WebSocketStream<UnixStream>, seen: Arc<Mutex<Seen>>) {
+async fn data(mut ws: WebSocketStream<UnixStream>, seen: Arc<Mutex<Seen>>, fake: Fake) {
     let Some(Ok(Message::Binary(hs))) = ws.next().await else {
         return;
     };
@@ -192,6 +230,15 @@ async fn data(mut ws: WebSocketStream<UnixStream>, seen: Arc<Mutex<Seen>>) {
     ws.send(Message::binary(welcome_bytes(TOKEN_A, 5)))
         .await
         .expect("data welcome");
+    if fake.plugin == Some(Plugin::NoStream) {
+        let _ = ws
+            .close(Some(CloseFrame {
+                code: CloseCode::Policy,
+                reason: "data provider unavailable".into(),
+            }))
+            .await;
+        return;
+    }
     if hs[0] == 0x01 {
         ws.send(Message::binary(b"abc".to_vec()))
             .await
@@ -325,6 +372,48 @@ fn a_dropped_event_reads_its_session_again() {
     let got = views(&link, "session:dropped", Duration::from_millis(300));
     assert_eq!(got, vec![("session_view".to_owned(), Some(3))]);
     let _ = std::fs::remove_file(path);
+}
+
+/// A plugin's block is sized and typed into by its creator's own methods. One without a terminal says so in its pane
+/// and is never told to have ended, which would close it in Rex.
+#[test]
+fn a_plugins_block_shows_or_says_it_cannot() {
+    let cannot = format!("Scute can't show this kind of block yet ({PLUGIN})");
+    let rows = [
+        (Plugin::Terminal, "abcdef", "the program ended", true),
+        (Plugin::NoStream, &cannot, &cannot, false),
+        (Plugin::NoData, &cannot, &cannot, false),
+    ];
+    for (i, (plugin, shows, closed, ended)) in rows.into_iter().enumerate() {
+        let path = socket(&format!("plugin{i}"));
+        let fake = Fake {
+            plugin: Some(plugin),
+            ..Fake::default()
+        };
+        let seen = serve(path.clone(), fake);
+        let backend = Backend::Rex {
+            socket: path.clone(),
+            label: "lane-rex-fake".into(),
+            on: On::Focused,
+            tuning: tuning(),
+        };
+        let pane = open(&backend, 80, 24).unwrap_or_else(|e| panic!("{plugin:?}: {e:?}"));
+        let (mut text, mut exited, mut why) = (Vec::new(), false, None);
+        while why.is_none() {
+            match pane.output.recv_blocking().expect("output") {
+                Output::Bytes(b) => text.extend(b),
+                Output::Exited(_) => exited = true,
+                Output::Closed(w) => why = Some(w),
+                Output::Nonce(_) | Output::Link(_) => {}
+                other => panic!("{plugin:?}: {other:?}"),
+            }
+        }
+        assert_eq!(String::from_utf8_lossy(&text), *shows, "{plugin:?}");
+        assert_eq!(why.as_deref(), Some(closed), "{plugin:?}");
+        assert_eq!(exited, ended, "{plugin:?}");
+        assert_eq!(requests(&seen, &format!("{PLUGIN}.resize"), 1).len(), 1);
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// The requests of `method` the fake has seen, once there are `count` of them (or the wait runs out).

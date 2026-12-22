@@ -835,6 +835,8 @@ pub struct PaletteUi {
     /// What it says while a tab's new name is typed, and while a folder is.
     pub rename: String,
     pub go: String,
+    /// And while a kind of Rex block is picked.
+    pub block: String,
     /// The command that goes to a folder; `{}` is the folder.
     pub cd: String,
     /// How a theme's row reads; `{}` is the theme's name.

@@ -3,6 +3,20 @@
 All notable changes are here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Groundwork for Rex 1.1's block plugins. New Rex block, in the command menu, lists what the server can make (a shell
+  today; a newer Rex's file browser and your own blocks by themselves) and opens it beside the active pane. Not yet
+  tried against a 1.1 server.
+
+### Fixed
+
+- A block in a Rex session that isn't a terminal (its file copies and tunnels, a plugin's block) had an unrelated local
+  shell shown in its place. It shows its terminal if it has one, or says that Scute can't show it yet, and is left
+  running in Rex.
+
 ## [1.1.0] - 2026-12-21
 
 ### Added

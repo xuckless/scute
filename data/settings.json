@@ -164,7 +164,7 @@
     ["Text", ["copy", "paste", "selectAll", "copyOutput", "openLink", "copyLink", "copyPath", "zoomIn", "zoomOut", "zoomReset", "clear", "reset"]],
     ["Find", ["find", "findNext", "findPrev", "findClose"]],
     ["Scrolling", ["promptPrev", "promptNext", "scrollTop", "scrollBottom", "pageUp", "pageDown"]],
-    ["Palette and menus", ["palette", "paletteNext", "palettePrev", "paletteRun", "paletteShortcut", "goToFolder", "menuClose", "fieldErase", "sessions", "activity", "commands", "releaseKeys"]],
+    ["Palette and menus", ["palette", "paletteNext", "palettePrev", "paletteRun", "paletteShortcut", "goToFolder", "newBlock", "menuClose", "fieldErase", "sessions", "activity", "commands", "releaseKeys"]],
     ["Window", ["newWindow", "fullscreen", "theme", "shuffle", "wallpaper", "nextWallpaper", "removeWallpaper", "interface", "shortcuts", "welcome", "inspect", "answer"]],
     ["Sessions", ["newSession", "changeSession", "renameSession", "addHost", "session1", "session2", "session3", "session4", "session5", "session6", "session7", "session8", "session9"]],
     ["Shell and agents", ["recommendations", "shellSetup", "shellRemove", "agentsSetup", "agentsRemove"]]

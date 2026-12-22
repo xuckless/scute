@@ -1056,7 +1056,7 @@ impl TermPane {
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.term.clear_history();
         match self.remote() {
-            Some(r) => r.wipe("com.superlogical.terminal.clear"),
+            Some(r) => r.wipe("clear"),
             None if self.term.alternate_screen() => {}
             None => self.send(cx, Input::Bytes(b"\x0c".to_vec())),
         }
@@ -1068,7 +1068,7 @@ impl TermPane {
     pub fn reset(&mut self, cx: &mut Context<Self>) {
         self.term.reset();
         if let Some(r) = self.remote() {
-            r.wipe("com.superlogical.terminal.reset");
+            r.wipe("reset");
         }
         self.shown.clear();
         self.frame = None;

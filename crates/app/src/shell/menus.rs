@@ -1,7 +1,7 @@
 //! What is open over the window and how it changes (`Scute::open`), the rows of each menu, and what a picked row
 //! does.
 
-use super::{ACTIONS, Ask, Held, Menu, Over, Pick, Scute, Shut, Tab, state_of};
+use super::{ACTIONS, Ask, Axis, End, Held, Menu, Over, Pick, Scute, Shut, Tab, state_of};
 use crate::live;
 use crate::look::caps;
 use crate::menu::{Row, Tail};
@@ -562,6 +562,7 @@ impl Scute {
             | Pick::Shut(..)
             | Pick::Answer(..)
             | Pick::Cd(_)
+            | Pick::Block(_)
             | Pick::Session(_)
             | Pick::Host(..)
             | Pick::StartRex
@@ -622,6 +623,7 @@ impl Scute {
                     self.cd(&folder, window, cx)
                 }
             }
+            Pick::Block(flavor) => self.split(Axis::Across, End::After, Some(flavor), window, cx),
             Pick::Shut(shut, ask) => self.shut(shut, ask, window, cx),
             Pick::Answer(id, c) => {
                 let Some(i) = self.at(id) else {

@@ -263,6 +263,7 @@ impl Scute {
             title: String::new(),
             recent: Vec::new(),
             rex: Vec::new(),
+            flavors: Vec::new(),
             launch: None,
             host_sessions: HashMap::new(),
             followed: HashMap::new(),

@@ -21,6 +21,9 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
     ("goToFolder", "Go to folder", "terminal", |s, w, cx| {
         s.palette(Step::Folder, String::new(), w, cx)
     }),
+    ("newBlock", "New Rex block", "split-right", |s, w, cx| {
+        s.new_block(w, cx)
+    }),
     ("moveTabLeft", "Move tab left", "", |s, _, cx| {
         s.reorder(s.active, s.active.saturating_sub(1), cx)
     }),
@@ -205,16 +208,16 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
         s.select(s.active + s.tabs.len().saturating_sub(1), w, cx)
     }),
     ("splitRight", "Split right", "split-right", |s, w, cx| {
-        s.split(Axis::Across, End::After, w, cx)
+        s.split(Axis::Across, End::After, None, w, cx)
     }),
     ("splitLeft", "Split left", "", |s, w, cx| {
-        s.split(Axis::Across, End::Before, w, cx)
+        s.split(Axis::Across, End::Before, None, w, cx)
     }),
     ("splitDown", "Split down", "split-down", |s, w, cx| {
-        s.split(Axis::Down, End::After, w, cx)
+        s.split(Axis::Down, End::After, None, w, cx)
     }),
     ("splitUp", "Split up", "", |s, w, cx| {
-        s.split(Axis::Down, End::Before, w, cx)
+        s.split(Axis::Down, End::Before, None, w, cx)
     }),
     ("nextPane", "Next pane", "", |s, w, cx| s.next_pane(w, cx)),
     ("focusLeft", "Pane on the left", "", |s, w, cx| {

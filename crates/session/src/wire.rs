@@ -106,12 +106,15 @@ pub enum Next {
     End,
 }
 
+/// The close status of a stream whose block has no such data.
+pub const NO_DATA: u16 = 1008;
+
 /// Close statuses (from the API's table) and what each asks of us. Any other close, or none, is a drop: resume.
 const CLOSES: &[(u16, Next)] = &[
     (1000, Next::End),
     (4000, Next::End),
     (1001, Next::Resume),
-    (1008, Next::Fresh),
+    (NO_DATA, Next::Fresh),
     (1011, Next::Fresh),
     (1013, Next::Fresh),
 ];
@@ -391,6 +394,50 @@ pub fn windows(view: &Value) -> Vec<Window> {
         .collect()
 }
 
+/// A kind of block the server can make.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Flavor {
+    /// Its full name, which a layout asks for it by.
+    pub flavor: String,
+    /// What people call it: its creator's title and its own.
+    pub title: String,
+}
+
+/// Blocks Rex 1.0 makes that have nothing to look at: file copies, tunnels and its own app's walkthrough. Anything a
+/// newer Rex or a plugin adds is offered.
+const UNSEEN: &[&str] = &[
+    "com.superlogical.fs.fs",
+    "com.superlogical.onboarding.onboarding",
+    "com.superlogical.tunnel.dial",
+    "com.superlogical.tunnel.listen",
+];
+
+/// The flavors in a `block_creator.list` answer that show something, start with no options and whose plugin runs.
+pub fn flavors(made: &Value) -> Vec<Flavor> {
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    (list(&made["creators"]).into_iter())
+        // A creator is given an availability only while its plugin is down.
+        .filter(|c| c["availability"].is_null())
+        .flat_map(|c| {
+            let creator = c["title"].as_str().unwrap_or_default().to_owned();
+            (list(&c["flavors"]).into_iter())
+                .filter(|f| !UNSEEN.iter().any(|u| f["flavor"] == **u))
+                .filter(|f| list(&f["options_schema"]["required"]).is_empty())
+                .filter_map(move |f| {
+                    let own = f["title"].as_str().unwrap_or_default();
+                    Some(Flavor {
+                        flavor: f["flavor"].as_str()?.to_owned(),
+                        title: match own == creator {
+                            true => creator.clone(),
+                            false => format!("{creator} {own}").trim().to_owned(),
+                        },
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 /// Where a control event sits among those sent on its connection (they count 1, 2, 3... with no gaps).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Seq {
@@ -652,6 +699,26 @@ mod tests {
                 (Err(Error::Protocol(_)), Err("malformed")) => {}
                 (g, w) => panic!("{bytes:?}: got {g:?}, want {w:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn flavors_that_can_be_made() {
+        let one = |creator: Value| json!({"creators": [creator]});
+        #[rustfmt::skip]
+        let rows = [
+            ("a shell", one(json!({"title": "Terminal", "flavors": [{"flavor": "t.shell", "title": "Shell", "options_schema": {"properties": {"cwd": {}}}}]})), vec![("t.shell", "Terminal Shell")]),
+            ("the same title twice", one(json!({"title": "Files", "flavors": [{"flavor": "f.b", "title": "Files"}]})), vec![("f.b", "Files")]),
+            ("needs an option", one(json!({"title": "Viewer", "flavors": [{"flavor": "v.f", "title": "File", "options_schema": {"required": ["path"]}}]})), vec![]),
+            ("its plugin is down", one(json!({"title": "X", "availability": "plugin_crashed", "flavors": [{"flavor": "x.y", "title": "Y"}]})), vec![]),
+            ("nothing to see", one(json!({"title": "Files", "flavors": [{"flavor": "com.superlogical.fs.fs", "title": "Filesystem"}, {"flavor": "com.superlogical.fs.browser", "title": "Browser"}]})), vec![("com.superlogical.fs.browser", "Files Browser")]),
+            ("no flavors", one(json!({"title": "X", "flavors": null})), vec![]),
+            ("nothing", json!({"creators": null}), vec![]),
+        ];
+        for (what, made, want) in rows {
+            let got = flavors(&made);
+            let got: Vec<_> = got.iter().map(|f| (&*f.flavor, &*f.title)).collect();
+            assert_eq!(got, want, "{what}");
         }
     }
 

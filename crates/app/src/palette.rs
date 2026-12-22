@@ -9,6 +9,8 @@ pub enum Step {
     Commands,
     /// Folders to go to; the query may be a path of its own.
     Folder,
+    /// What Rex can make beside the active pane: a shell, and what its plugins add.
+    Block,
 }
 
 /// Puts a typed character into `text`; true when the key was one (no Ctrl, Alt or Cmd held).

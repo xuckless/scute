@@ -3,8 +3,8 @@
 //! it from its own executor.
 
 use crate::Error;
-use crate::rex::{Block, Link, on_rex, shell, text, within};
-use crate::{Change, Killed, On, Pane, Tuning};
+use crate::rex::{Block, Link, New, on_rex, shell, text, within};
+use crate::{Change, Flavor, Killed, On, Pane, Tuning};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -80,11 +80,7 @@ pub struct Colours {
 impl Remote {
     async fn term(&self, method: &str, args: Value) -> Result<Value, Error> {
         self.link
-            .block(
-                &self.at,
-                &format!("com.superlogical.terminal.{method}"),
-                args,
-            )
+            .block(&self.at, &self.at.method(method), args)
             .await
     }
 
@@ -94,28 +90,28 @@ impl Remote {
         self.link.tell(method, payload);
     }
 
-    /// Has Rex clear its terminal's screen and history, or reset it: else they come back with the next attach.
-    pub fn wipe(&self, method: &'static str) {
+    /// Has Rex `clear` its terminal's screen and history, or `reset` it: else they come back with the next attach.
+    pub fn wipe(&self, method: &str) {
         let at = json!({"session_id": self.at.session, "block_id": self.at.block, "args": {}});
-        self.link.tell(method, at);
+        self.link.tell(&self.at.method(method), at);
     }
 
-    /// Splits this block in Rex with a new shell, side by side (`across`) or one above the other, `after` it or
+    /// Splits this block in Rex with `new`, side by side (`across`) or one above the other, `after` it or
     /// before, and focuses it.
-    pub async fn split(&self, across: bool, after: bool, cwd: Option<&Path>) -> Result<(), Error> {
-        self.beside(across, after, cwd).await.map(drop)
+    pub async fn split(&self, across: bool, after: bool, new: &New) -> Result<(), Error> {
+        self.beside(across, after, new).await.map(drop)
     }
 
-    /// Splits this block and shows the new shell, in the same session; `place` is what the pane calls it.
+    /// Splits this block and shows the `new` one, in the same session; `place` is what the pane calls it.
     pub fn split_pane(
         &self,
         across: bool,
         after: bool,
-        cwd: Option<&Path>,
+        new: &New,
         place: &str,
         tuning: &Tuning,
     ) -> Result<Pane, Error> {
-        let block = crate::rex::runtime()?.block_on(self.beside(across, after, cwd))?;
+        let block = crate::rex::runtime()?.block_on(self.beside(across, after, new))?;
         let mut pane = crate::rex::open(
             self.link.socket(),
             &self.at.session,
@@ -128,7 +124,7 @@ impl Remote {
         Ok(pane)
     }
 
-    async fn beside(&self, across: bool, after: bool, cwd: Option<&Path>) -> Result<String, Error> {
+    async fn beside(&self, across: bool, after: bool, new: &New) -> Result<String, Error> {
         let direction = if across { "horizontal" } else { "vertical" };
         let side = if after { "after" } else { "before" };
         let made = self
@@ -136,13 +132,19 @@ impl Remote {
             .call(
                 "session.new_split",
                 json!({"session_id": self.at.session, "anchor_id": self.at.block, "direction": direction,
-                    "side": side, "layout": shell(cwd), "focus": true}),
+                    "side": side, "layout": new.layout(), "focus": true}),
             )
             .await?;
         made["block_ids"][0]
             .as_str()
             .map(str::to_owned)
             .ok_or_else(|| Error::Protocol("the split has no block".into()))
+    }
+
+    /// What this server can make: a shell, and what its plugins add.
+    pub async fn flavors(&self) -> Result<Vec<Flavor>, Error> {
+        let made = self.link.call("block_creator.list", json!({})).await?;
+        Ok(crate::wire::flavors(&made))
     }
 
     /// A new Rex window (our tab) with one shell in this block's session.
@@ -369,8 +371,7 @@ impl Link {
         on_rex(async move {
             let mut failed = None;
             for block in blocks {
-                let session = at.clone();
-                let at = Block { session, block };
+                let at = Block::of(&view, at.clone(), block);
                 let killed = Remote {
                     link: link.clone(),
                     at,

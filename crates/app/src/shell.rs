@@ -33,7 +33,9 @@ use parallax::gpui::{
 };
 use parallax::gpui::{Image, RenderImage};
 use scute_config::{Chord, Side};
-use scute_session::{Backend, Link, On, SessionRow, Window as RexWindow, default_socket};
+use scute_session::{
+    Backend, Flavor, Link, New, On, SessionRow, Window as RexWindow, default_socket,
+};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -314,6 +316,8 @@ pub struct Scute {
     recent: Vec<&'static str>,
     /// The sessions on the Rex server, read again each time the sessions menu opens.
     rex: Vec<SessionRow>,
+    /// What the active pane's Rex can make, as last asked (`new_block`).
+    flavors: Vec<Flavor>,
     /// Each listed machine's sessions, by its place in `ui.json` `rex.hosts`; `None` while it is being reached.
     host_sessions: HashMap<usize, Option<Vec<SessionRow>>>,
     /// A folder or program to start with (the command line's, or a file for skink), until the next tab takes it.
@@ -399,6 +403,8 @@ enum Pick {
     Answer(u64, usize),
     /// Goes to a known folder (`cd`) in the active pane.
     Cd(usize),
+    /// A Rex block of this flavor beside the active pane.
+    Block(String),
     /// A session on the Rex server, by its id.
     Session(String),
     /// A new session on a machine from `ui.json` `rex.hosts`, or (`Some`) one of its sessions, by id.
@@ -677,12 +683,20 @@ impl Scute {
         Some(has_keys.unwrap_or_else(|| t.focused.clone()))
     }
 
-    /// A new shell on the `end` side of the focused pane.
-    fn split(&mut self, axis: Axis, end: End, window: &mut Window, cx: &mut Context<Self>) {
+    /// Splits the active pane, `end` side of it, with a new shell in its folder, or with a `block` of Rex's (a flavor).
+    fn split(
+        &mut self,
+        axis: Axis,
+        end: End,
+        block: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let here = self.here(window, cx);
+        let new = block.map_or_else(|| New::Shell(here.clone()), New::Block);
         let (across, after) = (axis == Axis::Across, end == End::After);
         if let Some(r) = self.followed_remote(window, cx) {
-            let told = async move { r.split(across, after, here.as_deref()).await };
+            let told = async move { r.split(across, after, &new).await };
             return Self::tell_rex(told, cx);
         }
         let Some(at) = self.focused(window, cx) else {
@@ -695,7 +709,7 @@ impl Scute {
                 let saved =
                     Saved::Pane((here.as_ref()).map_or(String::new(), |f| f.display().to_string()));
                 let called = place.clone();
-                let open = move || r.split_pane(across, after, here.as_deref(), &called, &tuning);
+                let open = move || r.split_pane(across, after, &new, &called, &tuning);
                 let opening = Opening {
                     open: Box::new(open),
                     place,

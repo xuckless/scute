@@ -77,6 +77,25 @@ impl Scute {
         self.open(Over::Palette { step, query, lit }, window, cx)
     }
 
+    /// Asks the active pane's Rex what it can make, then offers it in the palette.
+    pub(super) fn new_block(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.focused(window, cx);
+        let Some(rex) = pane.and_then(|p| p.read(cx).remote().cloned()) else {
+            return crate::toast::say(cx, "noRex");
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let made = rex.flavors().await;
+            let _ = this.update_in(cx, |s, window, cx| match made {
+                Ok(flavors) => {
+                    s.flavors = flavors;
+                    s.palette(Step::Block, String::new(), window, cx)
+                }
+                Err(e) => log::warn!("Rex: {e}"),
+            });
+        })
+        .detach();
+    }
+
     /// The folders the palette offers: the shown panes', then the recent ones.
     pub(super) fn known_folders(&self, cx: &App) -> Vec<String> {
         let mut seen = std::collections::HashSet::new();
@@ -110,6 +129,12 @@ impl Scute {
             Step::Commands => self.command_rows(cx),
             Step::Folder => (self.known_folders(cx).into_iter().enumerate())
                 .map(|(i, f)| (f, ("terminal".into(), String::new(), Pick::Cd(i))))
+                .collect(),
+            Step::Block => (self.flavors.iter())
+                .map(|f| {
+                    let pick = Pick::Block(f.flavor.clone());
+                    (f.title.clone(), ("split-right".into(), String::new(), pick))
+                })
                 .collect(),
         }
     }
@@ -202,6 +227,7 @@ impl Scute {
         let placeholder = match step {
             Step::Commands => &p.placeholder,
             Step::Folder => &p.go,
+            Step::Block => &p.block,
         };
         let field = Row::Typed {
             icon: "search".into(),

@@ -30,6 +30,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, http::HeaderValue};
 
+const TERMINAL: &str = "com.superlogical.terminal";
 const SHELL_FLAVOR: &str = "com.superlogical.terminal.shell";
 
 /// Where a personal Rex server listens on this machine.
@@ -163,6 +164,28 @@ impl Read {
 pub struct Block {
     pub session: String,
     pub block: String,
+    /// What made it, which its methods are named after: `com.superlogical.terminal`, or a plugin's own.
+    pub creator: String,
+}
+
+impl Block {
+    /// Block `block` of the session `view` shows. One it doesn't list is a shell just made.
+    pub fn of(view: &Value, session: String, block: String) -> Block {
+        let creator = (each(view).into_iter())
+            .find(|v| v["block_id"] == *block && v["creator_name"].is_string())
+            .and_then(|v| v["creator_name"].as_str())
+            .unwrap_or(TERMINAL)
+            .to_owned();
+        Block {
+            session,
+            block,
+            creator,
+        }
+    }
+
+    pub(crate) fn method(&self, name: &str) -> String {
+        format!("{}.{name}", self.creator)
+    }
 }
 
 /// The live control connection under one lock: its outbox and the answers owed on it. Inserting a
@@ -313,11 +336,11 @@ impl Link {
     }
 
     /// Makes a call nobody waits for, in the order asked; a failure is logged.
-    pub fn tell(&self, method: &'static str, payload: Value) {
+    pub fn tell(&self, method: &str, payload: Value) {
         let asked = self.ask(method, payload).and_then(|a| Ok((a, runtime()?)));
         match asked {
             Ok(((id, answer), rt)) => {
-                let link = self.clone();
+                let (link, method) = (self.clone(), method.to_owned());
                 rt.spawn(async move {
                     if let Err(e) = link.answer(&id, answer).await {
                         log::warn!("Rex {method}: {e}");
@@ -798,6 +821,9 @@ impl Link {
                     if up.elapsed() >= STABLE {
                         attempt = 0;
                     }
+                    if status == Some(wire::NO_DATA) && count == 0 && at.creator != TERMINAL {
+                        break unshown(&at, &out).await;
+                    }
                     match wire::after_close(status) {
                         Next::End => {
                             let _ = out.send(Output::Exited(None)).await;
@@ -811,6 +837,9 @@ impl Link {
                 Err(Error::Refused(_)) if token.is_some() => {
                     token = None;
                     continue;
+                }
+                Err(Error::Rex { code, .. }) if code == "not_found" && at.creator != TERMINAL => {
+                    break unshown(&at, &out).await;
                 }
                 Err(Error::Rex { code, message })
                     if code == "not_found" || code == "session_not_found" =>
@@ -941,12 +970,11 @@ impl Link {
             event = match act {
                 Act::Idle => break,
                 Act::Write(text) => Event::Wrote(
-                    self.fire(at, "com.superlogical.terminal.write", json!({"data": text}))
+                    self.fire(at, &at.method("write"), json!({"data": text}))
                         .await,
                 ),
                 Act::Resize(args) => Event::Resized(
-                    self.fire(at, "com.superlogical.terminal.resize", args.clone())
-                        .await,
+                    self.fire(at, &at.method("resize"), args.clone()).await,
                     args,
                 ),
             };
@@ -1057,36 +1085,66 @@ async fn setup(
         None => None,
     }
     .ok_or_else(|| Error::Protocol("the session has no such terminal".into()))?;
-    let at = Block { session, block };
+    let at = Block::of(&view, session, block);
     link.call(
         "session.own_block",
         json!({"session_id": at.session, "block_ids": [at.block], "mode": "take"}),
     )
     .await?;
-    link.block(
-        &at,
-        "com.superlogical.terminal.resize",
-        json!({"columns": cols, "rows": rows}),
-    )
-    .await?;
+    let size = json!({"columns": cols, "rows": rows});
+    match link.block(&at, &at.method("resize"), size).await {
+        // A block that isn't Rex's own terminal may have no size of its own; its stream says whether it can be shown.
+        Err(Error::Rex { code, .. }) if at.creator != TERMINAL => log::info!("no resize: {code}"),
+        done => drop(done?),
+    }
     Ok((name, at))
+}
+
+/// Says in the pane that block `at` has no terminal to show. It is not over: ending its pane would close it in Rex.
+async fn unshown(at: &Block, out: &async_channel::Sender<Output>) -> String {
+    let why = format!("Scute can't show this kind of block yet ({})", at.creator);
+    let _ = out.send(Output::Bytes(why.clone().into_bytes())).await;
+    why
+}
+
+/// Every value in `view`, itself first.
+fn each(view: &Value) -> Vec<&Value> {
+    let mut all = vec![view];
+    let mut i = 0;
+    while let Some(v) = all.get(i).copied() {
+        match v {
+            Value::Object(m) => all.extend(m.values()),
+            Value::Array(a) => all.extend(a),
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+        }
+        i += 1;
+    }
+    all
 }
 
 /// Every block a session's view names.
 pub(crate) fn blocks(view: &Value) -> HashSet<String> {
-    let mut found = HashSet::new();
-    let mut look = vec![view];
-    while let Some(v) = look.pop() {
-        if let Some(b) = v["block_id"].as_str() {
-            found.insert(b.to_owned());
-        }
-        match v {
-            Value::Object(m) => look.extend(m.values()),
-            Value::Array(a) => look.extend(a),
-            _ => {}
+    (each(view).into_iter())
+        .filter_map(|v| v["block_id"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// What a split opens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum New {
+    /// A shell, started in the folder (at home without one).
+    Shell(Option<PathBuf>),
+    /// A block of this flavor (`Remote::flavors`), as it starts by itself.
+    Block(String),
+}
+
+impl New {
+    pub(crate) fn layout(&self) -> Value {
+        match self {
+            New::Shell(cwd) => shell(cwd.as_deref()),
+            New::Block(flavor) => json!({"block": {"flavor": flavor}}),
         }
     }
-    found
 }
 
 /// A layout of one shell, started in `cwd` (at home when `None`).
