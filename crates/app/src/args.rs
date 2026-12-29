@@ -21,6 +21,15 @@ pub enum Parsed {
     Help,
 }
 
+/// Takes `word` as the one folder to start in.
+fn folder(launch: &mut Launch, word: String) -> Result<(), String> {
+    if launch.folder.is_some() {
+        return Err(format!("one folder at a time, not {word}"));
+    }
+    launch.folder = Some(PathBuf::from(word));
+    Ok(())
+}
+
 /// The words after the program name, as the person typed them. `Err` is a one-line complaint.
 pub fn parse<I: IntoIterator<Item = String>>(words: I) -> Result<Parsed, String> {
     let mut launch = Launch::default();
@@ -35,14 +44,14 @@ pub fn parse<I: IntoIterator<Item = String>>(words: I) -> Result<Parsed, String>
                     return Err(format!("{word} needs a program to run"));
                 }
             }
+            // Every word after it is a folder, whatever it starts with.
             "--" => {
-                launch.folder = launch.folder.or(words.next().map(PathBuf::from));
+                for word in words.by_ref() {
+                    folder(&mut launch, word)?;
+                }
             }
             w if w.starts_with('-') => return Err(format!("I don't know the option {w}")),
-            _ if launch.folder.is_some() => {
-                return Err(format!("one folder at a time, not {word}"));
-            }
-            _ => launch.folder = Some(PathBuf::from(word)),
+            _ => folder(&mut launch, word)?,
         }
     }
     Ok(Parsed::Run(launch))
@@ -93,7 +102,7 @@ mod tests {
 
     #[test]
     fn command_lines() {
-        let table: [(&[&str], Result<Parsed, String>); 11] = [
+        let table: [(&[&str], Result<Parsed, String>); 13] = [
             (&[], launch_of(None, &[])),
             (&["~/Dev"], launch_of(Some("~/Dev"), &[])),
             (&["-e", "htop"], launch_of(None, &["htop"])),
@@ -108,6 +117,14 @@ mod tests {
             (&["-e"], Err("-e needs a program to run".into())),
             (&["--nope"], Err("I don't know the option --nope".into())),
             (&["a", "b"], Err("one folder at a time, not b".into())),
+            (
+                &["a", "--", "b"],
+                Err("one folder at a time, not b".into()),
+            ),
+            (
+                &["--", "-odd", "-h"],
+                Err("one folder at a time, not -h".into()),
+            ),
         ];
         for (words, want) in table {
             assert_eq!(run(words), want, "{words:?}");
