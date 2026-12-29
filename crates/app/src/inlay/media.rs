@@ -23,8 +23,8 @@ pub enum Media {
     /// Not made yet: the player needs the window, so it is made at the first draw. Holds where `--at` asks it to
     /// start.
     Unmade(f64),
-    /// No player could be made, or it stopped with an error: why, in a few words.
-    Failed(String),
+    /// No player could be made, or it stopped with an error: why, in a few words, and where a retry starts.
+    Failed(String, f64),
     /// Playing or paused on the system's player. `length` is 0 until the player says a real one.
     Live {
         player: NativeObject<VideoPlayer>,
@@ -56,13 +56,17 @@ impl Media {
     pub fn playing(&self) -> bool {
         match self {
             Media::Live { playing, .. } => *playing,
-            Media::Unmade(_) | Media::Failed(_) => false,
+            Media::Unmade(_) | Media::Failed(..) => false,
         }
     }
 
     /// Takes a change; gives the new `--at` when the command should say it. Every (state, act) is written out:
     /// a new act is a new arm here, never a branch elsewhere.
     pub fn act(&mut self, what: Act, cx: &mut App) -> Option<String> {
+        // Where a retry starts: where it was to start, or had got to.
+        let from = match self {
+            Media::Unmade(t) | Media::Failed(_, t) | Media::Live { at: t, .. } => *t,
+        };
         let Media::Live {
             player,
             playing,
@@ -74,13 +78,13 @@ impl Media {
             return match what {
                 // A player that never was can still say why it isn't.
                 Act::Fail(why) => {
-                    *self = Media::Failed(why);
+                    *self = Media::Failed(why, from);
                     None
                 }
                 // Play on a failure is the retry: back to unmade, made again at the next draw.
                 Act::Play => {
-                    if matches!(self, Media::Failed(_)) {
-                        *self = Media::Unmade(0.);
+                    if matches!(self, Media::Failed(..)) {
+                        *self = Media::Unmade(from);
                     }
                     None
                 }
@@ -122,7 +126,7 @@ impl Media {
                 None
             }
             Act::Fail(why) => {
-                *self = Media::Failed(why);
+                *self = Media::Failed(why, from);
                 None
             }
         }
@@ -192,7 +196,7 @@ impl Media {
                     length: 0.,
                 }
             }
-            Err(e) => Media::Failed(format!("No player here: {e}")),
+            Err(e) => Media::Failed(format!("No player here: {e}"), start),
         };
     }
 }
@@ -226,10 +230,10 @@ pub fn draw(
             ..
         } => (*playing, *muted, *at, *length),
         Media::Unmade(start) => (false, ui.muted, *start, 0.),
-        Media::Failed(_) => (false, ui.muted, 0., 0.),
+        Media::Failed(..) => (false, ui.muted, 0., 0.),
     };
     let picture = match &*m {
-        Media::Failed(why) => div()
+        Media::Failed(why, _) => div()
             .size_full()
             .flex()
             .items_center()
