@@ -97,8 +97,44 @@ fn forward_socket(dir: &Path, host: &str, remote: &str) -> Result<PathBuf, Error
     Ok(local)
 }
 
+/// Our folder for forward sockets, open to us alone: under the runtime folder, or else in the temporary one, which
+/// everyone shares, so there it is named for us and refused when it is someone else's, or a link.
+fn private_dir() -> Result<PathBuf, Error> {
+    let runtime = crate::rex::runtime_dir();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
+        // SAFETY: geteuid(2) only reads, and cannot fail.
+        let me = unsafe { libc::geteuid() };
+        let dir = runtime.map_or_else(
+            || std::env::temp_dir().join(format!("scute-{me}")),
+            |d| d.join("scute"),
+        );
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)?;
+        let found = std::fs::symlink_metadata(&dir)?;
+        if !found.is_dir() || found.uid() != me {
+            return Err(Error::Unreachable(format!(
+                "{} is not our own folder",
+                dir.display()
+            )));
+        }
+        // One made before, or under a loose umask.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        Ok(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        let dir = runtime.unwrap_or_else(std::env::temp_dir).join("scute");
+        std::fs::create_dir_all(&dir)?;
+        Ok(dir)
+    }
+}
+
 /// The local socket that reaches a Rex server at `endpoint`: `unix:///path` as it is, or `ssh://[user@]host` through
-/// the system ssh, which forwards a socket of ours (under `$XDG_RUNTIME_DIR/scute`) to the host's own server
+/// the system ssh, which forwards a socket of ours (in `private_dir`) to the host's own server
 /// socket for as long as the app runs. Tailscale and TCP endpoints aren't reached yet.
 pub fn reach(endpoint: &str, wait_ms: u64) -> Result<PathBuf, Error> {
     if let Some(path) = endpoint.strip_prefix("unix://") {
@@ -127,11 +163,7 @@ pub fn reach(endpoint: &str, wait_ms: u64) -> Result<PathBuf, Error> {
     if remote.is_empty() || !remote.starts_with('/') {
         return Err(Error::Unreachable(format!("no Rex found on {host}")));
     }
-    let dir = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("scute");
-    std::fs::create_dir_all(&dir)?;
+    let dir = private_dir()?;
     let local = forward_socket(&dir, host, &remote)?;
     if local.exists() && listening(&local) {
         return Ok(local);

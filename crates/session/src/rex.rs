@@ -41,8 +41,14 @@ pub fn default_socket() -> Option<PathBuf> {
     if let Ok(s) = std::env::var("REX_SERVER") {
         return Some(PathBuf::from(s.trim_start_matches("unix://")));
     }
-    let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
-    Some(PathBuf::from(dir).join("rex/server.sock"))
+    Some(runtime_dir()?.join("rex/server.sock"))
+}
+
+/// `$XDG_RUNTIME_DIR`; set but empty counts as unset, or paths under it would be relative to where we were started.
+pub(crate) fn runtime_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
 }
 
 /// The runtime every Rex connection of this process runs on.
