@@ -1,7 +1,7 @@
 //! Closed tabs, and what `reopenTab` brings back: for a while (`tabs.keepClosed`) their programs run on, so the tab
 //! comes back as it was; after that, or when programs don't end with their tab, its folders and splits.
 
-use super::{Scute, Tab, session_of};
+use super::{Followed, Scute, Tab, session_of};
 use crate::pane::{Life, TermPane};
 use crate::restore::SavedTab;
 use parallax::gpui::{App, Context, Entity, Task, Window};
@@ -45,7 +45,7 @@ impl Scute {
             rex.change(&close);
             // Off the list now, so its coming back is news even when its leaving was never heard of.
             if let Change::Close(gone) = &close
-                && let Some(wins) = self.followed.get_mut(&session_of(&rex))
+                && let Some(Followed::Shown(wins)) = self.followed.get_mut(&session_of(&rex))
             {
                 wins.retain(|w| w.id != *gone);
             }
@@ -87,7 +87,7 @@ impl Scute {
     }
 
     /// Ends the programs in `panes`, but for one whose session was opened again meanwhile, from the sessions menu.
-    fn end(&self, panes: &[Entity<TermPane>], cx: &mut Context<Self>) {
+    pub(super) fn end(&self, panes: &[Entity<TermPane>], cx: &mut Context<Self>) {
         let shown = |p: &Entity<TermPane>, cx: &App| {
             let at = p.read(cx).at();
             at.is_some()

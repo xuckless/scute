@@ -626,7 +626,7 @@ impl TermPane {
             Seat::Open(pane) => (pane.remote.as_ref()).map(|r| (&*r.at.session, &*r.at.block)),
             Seat::Opening { saved, .. } => match saved {
                 Saved::Shell(_, session, block) => Some((session, block)),
-                Saved::Pane(_) | Saved::Across(_) | Saved::Down(_) => None,
+                Saved::Pane(_) | Saved::Across(_) | Saved::Down(_) | Saved::Whole(..) => None,
             },
         }
     }
@@ -1645,8 +1645,11 @@ impl TermPane {
     /// Plain typing goes on to the input method, which hands back the text (dead keys, compose, IME).
     fn types(&self, k: &Keystroke) -> bool {
         let m = &k.modifiers;
+        // A Mac's Option types characters, accents among them, unless it is set to be Alt.
+        let alt =
+            m.alt && !(cfg!(target_os = "macos") && self.look.ui.keyboard.option_as_alt == "none");
         (k.key_char.as_deref()).is_some_and(|t| !t.chars().any(char::is_control))
-            && !(m.control || m.alt || m.platform)
+            && !(m.control || alt || m.platform)
             && self.term.plain_typing()
     }
 

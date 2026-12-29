@@ -2,10 +2,10 @@
 //! world, its clocks, the film under the frame, the corner's word, and wearing the design again.
 
 use super::frame::{Frame, Part};
-use super::{Closed, Film, Moved, Over, Scute, Shut, TYPING};
+use super::{Closed, Film, Moved, Over, Scute, Shut, TYPING, on_block};
 use crate::live::{self, Live};
 use crate::look::{Look, Room, Screen, room, sized};
-use crate::restore::State;
+use crate::restore::{Saved, State};
 use crate::settings::Open;
 use crate::wallpaper;
 use parallax::gpui::{
@@ -315,8 +315,17 @@ impl Scute {
             (this.tabs, this.followed) = (m.tabs, m.followed);
             m.show
         });
+        let mut whole: HashMap<&String, HashMap<_, _>> = HashMap::new();
         for saved in state.tabs.iter().filter(|_| show.is_none()) {
             this.open_saved(saved, window, cx);
+            if let (Saved::Whole(session, _), Some(t)) = (&saved.panes, this.tabs.last()) {
+                let made = (t.root.panes().into_iter())
+                    .filter_map(|p| Some((p.entity_id(), on_block(&p, cx)?.1)));
+                whole.entry(session).or_default().extend(made);
+            }
+        }
+        for (session, made) in whole {
+            this.follow_again(session.clone(), made, window, cx);
         }
         let launch = crate::args::launch();
         if let Some(id) = show {

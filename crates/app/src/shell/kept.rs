@@ -1,10 +1,10 @@
 //! A Rex session opened whole is Rex's to keep: what a person changes in it here (its sizes, places, names, focus and
 //! zoom) shows at once and is told to Rex, so it is the same wherever the session is open, and after a restart.
 
-use super::{Axis, End, Scute, Split, Tab, session_of};
+use super::{Axis, End, Followed, Scute, Split, Tab, on_block, session_of};
 use crate::pane::TermPane;
 use parallax::gpui::{App, Entity, EntityId};
-use scute_session::{Change, Remote, Window as RexWindow};
+use scute_session::{Change, Remote, Window as RexWindow, default_socket};
 use std::collections::HashMap;
 
 /// The Rex block a pane is on.
@@ -44,8 +44,18 @@ impl Scute {
         let of = |w: &&RexWindow| {
             (w.layout.as_ref()).is_some_and(|l| l.blocks().contains(&r.at.block.as_str()))
         };
-        let w = self.followed.get(&session_of(&r))?.iter().find(of)?;
+        let w = match self.followed.get(&session_of(&r))? {
+            Followed::Asked(_) => None,
+            Followed::Shown(wins) => wins.iter().find(of),
+        }?;
         Some((r, w))
+    }
+
+    /// The session `t` is in, when it is opened whole on this machine's Rex: what the next start follows again.
+    pub(super) fn whole(&self, t: &Tab, cx: &App) -> Option<String> {
+        let (session, _) = on_block(&t.focused, cx)?;
+        let key = (default_socket()?, session);
+        self.followed.contains_key(&key).then_some(key.1)
     }
 
     /// Tells Rex of a change to tab `i`: `change` makes it from the tab and its Rex window.

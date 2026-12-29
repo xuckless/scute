@@ -563,7 +563,9 @@ impl Scute {
                         Saved::Shell(_, session, block) => {
                             me.on_rex(default_socket(), session, On::Block(block.clone()))
                         }
-                        Saved::Pane(_) | Saved::Across(_) | Saved::Down(_) => None,
+                        Saved::Pane(_) | Saved::Across(_) | Saved::Down(_) | Saved::Whole(..) => {
+                            None
+                        }
                     };
                     // Its shell gone (closed, or the computer restarted), a new one starts where it was.
                     let folder = Some(real(dir)).filter(|d| !d.as_os_str().is_empty());
@@ -573,6 +575,7 @@ impl Scute {
                 }
                 Saved::Across(kids) => (Axis::Across, kids),
                 Saved::Down(kids) => (Axis::Down, kids),
+                Saved::Whole(_, panes) => return build(panes, me, window, cx),
             };
             let kids: Vec<(f32, Split)> = kids
                 .iter()
@@ -626,7 +629,15 @@ impl Scute {
             maximized,
             greet: false,
             rail: Some(self.rail_w.into()),
-            tabs: self.tabs.iter().map(|t| self.saved_tab(t, cx)).collect(),
+            tabs: (self.tabs.iter())
+                .map(|t| {
+                    let mut saved = self.saved_tab(t, cx);
+                    if let Some(session) = self.whole(t, cx) {
+                        saved.panes = Saved::Whole(session, saved.panes.into());
+                    }
+                    saved
+                })
+                .collect(),
             active: self.active,
             folders,
         };
