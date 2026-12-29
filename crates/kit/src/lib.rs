@@ -816,7 +816,7 @@ fn mentions(entry: &Value, command: &str) -> bool {
         .contains(&serde_json::to_string(command).unwrap_or_default())
 }
 
-/// Whether the settings' `hooks` is a shape our hook cannot be added to (not an object, or an event
+/// Whether the settings are a shape our hook cannot be added to (they or `hooks` not an object, or an event
 /// that is not a list): setup refuses rather than reports success with no hook installed.
 fn hooks_alien(home: &Path) -> bool {
     let Ok(text) = std::fs::read_to_string(home.join(CLAUDE_SETTINGS)) else {
@@ -825,6 +825,9 @@ fn hooks_alien(home: &Path) -> bool {
     let Ok(settings) = serde_json::from_str::<Value>(&text) else {
         return false;
     };
+    if !settings.is_object() {
+        return true;
+    }
     let Some(hooks) = settings.get("hooks") else {
         return false;
     };
