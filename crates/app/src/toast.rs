@@ -13,7 +13,8 @@ use scute_config::Corner;
 /// What a window's toast is doing. `T` is the timer that takes it away (a test has none).
 #[derive(Debug, PartialEq)]
 pub enum Toast<T> {
-    Quiet,
+    /// Nothing shows; `said` is the last saying that did (0: none), so it never shows again.
+    Quiet { said: u64 },
     /// Showing the words named `word` (`toast.words`); `said` tells this showing from the one before.
     Saying {
         said: u64,
@@ -34,19 +35,26 @@ pub enum Event<T> {
 }
 
 impl<T> Toast<T> {
+    /// The last saying this toast has shown.
+    pub fn said(&self) -> u64 {
+        match self {
+            Toast::Quiet { said } | Toast::Saying { said, .. } => *said,
+        }
+    }
+
     /// Every (toast, event) is a row here; add behaviour as a state, an event or a row.
     pub fn next(self, ev: Event<T>) -> Toast<T> {
         match (self, ev) {
             // A new word takes the place of the one showing, with its own time.
-            (Toast::Quiet | Toast::Saying { .. }, Event::Say { said, word, timer }) => {
+            (Toast::Quiet { .. } | Toast::Saying { .. }, Event::Say { said, word, timer }) => {
                 Toast::Saying { said, word, timer }
             }
-            (Toast::Quiet, Event::Over(_) | Event::Dismiss) => Toast::Quiet,
+            (Toast::Quiet { said }, Event::Over(_) | Event::Dismiss) => Toast::Quiet { said },
             // The timer of a word already replaced must not take the new one away.
             (Toast::Saying { said, word, timer }, Event::Over(over)) if said != over => {
                 Toast::Saying { said, word, timer }
             }
-            (Toast::Saying { .. }, Event::Over(_) | Event::Dismiss) => Toast::Quiet,
+            (Toast::Saying { said, .. }, Event::Over(_) | Event::Dismiss) => Toast::Quiet { said },
         }
     }
 }
@@ -137,6 +145,9 @@ mod tests {
             timer: (),
         }
     }
+    fn quiet(said: u64) -> T {
+        Toast::Quiet { said }
+    }
     fn say(said: u64, word: &str) -> Event<()> {
         Event::Say {
             said,
@@ -150,12 +161,12 @@ mod tests {
         let rows = [
             (
                 "quiet hears a word",
-                T::Quiet,
+                quiet(0),
                 say(1, "copied"),
                 saying(1, "copied"),
             ),
-            ("quiet, a late timer", T::Quiet, Event::Over(1), T::Quiet),
-            ("quiet, a click", T::Quiet, Event::Dismiss, T::Quiet),
+            ("quiet, a late timer", quiet(2), Event::Over(1), quiet(2)),
+            ("quiet, a click", quiet(2), Event::Dismiss, quiet(2)),
             (
                 "a new word takes the place",
                 saying(1, "copied"),
@@ -172,7 +183,7 @@ mod tests {
                 "its time is over",
                 saying(2, "copied"),
                 Event::Over(2),
-                T::Quiet,
+                quiet(2),
             ),
             (
                 "the time of the word before is over",
@@ -180,7 +191,7 @@ mod tests {
                 Event::Over(1),
                 saying(2, "copied"),
             ),
-            ("a click", saying(2, "copied"), Event::Dismiss, T::Quiet),
+            ("a click", saying(2, "copied"), Event::Dismiss, quiet(2)),
         ];
         for (name, from, ev, to) in rows {
             assert_eq!(from.next(ev), to, "{name}");

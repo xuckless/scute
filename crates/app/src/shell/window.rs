@@ -284,7 +284,10 @@ impl Scute {
             _design: cx.observe_global_in::<Live>(window, Self::wear),
             settings: None,
             served_rex: HashMap::new(),
-            toast: crate::toast::Toast::Quiet,
+            // What was said before this window was opened is not news in it.
+            toast: crate::toast::Toast::Quiet {
+                said: cx.try_global::<crate::toast::Said>().map_or(0, |s| s.0),
+            },
         };
         this.watch(window, cx);
         this.keep_time(window, cx);
@@ -461,16 +464,14 @@ impl Scute {
             .map(|p| (p, None));
     }
 
-    /// Shows the last word said anywhere, unless this window already shows that very saying.
+    /// Shows the last word said anywhere, unless this window has shown it.
     fn show_said(&mut self, cx: &mut Context<Self>) {
         // Nothing said yet means no `Said` at all: the window may come to the front before the first word.
         let Some(crate::toast::Said(said, word)) = cx.try_global::<crate::toast::Said>() else {
             return;
         };
         let (said, word) = (*said, word.clone());
-        if said == 0
-            || matches!(&self.toast, crate::toast::Toast::Saying { said: shown, .. } if *shown == said)
-        {
+        if said <= self.toast.said() {
             return;
         }
         let wait = std::time::Duration::from_millis(self.look.ui.toast.ms);
@@ -478,14 +479,12 @@ impl Scute {
             cx.background_executor().timer(wait).await;
             let _ = this.update(cx, |s, cx| s.toasted(crate::toast::Event::Over(said), cx));
         });
-        self.toast = std::mem::replace(&mut self.toast, crate::toast::Toast::Quiet)
-            .next(crate::toast::Event::Say { said, word, timer });
-        cx.notify();
+        self.toasted(crate::toast::Event::Say { said, word, timer }, cx);
     }
 
     /// The one place the toast changes.
     pub(super) fn toasted(&mut self, ev: crate::toast::Event<Task<()>>, cx: &mut Context<Self>) {
-        let toast = std::mem::replace(&mut self.toast, crate::toast::Toast::Quiet);
+        let toast = std::mem::replace(&mut self.toast, crate::toast::Toast::Quiet { said: 0 });
         self.toast = toast.next(ev);
         cx.notify();
     }
