@@ -1499,12 +1499,23 @@ pub struct Tabs {
     /// The answer that keeps it.
     pub keep: String,
 }
-/// One pane header button: its icon, the action it runs on its pane, and its label.
+/// Which tabs a pane header button is in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum When {
+    #[default]
+    Always,
+    /// Only a tab of more than one pane, a zoomed one included.
+    Split,
+}
+/// One pane header button: its icon, the action it runs on its pane, its label, and when it is there.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PaneButton {
     pub icon: String,
     pub act: String,
     pub label: String,
+    #[serde(default)]
+    pub when: When,
 }
 /// A terminal pane on its sheet. Sizes in grid units unless marked px.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
