@@ -250,7 +250,8 @@ fn main() {
     let asked = flag_in(&argv, "rows")
         .and_then(|v| v.parse::<f64>().ok())
         .filter(|v| v.is_finite());
-    let rows_given = number(cmd, &argv, "rows");
+    // A picture, film or page names no `rows` flag, and still takes the one typed.
+    let rows_given = number(cmd, &argv, "rows").or(asked);
     let in_scute = IN_SCUTE.iter().any(|(var, want)| {
         std::env::var(var).is_ok_and(|v| want.is_none_or(|w| v.eq_ignore_ascii_case(w)))
     });
