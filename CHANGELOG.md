@@ -43,6 +43,7 @@ and the project follows [Semantic Versioning](https://semver.org/).
 - The scrollback kept only a few hundred rows, whatever `scroll.scrollback` said. It now keeps about that many (10,000
   as shipped); `scroll.scrollbackBytes` at 0 is no limit in bytes.
 - On a Mac, Scute never found Rex, and ran every shell without it; nor did it when started from a Rex pane.
+- Inspect layout opened an empty panel.
 - A picture or film shown in the line of a pane narrower than it lost its right side.
 - On a Mac, the first prompt of a zsh tab said a command had failed before any had run.
 - A shell outside Rex no longer takes itself for the Rex pane Scute was started from.

@@ -9,8 +9,8 @@ use crate::restore::State;
 use crate::settings::Open;
 use crate::wallpaper;
 use parallax::gpui::{
-    App, AppContext, Bounds, Context, Task, Window, WindowBackgroundAppearance, WindowBounds,
-    WindowOptions, px, size,
+    App, AppContext, Bounds, Context, KeyBinding, NoAction, Task, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowOptions, px, size,
 };
 use parallax::prelude::*;
 use parallax::widgets::Root;
@@ -99,6 +99,9 @@ pub fn fonts(cx: &mut App) {
 
 pub fn open(cx: &mut App) {
     fonts(cx);
+    parallax::widgets::init(cx);
+    // The widgets walk the focus with these; in a terminal they are the program's.
+    cx.bind_keys(["tab", "shift-tab"].map(|k| KeyBinding::new(k, NoAction, Some("Terminal"))));
     parallax_system::init(cx);
     // The prompt marks a shell Scute doesn't start (Rex's) sources from the owner's .zshrc.
     install_zsh();
