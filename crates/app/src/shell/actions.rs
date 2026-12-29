@@ -1,7 +1,7 @@
 //! Every app action by name (`ACTIONS`), the bar's menus by name (`MENUS`) and the keys that work only while typing
 //! (`TYPING`): the tables keys, menus, the palette and Rex run actions from.
 
-use super::{Ask, Axis, End, Menu, Over, Scute, Shut, next_theme, window_for};
+use super::{Ask, Axis, End, Menu, Over, Scute, Shut, next_theme, session_of, window_for};
 use crate::live;
 use crate::palette::Step;
 use crate::restore::State;
@@ -116,10 +116,12 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
         let r = s.focused(w, cx).and_then(|p| p.read(cx).remote().cloned());
         if let Some(r) = r {
             let label = (s.rex.iter())
+                .filter(|(link, _)| link.socket() == r.link.socket())
+                .flat_map(|(_, rows)| rows)
                 .find(|x| x.id == r.at.session)
                 .map(|x| x.label.clone());
             s.ask(
-                Ask::RenameSession(r.at.session),
+                Ask::RenameSession(session_of(&r)),
                 &label.unwrap_or_default(),
                 w,
                 cx,
@@ -175,10 +177,9 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
         }
     }),
     ("endSession", "Delete this session", "x", |s, w, cx| {
-        let on = (s.tabs.get(s.active))
-            .and_then(|t| t.focused.read(cx).remote().map(|r| r.at.session.clone()));
+        let on = (s.tabs.get(s.active)).and_then(|t| t.focused.read(cx).remote().cloned());
         match on {
-            Some(id) => s.end_session(id, w, cx),
+            Some(r) => s.end_session(r.link, r.at.session, w, cx),
             None => s.close_tab(s.active, w, cx),
         }
     }),

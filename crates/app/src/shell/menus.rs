@@ -1,14 +1,16 @@
 //! What is open over the window and how it changes (`Scute::open`), the rows of each menu, and what a picked row
 //! does.
 
-use super::{ACTIONS, Ask, Axis, End, Held, Menu, Over, Pick, Scute, Shut, Tab, state_of};
+use super::{
+    ACTIONS, Ask, Axis, End, Held, Menu, Over, Pick, RexSession, Scute, Shut, Tab, state_of,
+};
 use crate::live;
 use crate::look::caps;
 use crate::menu::{Row, Tail};
 use crate::programs::glyph;
 use parallax::gpui::{App, Context, Pixels, Point, SharedString, Window, point, px};
 use scute_config::Host;
-use scute_session::{SessionRow, default_socket, reach, rex_installed, start_rex};
+use scute_session::{Link, SessionRow, reach, rex_installed, start_rex};
 
 /// Rex's item pictures we draw with our own icons; the rest go without.
 const PROMPT_ICONS: [&str; 5] = ["terminal", "globe", "branch", "code", "package"];
@@ -154,11 +156,15 @@ impl Scute {
         let field =
             matches!(asking, Ask::Filter | Ask::AddHost).then(|| Row::Field(typed.clone().into()));
         let error = error.clone().map(|e| Row::Head(e.into()));
-        let sessions = (self.rex.iter().enumerate())
+        let listed = self.rex.as_ref().map(|(link, _)| link.socket());
+        let sessions = (self.rows().iter().enumerate())
             .filter(|(_, x)| shown(&x.label))
-            .map(|(i, x)| self.session_row(i, x, open));
-        let hosts = (self.look.ui.rex.hosts.iter().enumerate())
-            .flat_map(|(h, host)| self.host_rows(h, host, &shown, open));
+            .map(|(i, x)| {
+                let on = (open.iter()).any(|(s, id)| Some(s.as_path()) == listed && *id == x.id);
+                self.session_row(i, x, on)
+            });
+        let hosts = (self.look.ui.rex.hosts.iter())
+            .flat_map(|host| self.host_rows(host, &shown, open));
         // Without Rex here: start it when it is installed, else say sessions run here.
         let missing = (!on_rex && self.server(cx).is_none()).then(|| match rex_installed() {
             true => row(&w.start, false, String::new(), Pick::StartRex),
@@ -193,8 +199,11 @@ impl Scute {
 
     /// Session `x` of this server's, the `i`th: its keys, its small menu and its cross; its name in a field while it
     /// is being renamed.
-    fn session_row(&self, i: usize, x: &SessionRow, open: &[String]) -> Row<Pick> {
-        if let Some(field) = self.renaming(&Ask::RenameSession(x.id.clone())) {
+    fn session_row(&self, i: usize, x: &SessionRow, open: bool) -> Row<Pick> {
+        let of_server = self.rex.as_ref().map(|(link, _)| link.socket().to_owned());
+        if let Some(socket) = of_server
+            && let Some(field) = self.renaming(&Ask::RenameSession((socket, x.id.clone())))
+        {
             return field;
         }
         let w = &self.look.ui.rex.words;
@@ -204,7 +213,7 @@ impl Scute {
         Row::With(
             Box::new(row(
                 &x.label,
-                open.contains(&x.id),
+                open,
                 keys,
                 Pick::Session(x.id.clone()),
             )),
@@ -219,22 +228,28 @@ impl Scute {
         )
     }
 
-    /// Machine `h` from `ui.json` `rex.hosts`: its name (with its small menu), whether it is still being reached, the
+    /// A machine from `ui.json` `rex.hosts`: its name (with its small menu), whether it is still being reached, the
     /// sessions it has that `shown` lets through, and a new one there.
     fn host_rows(
         &self,
-        h: usize,
         host: &Host,
         shown: &dyn Fn(&str) -> bool,
-        open: &[String],
+        open: &[RexSession],
     ) -> Vec<Row<Pick>> {
         let w = &self.look.ui.rex.words;
-        let list = self.host_sessions.get(&h);
+        let at = &host.endpoint;
+        let list = self.host_sessions.get(at);
         let reaching = matches!(list, Some(None)).then(|| Row::Head(w.reaching.clone().into()));
-        let theirs = list.cloned().flatten().unwrap_or_default();
-        let of = Held::Host(h);
-        let remove = row(&w.remove, false, String::new(), Pick::RemoveHost(h));
-        let named = self.renaming(&Ask::RenameHost(h)).unwrap_or_else(|| {
+        let (socket, theirs) = list.cloned().flatten().unwrap_or_default();
+        let of = Held::Host(at.clone());
+        let remove = row(
+            &w.remove,
+            false,
+            String::new(),
+            Pick::RemoveHost(at.clone()),
+        );
+        let renaming = self.renaming(&Ask::RenameHost(at.clone()));
+        let named = renaming.unwrap_or_else(|| {
             Row::With(
                 Box::new(row(
                     &host.label,
@@ -252,18 +267,23 @@ impl Scute {
         std::iter::once(named)
             .chain(reaching)
             .chain(
-                (theirs.into_iter().enumerate())
-                    .filter(|(_, x)| shown(&x.label))
-                    .map(move |(_, x)| {
+                (theirs.into_iter())
+                    .filter(|x| shown(&x.label))
+                    .map(move |x| {
                         row(
                             &x.label,
-                            open.contains(&x.id),
+                            open.iter().any(|(s, id)| *s == socket && *id == x.id),
                             String::new(),
-                            Pick::Host(h, Some(x.id.clone())),
+                            Pick::Host(at.clone(), Some(x.id.clone())),
                         )
                     }),
             )
-            .chain([row(&w.new_here, false, String::new(), Pick::Host(h, None))])
+            .chain([row(
+                &w.new_here,
+                false,
+                String::new(),
+                Pick::Host(at.clone(), None),
+            )])
             .collect()
     }
 
@@ -511,8 +531,10 @@ impl Scute {
                 return cx.notify();
             }
             Pick::EndSession(id) => {
-                if self.rex.iter().any(|x| x.id == id) {
-                    self.end_session(id, window, cx);
+                if let Some((link, rows)) = &self.rex
+                    && rows.iter().any(|x| x.id == id)
+                {
+                    self.end_session(link.clone(), id, window, cx);
                 }
                 return;
             }
@@ -522,10 +544,10 @@ impl Scute {
                 }
                 return cx.notify();
             }
-            Pick::RemoveHost(h) => {
+            Pick::RemoveHost(at) => {
                 let mut hosts = self.look.ui.rex.hosts.clone();
-                if h < hosts.len() {
-                    hosts.remove(h);
+                if let Some(i) = hosts.iter().position(|h| h.endpoint == at) {
+                    hosts.remove(i);
                     let v = serde_json::to_value(hosts).unwrap_or_default();
                     let failed = live::set(cx, "ui/rex/hosts", v).err();
                     self.host_sessions.clear();
@@ -588,13 +610,18 @@ impl Scute {
             | Pick::Reply(_) => {}
             Pick::RenameHeld => match held {
                 Some(Held::Session(id)) => {
-                    if let Some(x) = self.rex.iter().find(|x| x.id == id).cloned() {
-                        self.ask(Ask::RenameSession(x.id), &x.label, window, cx)
+                    let row = (self.rex.iter())
+                        .flat_map(|(link, rows)| rows.iter().map(move |x| (link, x)))
+                        .find(|(_, x)| x.id == id)
+                        .map(|(link, x)| (link.socket().to_owned(), x.label.clone()));
+                    if let Some((socket, label)) = row {
+                        self.ask(Ask::RenameSession((socket, id)), &label, window, cx)
                     }
                 }
-                Some(Held::Host(h)) => {
-                    let label = self.look.ui.rex.hosts.get(h).map(|x| x.label.clone());
-                    self.ask(Ask::RenameHost(h), &label.unwrap_or_default(), window, cx)
+                Some(Held::Host(at)) => {
+                    let hosts = &self.look.ui.rex.hosts;
+                    let label = (hosts.iter().find(|h| h.endpoint == at)).map(|h| h.label.clone());
+                    self.ask(Ask::RenameHost(at), &label.unwrap_or_default(), window, cx)
                 }
                 None => {}
             },
@@ -637,19 +664,10 @@ impl Scute {
                 self.select(i, window, cx)
             }
             Pick::Session(id) => {
-                if !self.rex.iter().any(|s| s.id == id) {
-                    return;
-                }
-                let shown = self.tabs.iter().position(|t| {
-                    t.root
-                        .panes()
-                        .iter()
-                        .any(|p| p.read(cx).at().is_some_and(|(session, _)| session == id))
-                });
-                match (shown, default_socket()) {
-                    (Some(t), _) => self.select(t, window, cx),
-                    (None, Some(socket)) => self.open_session(socket, id, window, cx),
-                    (None, None) => {}
+                if let Some((link, rows)) = &self.rex
+                    && rows.iter().any(|s| s.id == id)
+                {
+                    self.open_session(link.clone(), id, window, cx)
                 }
             }
             Pick::StartRex => {
@@ -667,24 +685,28 @@ impl Scute {
                 })
                 .detach();
             }
-            Pick::Host(h, which) => {
-                let Some(host) = self.look.ui.rex.hosts.get(h).cloned() else {
+            Pick::Host(at, which) => {
+                let hosts = &self.look.ui.rex.hosts;
+                let Some(host) = hosts.iter().find(|h| h.endpoint == at).cloned() else {
                     return;
                 };
-                let name = which.unwrap_or_default();
-                let wait = self.look.ui.rex.connect_ms;
+                let tuning = self.tuning();
                 cx.spawn_in(window, async move |this, cx| {
                     let found = cx
                         .background_executor()
-                        .spawn(async move { reach(&host.endpoint, wait) })
+                        .spawn(async move {
+                            let socket = reach(&host.endpoint, tuning.connect_ms)?;
+                            Link::get(&socket, &tuning)
+                        })
                         .await;
-                    match found {
-                        Ok(socket) => {
-                            let at = Some((socket, name, None));
-                            let _ = this.update_in(cx, |s, window, cx| s.new_tab(at, window, cx));
+                    let _ = this.update_in(cx, |s, window, cx| match (found, which) {
+                        (Ok(link), Some(id)) => s.open_session(link, id, window, cx),
+                        (Ok(link), None) => {
+                            let at = (link.socket().to_owned(), String::new(), None);
+                            s.new_tab(Some(at), window, cx)
                         }
-                        Err(e) => log::warn!("{}: {e}", host.label),
-                    }
+                        (Err(e), _) => log::warn!("{}: {e}", host.label),
+                    });
                 })
                 .detach();
             }

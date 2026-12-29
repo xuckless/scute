@@ -267,7 +267,7 @@ impl Scute {
             known: HashMap::new(),
             title: String::new(),
             recent: Vec::new(),
-            rex: Vec::new(),
+            rex: None,
             flavors: Vec::new(),
             launch: None,
             host_sessions: HashMap::new(),

@@ -4,6 +4,7 @@
 
 use super::{
     ACTIONS, Axis, Drag, Known, Over, Pick, SESSION, Scute, Shut, Split, Spot, TYPING, Tab,
+    session_of,
 };
 use crate::live;
 use crate::look::caps;
@@ -1025,7 +1026,7 @@ impl Scute {
     /// opened whole takes the session's other tabs with it: one window follows a session.
     pub(super) fn move_to_window(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let session = |t: &Tab, cx: &App| {
-            (t.root.panes().first()).and_then(|p| p.read(cx).at().map(|(s, _)| s.to_owned()))
+            (t.root.panes().first()).and_then(|p| p.read(cx).remote().map(session_of))
         };
         let Some(tab) = self.tabs.get(i) else {
             return;

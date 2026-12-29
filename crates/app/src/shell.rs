@@ -34,7 +34,7 @@ use parallax::gpui::{
 use parallax::gpui::{Image, RenderImage};
 use scute_config::{Chord, Side};
 use scute_session::{
-    Backend, Flavor, Link, New, On, SessionRow, Window as RexWindow, default_socket,
+    Backend, Flavor, Link, New, On, Remote, SessionRow, Window as RexWindow, default_socket,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -44,6 +44,24 @@ use std::sync::Arc;
 
 /// The label of a Rex session of ours; the next ones are `scute-2`, `scute-3`...
 const SESSION: &str = "scute";
+
+/// A session on one server: its socket and its id, as two servers number theirs alike.
+type RexSession = (PathBuf, String);
+
+/// The session a remote pane is in.
+fn session_of(r: &Remote) -> RexSession {
+    (r.link.socket().to_owned(), r.at.session.clone())
+}
+
+/// The session id and block a pane is on, or is still opening on.
+fn on_block(pane: &Entity<TermPane>, cx: &App) -> Option<(String, String)> {
+    let p = pane.read(cx);
+    let own = |(s, b): (&str, &str)| (s.to_owned(), b.to_owned());
+    p.at().map(own).or_else(|| match p.opening()? {
+        Saved::Shell(_, s, b) => Some((s.clone(), b.clone())),
+        Saved::Pane(_) | Saved::Across(_) | Saved::Down(_) => None,
+    })
+}
 
 /// How a run of splits lays its panes: side by side, or one above the other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,7 +208,7 @@ struct Tab {
 /// Tabs leaving one window for another, with the sessions followed through them and the one to show.
 struct Moved {
     tabs: Vec<Tab>,
-    followed: HashMap<String, Vec<RexWindow>>,
+    followed: HashMap<RexSession, Vec<RexWindow>>,
     show: u64,
 }
 
@@ -321,16 +339,18 @@ pub struct Scute {
     title: String,
     /// Actions run from the palette, newest first.
     recent: Vec<&'static str>,
-    /// The sessions on the Rex server, read again each time the sessions menu opens.
-    rex: Vec<SessionRow>,
+    /// The sessions on the Rex server, with the link they were read through; read again each time the sessions menu
+    /// opens.
+    rex: Option<(Link, Vec<SessionRow>)>,
     /// What the active pane's Rex can make, as last asked (`new_block`).
     flavors: Vec<Flavor>,
-    /// Each listed machine's sessions, by its place in `ui.json` `rex.hosts`; `None` while it is being reached.
-    host_sessions: HashMap<usize, Option<Vec<SessionRow>>>,
+    /// Each listed machine's sessions and the socket they were read through, by its endpoint in `ui.json`
+    /// `rex.hosts`; `None` while it is being reached.
+    host_sessions: HashMap<String, Option<(PathBuf, Vec<SessionRow>)>>,
     /// A folder or program to start with (the command line's, or a file for skink), until the next tab takes it.
     launch: Option<crate::args::Launch>,
     /// The windows of each Rex session opened whole, as last shown, to follow changes made elsewhere.
-    followed: HashMap<String, Vec<RexWindow>>,
+    followed: HashMap<RexSession, Vec<RexWindow>>,
     /// The frame's material, once registered, and the source it was registered from (`Look::frame_shader`);
     /// `None` draws the frame colour.
     frame_shader: Option<ShaderId>,
@@ -386,8 +406,8 @@ enum Menu {
     Prompt,
 }
 
-/// What a menu row does when picked. Rows over a list that refreshes while the menu is open (tabs, Rex sessions) carry
-/// ids, resolved when picked (gone: nothing happens). `Theme`, `Type`, `Folder`, `Cd`, `Host`'s machine and `Reply` index
+/// What a menu row does when picked. Rows over a list that refreshes while the menu is open (tabs, Rex sessions,
+/// machines) carry ids, resolved when picked (gone: nothing happens). `Theme`, `Type`, `Folder`, `Cd` and `Reply` index
 /// lists that only the menu's own picks change (or that are fixed for the menu's life), so their places hold.
 #[derive(Clone)]
 enum Pick {
@@ -414,8 +434,8 @@ enum Pick {
     Block(String),
     /// A session on the Rex server, by its id.
     Session(String),
-    /// A new session on a machine from `ui.json` `rex.hosts`, or (`Some`) one of its sessions, by id.
-    Host(usize, Option<String>),
+    /// A new session on a machine from `ui.json` `rex.hosts` (by endpoint), or (`Some`) one of its sessions, by id.
+    Host(String, Option<String>),
     /// Starts this machine's Rex server.
     StartRex,
     /// A right click on a session or machine, or a choice about it.
@@ -423,7 +443,7 @@ enum Pick {
     /// Closes the tab with this id from the activity menu, which stays open for the next.
     CloseHere(u64),
     RenameHeld,
-    RemoveHost(usize),
+    RemoveHost(String),
     /// Ends the Rex session with this id.
     EndSession(String),
     /// An item of Rex's question, by its place.
@@ -437,9 +457,9 @@ enum Ask {
     Filter,
     /// Adds a machine (`user@host`), once it answers.
     AddHost,
-    RenameSession(String),
-    /// Renames a machine, by its place in `ui.json` `rex.hosts`.
-    RenameHost(usize),
+    RenameSession(RexSession),
+    /// Renames a machine, by its endpoint in `ui.json` `rex.hosts`.
+    RenameHost(String),
 }
 
 /// What a right click in the sessions menu is about.
@@ -447,8 +467,8 @@ enum Ask {
 enum Held {
     /// A session of this server's, by its id.
     Session(String),
-    /// A machine, by its place in `ui.json` `rex.hosts`.
-    Host(usize),
+    /// A machine, by its endpoint in `ui.json` `rex.hosts`.
+    Host(String),
 }
 
 impl Scute {
@@ -739,7 +759,7 @@ impl Scute {
     /// and come back as its view changes, so the session is the same wherever it is opened next.
     fn followed_remote(&self, window: &Window, cx: &App) -> Option<scute_session::Remote> {
         let r = self.focused(window, cx)?.read(cx).remote()?.clone();
-        self.followed.contains_key(&r.at.session).then_some(r)
+        self.followed.contains_key(&session_of(&r)).then_some(r)
     }
 
     /// Sends a change to Rex without waiting for it; a failure is logged.

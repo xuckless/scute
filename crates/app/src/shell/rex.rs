@@ -1,13 +1,13 @@
 //! The window and Rex: serving Rex our actions and its questions, sessions opened whole and followed, the sessions
 //! menu's field, and the client's pacing.
 
-use super::{ACTIONS, Ask, Axis, Over, Pick, Scute, Split, Tab};
+use super::{ACTIONS, Ask, Axis, Over, Pick, RexSession, Scute, Split, Tab, on_block, session_of};
 use crate::field::{Field, FieldEvent};
 use crate::live;
 use crate::pane::TermPane;
 use parallax::gpui::{App, AppContext, AsyncWindowContext, Context, Entity, WeakEntity, Window};
 use scute_session::{
-    Layout, Link, Tuning, Window as RexWindow, default_socket, host_of, reach, windows,
+    Layout, Link, SessionRow, Tuning, Window as RexWindow, default_socket, host_of, reach, windows,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -85,18 +85,25 @@ async fn open_for_rex(
 }
 
 impl Scute {
-    /// Ends the session `id` and everything in it; its tabs close as Rex says it is gone (`PaneEvent::Ended`).
-    pub(super) fn end_session(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let link = (self.tabs.iter().flat_map(|t| t.root.panes()))
-            .find_map(|p| p.read(cx).remote().map(|r| r.link.clone()));
-        let Some(link) = link else {
-            return;
-        };
-        self.rex.retain(|x| x.id != id);
+    /// Ends the session `id` on `link`'s server and everything in it; its tabs close as Rex says it is gone
+    /// (`PaneEvent::Ended`).
+    pub(super) fn end_session(
+        &mut self,
+        link: Link,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((listed, rows)) = &mut self.rex
+            && listed.socket() == link.socket()
+        {
+            rows.retain(|x| x.id != id);
+        }
         // Ending what the last tab shows leaves a new session behind it, not a closed window.
+        let of = (link.socket().to_owned(), id.clone());
         let on_it = |t: &Tab| {
             (t.root.panes().iter())
-                .any(|p| (p.read(cx).at()).is_some_and(|(session, _)| session == id))
+                .any(|p| p.read(cx).remote().is_some_and(|r| session_of(r) == of))
         };
         if self.tabs.iter().all(on_it) {
             let at = self.server(cx).map(|k| (k, String::new(), None));
@@ -281,32 +288,47 @@ impl Scute {
         self.open(over, window, cx)
     }
 
-    /// A Rex session made elsewhere, whole: a tab for each of its windows, with its splits and blocks.
+    /// A Rex session made elsewhere, whole: a tab for each of its windows, with its splits and blocks, the one Rex has
+    /// active on show. One already in a tab is gone to; one that is gone says so in the sessions menu.
     pub(super) fn open_session(
         &mut self,
-        socket: PathBuf,
+        link: Link,
         id: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let link = (self.tabs.iter().flat_map(|t| t.root.panes()))
-            .find_map(|p| p.read(cx).remote().map(|r| r.link.clone()));
-        let Some(link) = link else {
-            return self.new_tab(Some((socket, id, None)), window, cx);
-        };
+        let socket = link.socket().to_owned();
+        let shown = self.tabs.iter().position(|t| {
+            (t.root.panes().iter())
+                .any(|p| (p.read(cx).remote()).is_some_and(|r| {
+                    r.link.socket() == socket && r.at.session == id
+                }))
+        });
+        if let Some(i) = shown {
+            return self.select(i, window, cx);
+        }
         cx.spawn_in(window, async move |this, cx| {
-            let wins = link
-                .attach(&id)
-                .await
-                .map(|v| windows(&v))
-                .unwrap_or_default();
+            let view = link.attach(&id).await;
             let _ = this.update_in(cx, |s, window, cx| {
+                let view = match view {
+                    Ok(view) => view,
+                    Err(e) => {
+                        s.ask(Ask::Filter, "", window, cx);
+                        return s.fail(Some(e.to_string()));
+                    }
+                };
+                let wins = windows(&view);
+                // Rex's active window, by its place among those that get a tab.
+                let active = (wins.iter().filter(|w| w.layout.is_some()))
+                    .position(|w| view["active_window_id"] == w.id.as_str())
+                    .unwrap_or_default();
                 let first = s.tabs.len();
-                s.followed.insert(id.clone(), wins.clone());
+                s.followed
+                    .insert((socket.clone(), id.clone()), wins.clone());
                 let tabs = s.tabs_of(&socket, &id, wins, &mut HashMap::new(), window, cx);
                 s.tabs.extend(tabs);
                 match s.tabs.len() > first {
-                    true => s.select(first, window, cx),
+                    true => s.select((first + active).min(s.tabs.len() - 1), window, cx),
                     false => s.new_tab(Some((socket, id, None)), window, cx),
                 }
             });
@@ -334,8 +356,8 @@ impl Scute {
             let panes = root.panes();
             let focused = (panes.iter())
                 .find(|p| {
-                    let at = p.read(cx).at().map(|(_, block)| block);
-                    at.is_some() && at == w.focused.as_deref()
+                    let at = on_block(p, cx).map(|(_, block)| block);
+                    at.is_some() && at == w.focused
                 })
                 .or(panes.first())
                 .cloned();
@@ -365,12 +387,16 @@ impl Scute {
         cx: &mut Context<Self>,
     ) {
         let wins = windows(view);
-        if self.followed.get(session).is_none_or(|w| *w == wins) {
+        let key = (socket.to_owned(), session.to_owned());
+        if self.followed.get(&key).is_none_or(|w| *w == wins) {
             return;
         }
-        self.followed.insert(session.to_owned(), wins.clone());
+        self.followed.insert(key, wins.clone());
         let of_session = |t: &Tab, cx: &App| {
-            (t.root.panes().iter()).all(|p| p.read(cx).at().is_some_and(|(s, _)| s == session))
+            (t.root.panes().iter()).all(|p| {
+                on_block(p, cx).is_some_and(|(s, _)| s == session)
+                    && (p.read(cx).remote()).is_none_or(|r| r.link.socket() == socket)
+            })
         };
         let Some(first) = self.tabs.iter().position(|t| of_session(t, cx)) else {
             return;
@@ -382,7 +408,7 @@ impl Scute {
         self.tabs = rest;
         let mut keep: HashMap<String, Entity<TermPane>> = (old.iter())
             .flat_map(|t| t.root.panes())
-            .filter_map(|p| Some((p.read(cx).at()?.1.to_owned(), p.clone())))
+            .filter_map(|p| Some((on_block(&p, cx)?.1, p.clone())))
             .collect();
         let mut tabs = self.tabs_of(socket, session, wins, &mut keep, window, cx);
         // A window that was here is the same tab laid out again: it keeps its number and its silence.
@@ -536,40 +562,89 @@ impl Scute {
             held: None,
         };
         self.open(over, window, cx);
-        let link = (self.tabs.iter().flat_map(|t| t.root.panes()))
-            .find_map(|p| p.read(cx).remote().map(|r| r.link.clone()));
-        if let Some(link) = link {
-            cx.spawn(async move |this, cx| {
-                if let Ok(rows) = link.sessions().await {
-                    let _ = this.update(cx, |s, cx| {
-                        s.rex = rows;
-                        cx.notify()
-                    });
-                }
-            })
-            .detach();
-        }
+        self.list_sessions(cx);
         let (hosts, tuning) = (self.look.ui.rex.hosts.clone(), self.tuning());
-        for (h, host) in hosts.into_iter().enumerate() {
-            self.host_sessions.entry(h).or_insert(None);
+        for host in hosts {
+            self.host_sessions
+                .entry(host.endpoint.clone())
+                .or_insert(None);
             let tuning = tuning.clone();
             cx.spawn(async move |this, cx| {
-                let rows = cx
+                let endpoint = host.endpoint.clone();
+                let read = cx
                     .background_executor()
                     .spawn(async move {
                         let socket = reach(&host.endpoint, tuning.connect_ms).ok()?;
                         let link = Link::get(&socket, &tuning).ok()?;
-                        link.sessions().await.ok()
+                        let rows = link.sessions().await.ok()?;
+                        Some((socket, rows))
                     })
                     .await;
                 let _ = this.update(cx, |s, cx| {
-                    s.host_sessions.insert(h, Some(rows.unwrap_or_default()));
+                    s.host_sessions
+                        .insert(endpoint, Some(read.unwrap_or_default()));
                     cx.notify()
                 });
             })
             .detach();
         }
         cx.notify()
+    }
+
+    /// Reads the sessions of the server this window uses (`server`), dropping the rows of any other.
+    fn list_sessions(&mut self, cx: &mut Context<Self>) {
+        let server = self.server(cx);
+        if self.rex.as_ref().map(|(link, _)| link.socket()) != server.as_deref() {
+            self.rex = None;
+        }
+        let Some(socket) = server else {
+            return;
+        };
+        let tuning = self.tuning();
+        cx.spawn(async move |this, cx| {
+            // Connecting waits, so it is done off the window's thread.
+            let link = cx
+                .background_executor()
+                .spawn(async move { Link::get(&socket, &tuning) })
+                .await;
+            let Ok(link) = link else {
+                return;
+            };
+            let Ok(rows) = link.sessions().await else {
+                return;
+            };
+            let _ = this.update(cx, |s, cx| {
+                // A rename asked for before its row was read starts from the name once it is.
+                if let Over::Sessions {
+                    ask: Ask::RenameSession((socket, id)),
+                    field,
+                    ..
+                } = &s.over
+                    && socket == link.socket()
+                    && field.read(cx).text().is_empty()
+                    && let Some(x) = rows.iter().find(|x| x.id == *id)
+                {
+                    let (field, label) = (field.clone(), x.label.clone());
+                    field.update(cx, |f, cx| f.set_text(&label, cx));
+                }
+                s.rex = Some((link, rows));
+                cx.notify()
+            });
+        })
+        .detach();
+    }
+
+    /// The link to the server at `socket`, from a pane of this window or the sessions list.
+    fn link_to(&self, socket: &Path, cx: &App) -> Option<Link> {
+        (self.tabs.iter().flat_map(|t| t.root.panes()))
+            .filter_map(|p| p.read(cx).remote().map(|r| r.link.clone()))
+            .chain(self.rex.iter().map(|(link, _)| link.clone()))
+            .find(|link| link.socket() == socket)
+    }
+
+    /// The listed sessions of this window's server.
+    pub(super) fn rows(&self) -> &[SessionRow] {
+        self.rex.as_ref().map_or(&[], |(_, rows)| rows)
     }
 
     /// Enter in the sessions menu's field, by what it is asking.
@@ -586,7 +661,7 @@ impl Scute {
         };
         match ask {
             Ask::Filter => {
-                let hit = (self.rex.iter())
+                let hit = (self.rows().iter())
                     .find(|x| x.label.to_lowercase().contains(&text.to_lowercase()))
                     .map(|x| x.id.clone());
                 self.open(Over::None, window, cx);
@@ -628,20 +703,22 @@ impl Scute {
                 })
                 .detach();
             }
-            Ask::RenameSession(id) => {
-                let link = (self.tabs.iter().flat_map(|t| t.root.panes()))
-                    .find_map(|p| p.read(cx).remote().map(|r| r.link.clone()));
-                if let Some(link) = link {
-                    if let Some(x) = self.rex.iter_mut().find(|x| x.id == id) {
+            Ask::RenameSession((socket, id)) => {
+                // An empty field renames nothing.
+                if let Some(link) = self.link_to(&socket, cx).filter(|_| !text.is_empty()) {
+                    if let Some((listed, rows)) = &mut self.rex
+                        && listed.socket() == socket
+                        && let Some(x) = rows.iter_mut().find(|x| x.id == id)
+                    {
                         x.label = text.clone();
                     }
                     Self::tell_rex(async move { link.rename(&id, &text).await }, cx);
                 }
                 self.renamed(window, cx);
             }
-            Ask::RenameHost(h) => {
+            Ask::RenameHost(endpoint) => {
                 let mut hosts = hosts;
-                if let Some(host) = hosts.get_mut(h) {
+                if let Some(host) = hosts.iter_mut().find(|h| h.endpoint == endpoint) {
                     host.label = text;
                 }
                 let failed = set_hosts(hosts, cx).err();
@@ -654,7 +731,7 @@ impl Scute {
 
     /// Opens session `i` of this server's (`session1`..`session9`).
     pub(super) fn go_session(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.rex.get(i).map(|x| x.id.clone()) {
+        if let Some(id) = self.rows().get(i).map(|x| x.id.clone()) {
             self.pick(Pick::Session(id), window, cx)
         }
     }
@@ -672,11 +749,11 @@ impl Scute {
         }
     }
 
-    /// The ids of the Rex sessions shown in this window's tabs.
-    pub(super) fn open_sessions(&self, cx: &App) -> Vec<String> {
+    /// The Rex sessions shown in this window's tabs.
+    pub(super) fn open_sessions(&self, cx: &App) -> Vec<RexSession> {
         let panes = self.tabs.iter().flat_map(|t| t.root.panes());
         panes
-            .filter_map(|p| p.read(cx).at().map(|(session, _)| session.to_owned()))
+            .filter_map(|p| p.read(cx).remote().map(session_of))
             .collect()
     }
 }
