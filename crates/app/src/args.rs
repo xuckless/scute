@@ -117,10 +117,7 @@ mod tests {
             (&["-e"], Err("-e needs a program to run".into())),
             (&["--nope"], Err("I don't know the option --nope".into())),
             (&["a", "b"], Err("one folder at a time, not b".into())),
-            (
-                &["a", "--", "b"],
-                Err("one folder at a time, not b".into()),
-            ),
+            (&["a", "--", "b"], Err("one folder at a time, not b".into())),
             (
                 &["--", "-odd", "-h"],
                 Err("one folder at a time, not -h".into()),

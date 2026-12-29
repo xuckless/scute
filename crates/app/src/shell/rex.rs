@@ -38,8 +38,7 @@ fn holding(socket: &Path, block: &str, cx: &App) -> Option<(AnyWindowHandle, Wea
         let root = window.downcast::<Root>()?.read(cx).ok()?;
         let scute = root.view().clone().downcast::<Scute>().ok()?;
         let shows = (scute.read(cx).tabs.iter().flat_map(|t| t.root.panes())).any(|p| {
-            (p.read(cx).remote())
-                .is_some_and(|r| r.link.socket() == socket && r.at.block == block)
+            (p.read(cx).remote()).is_some_and(|r| r.link.socket() == socket && r.at.block == block)
         });
         shows.then(|| (window, scute.downgrade()))
     })
@@ -309,10 +308,10 @@ impl Scute {
     ) {
         let socket = link.socket().to_owned();
         let shown = self.tabs.iter().position(|t| {
-            (t.root.panes().iter())
-                .any(|p| (p.read(cx).remote()).is_some_and(|r| {
-                    r.link.socket() == socket && r.at.session == id
-                }))
+            (t.root.panes().iter()).any(|p| {
+                (p.read(cx).remote())
+                    .is_some_and(|r| r.link.socket() == socket && r.at.session == id)
+            })
         });
         if let Some(i) = shown {
             return self.select(i, window, cx);

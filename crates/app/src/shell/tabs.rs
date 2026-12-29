@@ -27,7 +27,8 @@ use std::sync::Mutex;
 
 /// What a tab shows of its pane, a word in `STATES`: the program's own state, else its progress (OSC 9;4), else a
 /// bell or notice not seen yet.
-pub(super) fn state_of(p: &TermPane) -> &str {    // The link's trouble first, then what the program says of itself.
+pub(super) fn state_of(p: &TermPane) -> &str {
+    // The link's trouble first, then what the program says of itself.
     match &p.life {
         crate::pane::Life::Reconnecting(_) => return "reconnecting",
         crate::pane::Life::Closed(_) => return "gone",
@@ -52,9 +53,7 @@ static WINDOWS: Mutex<Vec<(WindowId, State)>> = Mutex::new(Vec::new());
 /// `folders` first, `most` of them.
 fn merged(windows: &[(WindowId, State)], folders: &[String], most: usize) -> State {
     let mut all = windows.first().map(|(_, s)| s.clone()).unwrap_or_default();
-    all.tabs = (windows.iter())
-        .flat_map(|(_, s)| s.tabs.clone())
-        .collect();
+    all.tabs = (windows.iter()).flat_map(|(_, s)| s.tabs.clone()).collect();
     let mut seen = std::collections::HashSet::new();
     all.folders = (folders.iter())
         .chain(windows.iter().flat_map(|(_, s)| &s.folders))

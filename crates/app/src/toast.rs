@@ -16,11 +16,7 @@ pub enum Toast<T> {
     /// Nothing shows; `said` is the last saying that did (0: none), so it never shows again.
     Quiet { said: u64 },
     /// Showing the words named `word` (`toast.words`); `said` tells this showing from the one before.
-    Saying {
-        said: u64,
-        word: String,
-        timer: T,
-    },
+    Saying { said: u64, word: String, timer: T },
 }
 
 /// What can happen to it.

@@ -163,8 +163,8 @@ impl Scute {
                 let on = (open.iter()).any(|(s, id)| Some(s.as_path()) == listed && *id == x.id);
                 self.session_row(i, x, on)
             });
-        let hosts = (self.look.ui.rex.hosts.iter())
-            .flat_map(|host| self.host_rows(host, &shown, open));
+        let hosts =
+            (self.look.ui.rex.hosts.iter()).flat_map(|host| self.host_rows(host, &shown, open));
         // Without Rex here: start it when it is installed, else say sessions run here.
         let missing = (!on_rex && self.server(cx).is_none()).then(|| match rex_installed() {
             true => row(&w.start, false, String::new(), Pick::StartRex),
@@ -211,12 +211,7 @@ impl Scute {
         let of = Held::Session(x.id.clone());
         let end = row(&w.end, false, String::new(), Pick::EndSession(x.id.clone()));
         Row::With(
-            Box::new(row(
-                &x.label,
-                open,
-                keys,
-                Pick::Session(x.id.clone()),
-            )),
+            Box::new(row(&x.label, open, keys, Pick::Session(x.id.clone()))),
             Tail {
                 more: Some(Pick::Hold(of.clone())),
                 open: self.small_menu(of, end),
