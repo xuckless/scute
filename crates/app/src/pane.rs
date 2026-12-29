@@ -840,6 +840,23 @@ impl TermPane {
                 self.look(false, cx);
                 self.caret_on = true;
                 self.streamed = Instant::now();
+                // A program asking for the clipboard (OSC 52 `?`) gets what is there now. Read only when asked:
+                // every chunk of output comes through here.
+                let asks = b.split(|c| *c == 0x1b).skip(1).any(|s| {
+                    s.starts_with(b"]52;") && s.iter().take(24).any(|c| *c == b'?')
+                });
+                if asks
+                    && matches!(self.answers(), Answers::Us)
+                    && crate::live::design(cx)
+                        .trust
+                        .rules_for(&self.whereabouts().0)
+                        .clipboard_read
+                        == Allow::Show
+                {
+                    let clip = cx.read_clipboard(ClipboardKind::Standard);
+                    self.term
+                        .set_clip(clip.and_then(|c| c.text()).unwrap_or_default());
+                }
                 let signals = self.term.feed(&b);
                 // A Rex snapshot that could not be taken: the screen starts empty, and the person is told why.
                 if let Some(why) = self.term.take_snapshot_fault() {
