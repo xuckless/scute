@@ -168,7 +168,10 @@ impl Show {
     pub fn rewrite(&self, flag: &str, value: Option<&str>) -> Vec<String> {
         let name = format!("--{flag}");
         let mut out = Vec::new();
-        let mut words = self.argv.iter();
+        // Past `--` nothing is a flag: what is added goes before it.
+        let end = self.argv.iter().position(|w| w == "--");
+        let (flags, rest) = self.argv.split_at(end.unwrap_or(self.argv.len()));
+        let mut words = flags.iter();
         while let Some(w) = words.next() {
             if *w == name {
                 words.next();
@@ -179,6 +182,7 @@ impl Show {
         if let Some(v) = value {
             out.extend([name, v.to_owned()]);
         }
+        out.extend_from_slice(rest);
         out
     }
 }
@@ -189,15 +193,20 @@ pub fn with_source(argv: &[String], src: &str) -> Vec<String> {
     let mut out = argv.to_vec();
     let mut i = 1;
     while i < out.len() {
-        match out[i].starts_with("--") {
-            true => i += if out[i].contains('=') { 1 } else { 2 },
-            false => {
-                out[i] = src.to_owned();
-                return out;
+        match out[i].strip_prefix("--") {
+            // The word after `--` is the source, whatever it starts with.
+            Some("") => {
+                i += 1;
+                break;
             }
+            Some(flag) => i += if flag.contains('=') { 1 } else { 2 },
+            None => break,
         }
     }
-    out.push(src.to_owned());
+    match out.get_mut(i) {
+        Some(word) => *word = src.to_owned(),
+        None => out.push(src.to_owned()),
+    }
     out
 }
 
@@ -207,6 +216,9 @@ pub fn flag_in<'a>(argv: &'a [String], flag: &str) -> Option<&'a str> {
     let mut found = None;
     let mut words = argv.iter();
     while let Some(w) = words.next() {
+        if w == "--" {
+            break;
+        }
         if *w == name {
             found = words.next().map(String::as_str);
         } else if let Some(v) = w.strip_prefix(&name).and_then(|r| r.strip_prefix('=')) {
@@ -620,6 +632,13 @@ mod tests {
                 "scee p.jpg --colour 0",
             ),
             (
+                "scee -- --cols",
+                "cols",
+                None,
+                Some("20"),
+                "scee --cols 20 -- --cols",
+            ),
+            (
                 "scee s.mp3 --cols",
                 "cols",
                 None,
@@ -651,6 +670,11 @@ mod tests {
             ),
             ("scee --rows=12 page.html", "scee --rows=12 https://x.io/"),
             ("scee", "scee https://x.io/"),
+            ("scee -- --page.html", "scee -- https://x.io/"),
+            (
+                "scee --cols 70 -- --page.html",
+                "scee --cols 70 -- https://x.io/",
+            ),
         ];
         for (argv, want) in cases {
             assert_eq!(
