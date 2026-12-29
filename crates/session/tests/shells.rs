@@ -40,10 +40,21 @@ const STEPS: [(&str, &[&str]); 4] = [
         &["Scute 1 Scute\r\n", "\x1b]133;D;0"],
     ),
 ];
+/// Our own prompt's mark for a failed command, and (what is typed, whether the prompt after it shows the mark). The first
+/// row is the prompt a new shell draws, after a startup file whose last command failed.
+const FAILED: &str = "✘";
+const MARKS: [(&str, bool); 4] = [
+    ("", false),
+    ("false\r", true),
+    ("\r", true),
+    ("true\r", false),
+];
+/// The shells whose own default prompt ours replaces, with their startup file.
+const PROMPTS: [(&str, &str); 2] = [("zsh", ".zshrc"), ("bash", ".bashrc")];
 const WAIT: Duration = Duration::from_secs(10);
 
-/// Reads until every needle has shown up in order after `from`, or the wait runs out.
-fn expect(pane: &Pane, seen: &mut Vec<u8>, needles: &[&str], shell: &str) {
+/// Reads until every needle has shown up in order, or the wait runs out, and gives what was read up to the last one.
+fn expect(pane: &Pane, seen: &mut Vec<u8>, needles: &[&str], shell: &str) -> String {
     let deadline = Instant::now() + WAIT;
     let mut at = 0;
     for needle in needles {
@@ -67,7 +78,15 @@ fn expect(pane: &Pane, seen: &mut Vec<u8>, needles: &[&str], shell: &str) {
             }
         }
     }
-    seen.drain(..at);
+    String::from_utf8_lossy(&seen.drain(..at).collect::<Vec<_>>()).into_owned()
+}
+
+fn open(shell: &str) -> Pane {
+    let backend = Backend::Local {
+        cwd: None,
+        command: vec![shell.into()],
+    };
+    scute_session::open(&backend, 80, 24).expect("the shell starts")
 }
 
 fn send(pane: &Pane, input: Input) {
@@ -98,6 +117,7 @@ fn shells_mark_prompts_through_themes_and_resizes() {
         for k in ["ZDOTDIR", "SCUTE_KIT", "PROMPT_COMMAND", "XDG_DATA_DIRS"] {
             std::env::remove_var(k);
         }
+        std::env::set_var("REX_BLOCK", "block:another-pane");
     }
     let on_path = |s: &str| {
         std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
@@ -108,15 +128,19 @@ fn shells_mark_prompts_through_themes_and_resizes() {
             eprintln!("{shell} is not installed: skipped");
             continue;
         }
-        let pane = scute_session::open(
-            &Backend::Local {
-                cwd: None,
-                command: vec![shell.into()],
-            },
-            80,
-            24,
-        )
-        .expect("the shell starts");
+        // The command mark needs PS0; macOS still ships bash 3.2.
+        let older = std::process::Command::new(shell)
+            .args([
+                "-c",
+                "[ -n \"$BASH_VERSION\" ] && ((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] < 404))",
+            ])
+            .status()
+            .is_ok_and(|s| s.success());
+        if older {
+            eprintln!("this bash is older than 4.4: only its prompt is tried");
+            continue;
+        }
+        let pane = open(shell);
         let mut seen = Vec::new();
         for (keys, marks) in STEPS {
             send(&pane, Input::Bytes(keys.into()));
@@ -139,6 +163,23 @@ fn shells_mark_prompts_through_themes_and_resizes() {
             &["after\r\n", "\x1b]133;D;0", "\x1b]133;A", "theme"],
             shell,
         );
+        send(&pane, Input::Bytes(b"exit\r".to_vec()));
+    }
+    for (shell, file) in PROMPTS.into_iter().filter(|(s, _)| on_path(s)) {
+        std::fs::write(home.join(file), "false\n").expect("startup file");
+        let pane = open(shell);
+        let mut seen = Vec::new();
+        for (keys, marked) in MARKS {
+            send(&pane, Input::Bytes(keys.into()));
+            let drawn = expect(&pane, &mut seen, &["\x1b]133;A", "\x1b]133;B"], shell);
+            assert_eq!(
+                drawn.contains(FAILED),
+                marked,
+                "{shell} after {keys:?}: {drawn:?}"
+            );
+        }
+        send(&pane, Input::Bytes(b"echo \"[$REX_BLOCK]\"\r".to_vec()));
+        expect(&pane, &mut seen, &["[]\r\n"], shell);
         send(&pane, Input::Bytes(b"exit\r".to_vec()));
     }
     let _ = std::fs::remove_dir_all(&home);

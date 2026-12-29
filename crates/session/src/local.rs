@@ -94,6 +94,10 @@ const ENV: [(&str, &str); 7] = [
     ("LC_TERMINAL_VERSION", env!("CARGO_PKG_VERSION")),
 ];
 
+/// What Rex tells the shells in its own panes: Scute started from one hands these on, and `rex` typed in our shell would
+/// act on that pane.
+const ANOTHER_PANE: [&str; 2] = ["REX_BLOCK", "REX_SESSION"];
+
 /// Folders under `<data>/scute`: the integrations, the `scee` helper, Scute's shell setup (Starship and Sheldon,
 /// written by the app; on while `kit/on` exists) and its binaries.
 const SHELL_DIR: &str = "shell";
@@ -161,6 +165,9 @@ fn install_see(data: &Path) -> Option<PathBuf> {
 fn integrate(cmd: &mut CommandBuilder, own: bool) {
     for (k, v) in ENV {
         cmd.env(k, v);
+    }
+    for k in ANOTHER_PANE {
+        cmd.env_remove(k);
     }
     let Some(data) = data_dir() else { return };
     // The chosen prompt, as the app last wrote it; unset (nothing written yet) is the shells' own default, agnoster.
