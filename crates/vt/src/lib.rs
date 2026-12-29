@@ -1438,8 +1438,7 @@ impl Term {
     /// Most bytes Kitty graphics images may take; 0 turns the protocol off.
     pub fn set_image_limit(&mut self, bytes: u64) -> Result<()> {
         self.setup.images = bytes;
-        self.term
-            .set_kitty_image_storage_limit((bytes > 0).then_some(bytes))?;
+        self.term.set_kitty_image_storage_limit(Some(bytes))?;
         Ok(())
     }
 
@@ -1677,7 +1676,7 @@ fn configure(
     term.set_scrollback_max_lines(Some(setup.scrollback))?
         .set_scrollback_max_bytes(setup.scrollback_bytes)?
         .set_terminfo_name(&setup.terminfo)?;
-    term.set_kitty_image_storage_limit((setup.images > 0).then_some(setup.images))?
+    term.set_kitty_image_storage_limit(Some(setup.images))?
         .set_default_cursor_blink(Some(true))?;
     // Grapheme clusters as one cell (mode 2027 on from the start, Ghostty's `grapheme-width-method = unicode`): a
     // skin tone, a flag or a ZWJ family is one emoji two cells wide, not a row of pieces.

@@ -1019,6 +1019,15 @@ fn kitty_pictures_place_and_read() {
 }
 
 #[test]
+fn a_picture_limit_of_zero_turns_pictures_off() {
+    let mut t = Term::new(20, 3, 10, Replies::Drop).unwrap();
+    t.resize(20, 3, 8, 16).unwrap();
+    t.set_image_limit(0).unwrap();
+    t.feed(b"\x1b_Ga=T,f=32,i=7,s=1,v=1,q=2;/wAA/w==\x1b\\");
+    assert!(t.pictures().unwrap().is_empty());
+}
+
+#[test]
 fn key_strokes_encode() {
     use scute_vt::keys::{Mods, Stroke};
     // (what, modes set first, stroke, key, the bytes)
