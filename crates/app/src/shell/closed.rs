@@ -50,8 +50,9 @@ impl Scute {
             }
             let id = tab.id;
             let end = cx.spawn(async move |this, cx| {
+                // A day at most: a number past what a timer holds would panic.
                 cx.background_executor()
-                    .timer(Duration::from_secs_f32(keep))
+                    .timer(Duration::from_secs_f32(keep.min(86_400.)))
                     .await;
                 let _ = this.update(cx, |s, cx| s.let_go(id, cx));
             });
