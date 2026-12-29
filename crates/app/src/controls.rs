@@ -4,10 +4,10 @@
 use crate::look::{Look, hsla};
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
-    AnyElement, App, Bounds, CornerShape, Div, ElementId, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, PathBuilder, Pixels,
-    Point, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, canvas, div,
-    linear_color_stop, linear_gradient, point, px,
+    AnyElement, App, Bounds, CornerShape, Div, ElementId, FontWeight, Global, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
+    PathBuilder, Pixels, Point, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Window, canvas, div, linear_color_stop, linear_gradient, point, px,
 };
 use parallax::icons::icon;
 use scute_config::Rgb;
@@ -221,13 +221,20 @@ pub fn spot(seen: &Cell<Bounds<Pixels>>, at: Point<Pixels>, up: bool) -> (f32, f
     )
 }
 
-/// A surface pressed and dragged on: `drag` gets each place the pointer is at while the button is down.
+/// The pad the button went down on and is still held over, so a drag begun elsewhere moves none.
+struct Held(Option<ElementId>);
+impl Global for Held {}
+
+/// A surface pressed and dragged on: `drag` gets each place the pointer is at while the button pressed on it is down.
 pub fn pad(
     id: impl Into<ElementId>,
     drag: impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let drag = Rc::new(drag);
     let press = drag.clone();
+    let id = id.into();
+    let (down, moved) = (id.clone(), id.clone());
+    let release = |_: &MouseUpEvent, _: &mut Window, cx: &mut App| cx.set_global(Held(None));
     div()
         .id(id)
         .relative()
@@ -235,10 +242,14 @@ pub fn pad(
         .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, window, cx| {
             cx.stop_propagation();
             window.prevent_default();
+            cx.set_global(Held(Some(down.clone())));
             press(ev.position, window, cx)
         })
+        .on_mouse_up(MouseButton::Left, release)
+        .on_mouse_up_out(MouseButton::Left, release)
         .on_mouse_move(move |ev: &MouseMoveEvent, window, cx| {
-            if ev.pressed_button == Some(MouseButton::Left) {
+            let held = cx.try_global::<Held>().and_then(|h| h.0.as_ref());
+            if ev.pressed_button == Some(MouseButton::Left) && held == Some(&moved) {
                 drag(ev.position, window, cx)
             }
         })
