@@ -797,7 +797,9 @@ impl Scute {
             .on_action(
                 cx.listener(|s, run: &crate::chrome::Run, window, cx| s.act(run.0, window, cx)),
             )
-            .on_mouse_move(cx.listener(|s, ev: &MouseMoveEvent, _, cx| s.dragged(ev, cx)))
+            .on_mouse_move(
+                cx.listener(|s, ev: &MouseMoveEvent, window, cx| s.dragged(ev, window, cx)),
+            )
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|s, _, window, cx| s.drag_ended(window, cx)),
@@ -816,15 +818,14 @@ impl Scute {
     }
 
     /// The pointer moved over the body: a split's gap or the rail's edge being dragged follows it.
-    fn dragged(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
-        // A release outside the window never arrives: a move with no button down ends the drag.
+    fn dragged(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A release outside the window never arrives: a move with no button down ends the drag, as a release does.
         match (
             self.drag.clone(),
             ev.pressed_button == Some(MouseButton::Left),
         ) {
             (Some(Drag::Rail | Drag::Gap(..) | Drag::Aside(_)), false) => {
-                self.drag = None;
-                return;
+                return self.drag_ended(window, cx);
             }
             (Some(Drag::Rail), true) => {}
             (Some(Drag::Gap(path, i)), true) => return self.drag_gap(&path, i, ev, cx),
