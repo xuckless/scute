@@ -1544,7 +1544,13 @@ fn a_snapshot_is_read_once_and_bad_ones_are_dropped_with_a_reason() {
     let mut t = Term::new(30, 6, 100, Replies::Drop).unwrap();
     t.feed(&good[..finish]);
     t.set_nonce(9);
-    t.feed(&with_tail(good));
+    t.feed(&with_tail(good.clone()));
     assert_eq!(text(&t), restored, "nonce mid-snapshot");
     assert_eq!(t.take_snapshot_fault(), None);
+    // A new stream over a screen in use: a snapshot that can't be taken leaves none of the old screen.
+    let mut bad = good;
+    bad[finish_end - 1] ^= 1;
+    t.set_nonce(10);
+    t.feed(&with_tail(bad));
+    assert_eq!(text(&t), ["after", "", ""], "fault over an old screen");
 }

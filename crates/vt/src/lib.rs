@@ -666,6 +666,7 @@ impl Term {
 
     fn drop_snapshot(&mut self, why: SnapshotFault, live: Vec<u8>) -> (Stage, Vec<u8>) {
         self.fault = Some(why);
+        self.reset();
         (Stage::Live, live)
     }
 
@@ -682,7 +683,7 @@ impl Term {
                 (false, false) => None,
             };
             if let Some(why) = too_big {
-                self.fault = Some(why);
+                self.drop_snapshot(why, Vec::new());
                 return skip(Vec::new(), 0, &buf[at..]);
             }
             if end > buf.len() {
@@ -1373,6 +1374,8 @@ impl Term {
     /// Back to a fresh terminal (RIS), keeping its setup.
     pub fn reset(&mut self) {
         self.term.reset();
+        // RIS turns grapheme clusters off; ours are on from the start (`configure`).
+        let _ = self.term.set_mode(Mode::GRAPHEME_CLUSTER, true);
         self.scanner.reset();
         self.search = None;
     }
