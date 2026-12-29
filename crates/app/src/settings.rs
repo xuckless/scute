@@ -957,6 +957,13 @@ impl Settings {
                 }
             }
         };
+        // Shipped themes keep their names and places (the store refuses otherwise), and come first in the list: the
+        // first of the person's own has one above it to stay under.
+        let shipped_theme = |n: usize| live::value(cx, &format!("themes/{n}")).1.is_some();
+        let theme_at = (path.strip_prefix("themes/")).map(|p| p.strip_suffix("/name").unwrap_or(p));
+        let theme_at = theme_at.and_then(|n| n.parse::<usize>().ok());
+        let fixed = theme_at.is_some_and(shipped_theme);
+        let top = theme_at.is_some_and(|n| n == 0 || shipped_theme(n - 1));
         let control: AnyElement = match row.kind {
             Kind::Group | Kind::List => div().into_any_element(),
             Kind::Switch => {
@@ -1123,6 +1130,10 @@ impl Settings {
                     .child(caps)
                     .into_any_element()
             }
+            Kind::Text | Kind::Icon if fixed => div()
+                .text_color(hsla(r.ink))
+                .child(now.as_str().unwrap_or_default().to_owned())
+                .into_any_element(),
             Kind::Text | Kind::Icon => {
                 let text = match now {
                     Value::String(s) => s.clone(),
@@ -1200,7 +1211,7 @@ impl Settings {
             );
         }
         if let Some((kind, map)) = parent {
-            if kind == Kind::List {
+            if kind == Kind::List && !top {
                 tools.push(
                     glyph(
                         id("up"),
@@ -1211,6 +1222,8 @@ impl Settings {
                     )
                     .into_any_element(),
                 );
+            }
+            if kind == Kind::List {
                 tools.push(
                     glyph(
                         id("copy"),
@@ -1222,7 +1235,7 @@ impl Settings {
                     .into_any_element(),
                 );
             }
-            if kind == Kind::List || map {
+            if (kind == Kind::List || map) && !fixed {
                 tools.push(
                     glyph(id("remove"), look, "x", "Remove", on(remove, path.clone()))
                         .into_any_element(),
