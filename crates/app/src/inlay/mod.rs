@@ -564,6 +564,7 @@ impl Shown {
             sort: self.show.flag("sort").map(str::to_owned),
             max_bytes: ui.max_bytes,
             max_rows: ui.max_rows,
+            cut: ui.cut.clone(),
         }
     }
 
@@ -914,6 +915,15 @@ pub struct Job {
     sort: Option<String>,
     max_bytes: u64,
     max_rows: usize,
+    /// What says rows were left out (`ui.json` `inlay.cut`).
+    cut: String,
+}
+
+/// `ui.json` `inlay.cut` with how many rows show, and of how many.
+fn cut_words(words: &str, shown: usize, total: usize) -> String {
+    words
+        .replacen("{}", &shown.to_string(), 1)
+        .replacen("{}", &total.to_string(), 1)
 }
 
 impl Job {
@@ -957,12 +967,14 @@ impl Job {
                 Read::Table(t)
             }),
             Kind::Page | Kind::Diff => text().map(|text| {
-                Read::Lines(
-                    text.lines()
-                        .take(self.max_rows)
-                        .map(str::to_owned)
-                        .collect(),
-                )
+                let mut lines: Vec<String> = (text.lines().take(self.max_rows))
+                    .map(str::to_owned)
+                    .collect();
+                let total = text.lines().count();
+                if total > lines.len() {
+                    lines.push(cut_words(&self.cut, lines.len(), total));
+                }
+                Read::Lines(lines)
             }),
             Kind::Image | Kind::Pdf | Kind::Film | Kind::Audio | Kind::Web => Ok(Read::Ready),
         }

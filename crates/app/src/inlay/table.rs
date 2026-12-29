@@ -154,9 +154,7 @@ fn grid(t: &Table, show: &Show, id: u64, look: &Look, pane: &WeakEntity<TermPane
     let shown = t.rows.len().min(ui.inlay.max_rows);
     let total = t.cut.map_or(t.rows.len(), |c| c.rows.max(t.rows.len()));
     let cut = (shown < total).then(|| {
-        let words = (ui.inlay.cut)
-            .replacen("{}", &shown.to_string(), 1)
-            .replacen("{}", &total.to_string(), 1);
+        let words = super::cut_words(&ui.inlay.cut, shown, total);
         div()
             .h(row_h)
             .flex_none()
