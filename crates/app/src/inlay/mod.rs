@@ -12,6 +12,7 @@ use crate::live;
 use crate::look::{Look, hsla};
 use crate::menu::{Place, Row};
 use crate::pane::TermPane;
+use parallax::gpui::http_client::Url;
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, CornerShape, CursorStyle, Image, ImageFormat,
@@ -427,9 +428,22 @@ pub enum Source {
 pub fn source(src: &str) -> Source {
     match src.split_once("://") {
         None => Source::Path,
-        Some((scheme, _)) if SCHEMES.iter().any(|s| scheme.eq_ignore_ascii_case(s)) => Source::Url,
+        // An address with no host a browser would find is refused: no host's rules could hold it.
+        Some((scheme, _))
+            if SCHEMES.iter().any(|s| scheme.eq_ignore_ascii_case(s)) && host_of(src).is_some() =>
+        {
+            Source::Url
+        }
         Some(_) => Source::Refused,
     }
+}
+
+/// The host of an address as a browser reads it, which is what trust rules are kept under: lower case, punycode,
+/// without user info, port or a trailing dot.
+fn host_of(address: &str) -> Option<String> {
+    let url = Url::parse(address).ok()?;
+    let host = url.host_str()?.trim_end_matches('.');
+    (!host.is_empty()).then(|| host.to_owned())
 }
 
 /// Whether a page that now shows `url` was moved there by the person (a followed link), not by its own loading:
@@ -470,12 +484,7 @@ impl Shown {
     /// The host its trust rules are kept under: a page's own, else the one the command ran on.
     fn trust_host(&self) -> String {
         match source(&self.show.src) {
-            Source::Url => self
-                .show
-                .src
-                .split_once("://")
-                .and_then(|(_, r)| r.split(['/', ':', '?']).next())
-                .map_or_else(|| self.host.clone(), str::to_owned),
+            Source::Url => host_of(&self.show.src).unwrap_or_default(),
             Source::Path | Source::Refused => self.host.clone(),
         }
     }
@@ -1660,9 +1669,26 @@ mod tests {
             ("smb://host/share", Source::Refused),
             ("javascript://x", Source::Refused),
             ("://x", Source::Refused),
+            ("https://", Source::Refused),
         ];
         for (src, want) in sources {
             assert_eq!(source(src), *want, "{src}");
+        }
+        // Every spelling of an address is held by one host's rules.
+        let hosts: &[(&str, &str)] = &[
+            ("https://EVIL.com/x", "evil.com"),
+            ("https://evil.com./x", "evil.com"),
+            ("https://evil.com#tag", "evil.com"),
+            ("https://evil.com?q", "evil.com"),
+            ("https://example.com:443@evil.com/x", "evil.com"),
+            ("https://evil.com\\@example.com/", "evil.com"),
+            ("http://evil.com:8080/", "evil.com"),
+            ("http://%65vil.com/", "evil.com"),
+            ("http://b\u{fc}cher.de/", "xn--bcher-kva.de"),
+            ("http://[::1]:80/", "[::1]"),
+        ];
+        for (src, want) in hosts {
+            assert_eq!(host_of(src).as_deref(), Some(*want), "{src}");
         }
         let links: &[(&str, &str, &str, bool)] = &[
             // name, src, the page's address now, rewrites the command
