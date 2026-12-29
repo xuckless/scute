@@ -55,17 +55,9 @@ fn yes() -> bool {
     true
 }
 
-/// `$XDG_STATE_HOME/scute/state.json`, `~/.local/state/scute/state.json`, or beside the config on Windows.
+/// `state.json` in the state folder.
 fn file() -> Option<PathBuf> {
-    let var = |v: &str| {
-        std::env::var_os(v)
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-    };
-    var("XDG_STATE_HOME")
-        .or_else(|| var("HOME").map(|h| h.join(".local/state")))
-        .or_else(|| var("LOCALAPPDATA"))
-        .map(|d| d.join("scute").join("state.json"))
+    scute_config::store::state_dir().map(|d| d.join("state.json"))
 }
 
 impl State {
