@@ -1612,7 +1612,7 @@ impl TermPane {
         cx.notify();
     }
 
-    fn key(&mut self, k: &Keystroke, stroke: Stroke, cx: &mut Context<Self>) {
+    fn key(&mut self, k: &Keystroke, stroke: Stroke, altgr: bool, cx: &mut Context<Self>) {
         let m = &k.modifiers;
         let app_key = self.chords.iter().any(|(_, c)| {
             c.ctrl == m.control
@@ -1646,9 +1646,13 @@ impl TermPane {
         if typing || self.preedit.is_some() {
             return;
         }
+        let mut held_down = mods(m);
+        if altgr {
+            (held_down.ctrl, held_down.alt) = (false, false);
+        }
         match self
             .term
-            .encode_stroke(stroke, &k.key, mods(m), k.key_char.as_deref())
+            .encode_stroke(stroke, &k.key, held_down, k.key_char.as_deref())
         {
             Ok(bytes) if !bytes.is_empty() => {
                 if stroke != Stroke::Release {
@@ -2277,12 +2281,15 @@ impl Render for TermPane {
                     Stroke::Press
                 };
                 if p.focus.is_focused(window) {
-                    p.key(&ev.keystroke, stroke, cx)
+                    let m = &ev.keystroke.modifiers;
+                    // AltGr comes as Ctrl+Alt with a character to type; a real chord has none, and stays one.
+                    let altgr = ev.prefer_character_input && m.control && m.alt;
+                    p.key(&ev.keystroke, stroke, altgr, cx)
                 }
             }))
             .on_key_up(cx.listener(|p, ev: &KeyUpEvent, window, cx| {
                 if p.focus.is_focused(window) {
-                    p.key(&ev.keystroke, Stroke::Release, cx)
+                    p.key(&ev.keystroke, Stroke::Release, false, cx)
                 }
             }))
             // A page in the grid keeps the keys until `keys.releaseKeys` gives them back to the grid.
