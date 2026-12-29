@@ -254,6 +254,7 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
         if let Some(t) = s.tabs.get_mut(s.active) {
             t.zoomed = !t.zoomed;
         }
+        s.quiet_unseen(cx);
         s.keep_zoom(cx);
         cx.notify()
     }),

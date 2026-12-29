@@ -445,6 +445,7 @@ impl Scute {
         {
             window.focus(&t.focused.read(cx).focus.clone(), cx)
         }
+        self.quiet_unseen(cx);
         cx.notify();
     }
 

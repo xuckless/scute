@@ -677,6 +677,17 @@ impl Scute {
         self.focus_pane(pane, window, cx);
     }
 
+    /// Stops what plays in every pane off the screen: another tab's, or behind the zoomed one.
+    fn quiet_unseen(&self, cx: &mut Context<Self>) {
+        for (i, t) in self.tabs.iter().enumerate() {
+            for p in t.root.panes() {
+                if i != self.active || (t.zoomed && t.focused != p) {
+                    p.update(cx, |p, cx| p.hush(cx));
+                }
+            }
+        }
+    }
+
     /// Takes the shown panes' terminals back from any other client of their sessions.
     fn claim(&self, cx: &mut Context<Self>) {
         for p in self
@@ -695,6 +706,7 @@ impl Scute {
             t.focused = pane;
         }
         window.focus(&focus, cx);
+        self.quiet_unseen(cx);
         self.keep_focus(cx);
         // Kept as it goes, so a crash or a killed app loses no tab or split.
         self.save(window, cx);
