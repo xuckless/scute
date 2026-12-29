@@ -408,9 +408,13 @@ impl Scute {
                     && (p.read(cx).remote()).is_none_or(|r| r.link.socket() == socket)
             })
         };
-        let Some(first) = self.tabs.iter().position(|t| of_session(t, cx)) else {
+        let slots: Vec<usize> = (self.tabs.iter().enumerate())
+            .filter(|(_, t)| of_session(t, cx))
+            .map(|(i, _)| i)
+            .collect();
+        if slots.is_empty() {
             return;
-        };
+        }
         let shown = self.tabs.get(self.active).map(|t| t.focused.clone());
         let (mut old, rest): (Vec<Tab>, Vec<Tab>) = std::mem::take(&mut self.tabs)
             .into_iter()
@@ -430,8 +434,13 @@ impl Scute {
                 (t.id, t.muted) = (was.id, was.muted);
             }
         }
-        let at = first.min(self.tabs.len());
-        self.tabs.splice(at..at, tabs);
+        // Each tab takes a place one of the session's had, so others stay between them; new ones follow the last.
+        let mut after = 0;
+        for (k, t) in tabs.into_iter().enumerate() {
+            let at = slots.get(k).copied().unwrap_or(after).min(self.tabs.len());
+            self.tabs.insert(at, t);
+            after = at + 1;
+        }
         // The tab on show stays on show wherever it now stands; only when it is gone does another take its place.
         let on = shown.and_then(|p| (self.tabs.iter()).position(|t| t.root.panes().contains(&p)));
         match on {
