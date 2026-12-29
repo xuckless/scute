@@ -149,8 +149,8 @@ impl Scute {
     ) -> Vec<(String, (SharedString, String, Pick))> {
         match step {
             Step::Commands => self.command_rows(cx),
-            Step::Folder => (self.known_folders(cx).into_iter().enumerate())
-                .map(|(i, f)| (f, ("terminal".into(), String::new(), Pick::Cd(i))))
+            Step::Folder => (self.known_folders(cx).into_iter())
+                .map(|f| (f.clone(), ("terminal".into(), String::new(), Pick::Cd(f))))
                 .collect(),
             Step::Block => (self.flavors.iter())
                 .map(|f| {
@@ -213,10 +213,10 @@ impl Scute {
                 (SharedString::default(), name.clone(), Pick::Type(i)),
             )
         });
-        let folders = self.folders.iter().enumerate().map(|(i, f)| {
+        let folders = self.folders.iter().map(|f| {
             (
                 p.folder.replace("{}", f),
-                ("terminal".into(), String::new(), Pick::Folder(i)),
+                ("terminal".into(), String::new(), Pick::Folder(f.clone())),
             )
         });
         actions
@@ -1005,7 +1005,13 @@ impl Scute {
     }
 
     /// A tab dragged over tab `to` takes its place.
-    pub(super) fn reorder(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+    pub(super) fn reorder(
+        &mut self,
+        from: usize,
+        to: usize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
             return;
         }
@@ -1018,6 +1024,7 @@ impl Scute {
             a => a,
         };
         self.keep_order(to, cx);
+        self.save(window, cx);
         cx.notify();
     }
 

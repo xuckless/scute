@@ -638,18 +638,10 @@ impl Scute {
             Pick::Keep => {}
             Pick::Theme(i) => self.use_theme(i, cx),
             Pick::Type(i) => self.type_command(i, window, cx),
-            Pick::Folder(i) => {
-                let folder = self.folders.get(i).map(|f| crate::restore::real(f));
-                self.tab_in(None, folder, window, cx)
-            }
+            Pick::Folder(f) => self.tab_in(None, Some(crate::restore::real(&f)), window, cx),
             Pick::Rename(id) => self.rename(id, window, cx),
             Pick::Duplicate(id) => self.duplicate(id, window, cx),
-            Pick::Cd(i) => {
-                let folder = self.known_folders(cx).into_iter().nth(i);
-                if let Some(folder) = folder {
-                    self.cd(&folder, window, cx)
-                }
-            }
+            Pick::Cd(folder) => self.cd(&folder, window, cx),
             Pick::Block(flavor) => self.split(Axis::Across, End::After, Some(flavor), window, cx),
             Pick::Shut(shut, ask) => self.shut(shut, ask, window, cx),
             Pick::Answer(id, c) => {

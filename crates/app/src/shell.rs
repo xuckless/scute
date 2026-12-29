@@ -407,7 +407,7 @@ enum Menu {
 }
 
 /// What a menu row does when picked. Rows over a list that refreshes while the menu is open (tabs, Rex sessions,
-/// machines) carry ids, resolved when picked (gone: nothing happens). `Theme`, `Type`, `Folder`, `Cd` and `Reply` index
+/// machines, folders) carry ids, resolved when picked (gone: nothing happens). `Theme`, `Type` and `Reply` index
 /// lists that only the menu's own picks change (or that are fixed for the menu's life), so their places hold.
 #[derive(Clone)]
 enum Pick {
@@ -421,7 +421,7 @@ enum Pick {
     /// A command from `commands.json`, typed at the prompt.
     Type(usize),
     /// A new tab in a recent folder.
-    Folder(usize),
+    Folder(String),
     Rename(u64),
     Duplicate(u64),
     /// Closes what's named, without asking (`true` asks first).
@@ -429,7 +429,7 @@ enum Pick {
     /// Types choice `.1` of the agent in the tab with id `.0`.
     Answer(u64, usize),
     /// Goes to a known folder (`cd`) in the active pane.
-    Cd(usize),
+    Cd(String),
     /// A Rex block of this flavor beside the active pane.
     Block(String),
     /// A session on the Rex server, by its id.
@@ -643,6 +643,7 @@ impl Scute {
             // A tab that wasn't on show closed: the one on show stays, with the keys and the settings where they
             // were.
             self.active -= usize::from(i < self.active);
+            self.save(window, cx);
             cx.notify();
         }
         self.focus_asking(window, cx);
@@ -868,6 +869,7 @@ impl Scute {
                 self.focus_pane(next, window, cx);
             }
         }
+        self.save(window, cx);
         cx.notify()
     }
 
