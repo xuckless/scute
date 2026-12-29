@@ -315,8 +315,9 @@ struct Effects {
     dark: bool,
     writes: Leave,
     reads: Leave,
-    /// What a clipboard read gets: the app keeps it current (the text being pasted, or the clipboard when reads
-    /// are allowed).
+    /// The text last pasted: what a read carrying that paste event's grant gets.
+    pasted: String,
+    /// The system clipboard as the app last gave it (`Term::set_clip`): what a read allowed by trust gets.
     clip: String,
     news: Vec<News>,
 }
@@ -337,6 +338,7 @@ impl Effects {
             dark: setup.dark,
             writes: setup.writes,
             reads: setup.reads,
+            pasted: String::new(),
             clip: String::new(),
             news: Vec::new(),
         }
@@ -444,15 +446,16 @@ impl OnClipboardRead for Effects {
         if !read.granted() && self.reads == Leave::Deny {
             return read.reply(Err(ClipboardReadError::Denied)).finish();
         }
-        let clip = std::mem::take(&mut self.clip);
-        let replied = read
-            .reply(Ok(&[ClipboardReplyContent::new(
-                b"text/plain",
-                clip.as_bytes(),
-            )]))
-            .finish();
-        self.clip = clip;
-        replied
+        let text = if read.granted() {
+            &self.pasted
+        } else {
+            &self.clip
+        };
+        read.reply(Ok(&[ClipboardReplyContent::new(
+            b"text/plain",
+            text.as_bytes(),
+        )]))
+        .finish()
     }
 }
 
@@ -698,7 +701,10 @@ impl Term {
                     .and_then(|term| configure(term, &self.setup, self.replies));
                 return match restored {
                     Ok(term) => {
+                        // The clipboard the app gave is not part of the snapshot.
+                        let clip = self.effects().map(|e| std::mem::take(&mut e.clip));
                         self.term = term;
+                        self.set_clip(clip.unwrap_or_default());
                         self.search = None;
                         self.scanner.reset();
                         (Stage::Live, tail)
@@ -1232,7 +1238,7 @@ impl Term {
             .with_allow_unsafe(allow_unsafe);
         if let Some(e) = self.effects() {
             e.pasting = true;
-            e.clip = text.to_owned();
+            e.pasted = text.to_owned();
         }
         let mimes = [ClipboardMime::new(b"text/plain")];
         let done = self
@@ -1252,7 +1258,7 @@ impl Term {
         }
     }
 
-    /// What a clipboard read gets when trust allows reads; the app keeps it current.
+    /// What a clipboard read gets when trust allows reads; the app keeps it current. A paste leaves it alone.
     pub fn set_clip(&mut self, text: String) {
         if let Some(e) = self.effects() {
             e.clip = text;

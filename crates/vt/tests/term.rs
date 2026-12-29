@@ -705,6 +705,13 @@ fn effects_answer_and_report() {
             vec![],
         ),
         (
+            "clipboard read allowed",
+            b"\x1b]52;c;?\x07",
+            Leave::Allow,
+            "52;c;c3lz",
+            vec![],
+        ),
+        (
             "clipboard allowed",
             b"\x1b]52;c;aGk=\x07",
             Leave::Allow,
@@ -718,7 +725,11 @@ fn effects_answer_and_report() {
     for (name, input, clipboard, reply, news) in rows {
         let mut t = Term::new(20, 5, 100, Replies::Send).unwrap();
         t.resize(20, 5, 8, 16).unwrap();
-        t.set_clipboard(clipboard, Leave::Deny);
+        t.set_clipboard(clipboard, clipboard);
+        t.set_clip("sys".into());
+        // A paste is not the clipboard a later read gets.
+        t.paste("pasted", false, true).unwrap();
+        t.take_replies();
         t.take_news();
         t.feed(input);
         let got = String::from_utf8_lossy(&t.take_replies()).into_owned();
