@@ -16,15 +16,16 @@ use crate::restore::{Saved, SavedTab, State, real};
 use parallax::gpui::WindowBounds;
 use parallax::gpui::{
     AnyElement, App, Context, Entity, EntityId, KeyDownEvent, MouseMoveEvent, SharedString, Window,
+    WindowId,
 };
 use scute_config::StartIn;
 use scute_session::{On, default_socket};
 use scute_vt::Progress;
+use std::sync::Mutex;
 
 /// What a tab shows of its pane, a word in `STATES`: the program's own state, else its progress (OSC 9;4), else a
 /// bell or notice not seen yet.
-pub(super) fn state_of(p: &TermPane) -> &str {
-    // The link's trouble first, then what the program says of itself.
+pub(super) fn state_of(p: &TermPane) -> &str {    // The link's trouble first, then what the program says of itself.
     match &p.life {
         crate::pane::Life::Reconnecting(_) => return "reconnecting",
         crate::pane::Life::Closed(_) => return "gone",
@@ -40,6 +41,26 @@ pub(super) fn state_of(p: &TermPane) -> &str {
         (_, true) => "rang",
         _ => "",
     }
+}
+
+/// What each open window last saved, oldest first: the one state file holds them all.
+static WINDOWS: Mutex<Vec<(WindowId, State)>> = Mutex::new(Vec::new());
+
+/// One state of every window: the oldest one's shape with each one's tabs after it, and the folders of them all,
+/// `folders` first, `most` of them.
+fn merged(windows: &[(WindowId, State)], folders: &[String], most: usize) -> State {
+    let mut all = windows.first().map(|(_, s)| s.clone()).unwrap_or_default();
+    all.tabs = (windows.iter())
+        .flat_map(|(_, s)| s.tabs.clone())
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    all.folders = (folders.iter())
+        .chain(windows.iter().flat_map(|(_, s)| &s.folders))
+        .filter(|f| seen.insert(*f))
+        .take(most)
+        .cloned()
+        .collect();
+    all
 }
 
 impl Scute {
@@ -454,6 +475,7 @@ impl Scute {
             }
             Shut::Window => {
                 self.save(window, cx);
+                self.forget(window);
                 self.end_closed(&[], cx);
                 self.tabs.clear();
                 window.remove_window();
@@ -597,7 +619,7 @@ impl Scute {
             WindowBounds::Maximized(b) | WindowBounds::Fullscreen(b) => (b, true),
         };
         let size = at.size;
-        State {
+        let now = State {
             window: Some([size.width.into(), size.height.into()]),
             maximized,
             greet: false,
@@ -605,8 +627,24 @@ impl Scute {
             tabs: self.tabs.iter().map(|t| self.saved_tab(t, cx)).collect(),
             active: self.active,
             folders,
+        };
+        let id = window.window_handle().window_id();
+        let mut windows = WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+        match windows.iter_mut().find(|(w, _)| *w == id) {
+            Some((_, was)) => *was = now.clone(),
+            None => windows.push((id, now.clone())),
         }
-        .save();
+        merged(&windows, &now.folders, self.look.ui.palette.folders).save();
+    }
+
+    /// `window` is closed for good, so its tabs are not kept; the last one's are, for the next start.
+    pub(super) fn forget(&self, window: &Window) {
+        let id = window.window_handle().window_id();
+        let mut windows = WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+        if windows.len() > 1 {
+            windows.retain(|(w, _)| *w != id);
+            merged(&windows, &self.folders, self.look.ui.palette.folders).save();
+        }
     }
 
     /// The panes of the active tab and the path from its root to the focused one.

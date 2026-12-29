@@ -357,6 +357,7 @@ impl Scute {
                     return false;
                 }
                 s.save(window, cx);
+                s.forget(window);
                 s.end_closed(&[], cx);
                 true
             })

@@ -627,6 +627,7 @@ impl Scute {
             let dying: Vec<_> = (gone.root.panes().into_iter().filter(|_| ends)).collect();
             self.end_closed(&dying, cx);
             self.save(window, cx);
+            self.forget(window);
             window.remove_window();
             return;
         }
