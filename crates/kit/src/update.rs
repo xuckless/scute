@@ -48,13 +48,15 @@ pub fn how(exe: &Path, home: Option<&Path>, appimage: Option<PathBuf>) -> How {
 
 /// The newest release's version (`1.2.3`), from where GitHub sends `releases/latest`: no API, no rate limit.
 pub fn newest(repo: &str) -> std::io::Result<String> {
+    // Windows' own curl has no `/dev/null`.
+    let nowhere = if cfg!(windows) { "NUL" } else { "/dev/null" };
     let mut ask = Command::new("curl");
     ask.args([
         "-fsSI",
         "--proto",
         "=https",
         "-o",
-        "/dev/null",
+        nowhere,
         "-w",
         "%{redirect_url}",
     ])
