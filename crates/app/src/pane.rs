@@ -573,7 +573,10 @@ impl TermPane {
     /// clipboard on this pane's host.
     fn limits(&mut self, cx: &mut Context<Self>) {
         let s = &self.look.ui.scroll;
-        let bytes = (s.scrollback_bytes > 0).then_some(s.scrollback_bytes);
+        let bytes = match s.scrollback_bytes {
+            0 => scute_vt::NO_BYTE_LIMIT,
+            most => most,
+        };
         if let Err(e) = self.term.set_scrollback(s.scrollback, bytes) {
             log::warn!("scrollback: {e:?}");
         }

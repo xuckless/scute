@@ -1,6 +1,6 @@
 use scute_vt::links::{detect, path_and_place};
 use scute_vt::scan::{Kind, Piece, Scanner, fields};
-use scute_vt::{Pasted, Replies, Scroll, Term};
+use scute_vt::{NO_BYTE_LIMIT, Pasted, Replies, Scroll, Term};
 
 /// All the pass-through bytes and all the signals, whatever the chunking.
 fn scan_all(nonce: Option<u64>, chunks: &[&[u8]]) -> (Vec<u8>, Vec<(Kind, Vec<u8>)>) {
@@ -236,6 +236,46 @@ fn term_prints_and_places_signals() {
     // Rows counted from the top of the scrollback, so they stay put as the screen scrolls.
     let sig = t.feed(b"a\r\nb\r\nc\r\nd\r\ne\r\n\x1b]7337;x=1\x07");
     assert_eq!(sig[0].row, 7);
+}
+
+#[test]
+fn scrollback_keeps_the_rows_asked_for() {
+    const COLS: u16 = 150;
+    const SHOWN: u16 = 34;
+    const PRINTED: usize = 2_000;
+    /// The rows that scrolled off: all but the screen's, whose last is the empty one after the text.
+    const ABOVE: usize = PRINTED - (SHOWN as usize - 1);
+    let text: String = (1..=PRINTED).map(|i| format!("row {i}\r\n")).collect();
+    // A Rex stream opens with the server's whole history, whatever our limits are.
+    let mut server = libghostty_vt::Terminal::new(COLS, SHOWN).unwrap();
+    server.set_scrollback_max_bytes(Some(usize::MAX)).unwrap();
+    server.vt_write(text.as_bytes());
+    let mut snapshot = Vec::new();
+    server.encode_snapshot(&mut snapshot).unwrap();
+
+    // (name, most rows, most bytes, how many rows above the screen stay). Past a limit libghostty drops a whole
+    // page, a few hundred rows, so somewhat fewer than the limit can stay.
+    let rows = [
+        ("no limit reached", 10_000, NO_BYTE_LIMIT, ABOVE..=ABOVE),
+        ("rows", 1_000, NO_BYTE_LIMIT, 600..=1_000),
+        ("bytes", 10_000, 1_000_000, 200..=1_500),
+        ("none", 0, NO_BYTE_LIMIT, 0..=400),
+    ];
+    for (name, most, bytes, kept) in rows {
+        for (from, stream) in [("printed", text.as_bytes()), ("restored", &snapshot)] {
+            let mut t = Term::new(COLS, SHOWN, most, Replies::Drop).unwrap();
+            t.set_scrollback(most, bytes).unwrap();
+            t.feed(stream);
+            let (_, shown, total) = t.span();
+            let above = (total - shown) as usize;
+            assert!(kept.contains(&above), "{name}, {from}: {above} rows");
+            assert_eq!(
+                t.row_text(0),
+                format!("row {}", ABOVE - above + 1),
+                "{name}, {from}"
+            );
+        }
+    }
 }
 
 #[test]

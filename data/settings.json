@@ -98,7 +98,7 @@
     ["ui/mouse/dropMenu", {"name": "Dropped files offer to copy or move here", "help": "Their paths go to the prompt either way"}],
     ["ui/mouse/takeBack", {"choices": ["shift", "alt", "ctrl", "super"]}],
     ["ui/links/open", {"choices": ["auto", "ctrl", "alt", "shift", "super", "mod"], "labels": {"auto": "Ctrl, Cmd on a Mac"}}],
-    ["ui/scroll/scrollbackBytes", {"min": 0, "max": 1000000000, "step": 1000000}],
+    ["ui/scroll/scrollbackBytes", {"min": 0, "max": 1000000000, "step": 1000000, "help": "0 is no limit: only the number of rows counts"}],
     ["ui/actions/*/icon", {"choices": ["@icons"]}],
     ["ui/bar/buttons/*/icon", {"choices": ["@icons"]}],
     ["ui/programs/*/*/icon", {"choices": ["@icons"]}],

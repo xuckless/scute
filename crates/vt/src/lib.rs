@@ -234,12 +234,15 @@ pub enum Leave {
     Deny,
 }
 
+/// A scrollback held back by its rows alone. libghostty's own default for bytes is 10,000, a few hundred rows.
+pub const NO_BYTE_LIMIT: usize = usize::MAX;
+
 /// How a terminal is set up, kept so a terminal restored from a snapshot is set up the same as a new one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Setup {
-    /// Most rows kept above the screen, and most bytes they may take (`None`: libghostty's default).
+    /// Most rows kept above the screen, and most bytes they may take: the limit reached first counts.
     pub scrollback: usize,
-    pub scrollback_bytes: Option<usize>,
+    pub scrollback_bytes: usize,
     /// The program's default colours: ink, ground, cursor, the 16 ANSI colours.
     pub colors: Option<(Rgb, Rgb, Rgb, [Rgb; 16])>,
     pub dark: bool,
@@ -257,7 +260,7 @@ impl Default for Setup {
     fn default() -> Self {
         Self {
             scrollback: 10_000,
-            scrollback_bytes: None,
+            scrollback_bytes: NO_BYTE_LIMIT,
             colors: None,
             dark: true,
             writes: Leave::Deny,
@@ -1216,13 +1219,13 @@ impl Term {
         set_colors(&mut self.term, fg, bg, cursor, ansi)
     }
 
-    /// Scrollback limits: most rows and most bytes (`None`: libghostty's default). Applies now and to a restore.
-    pub fn set_scrollback(&mut self, rows: usize, bytes: Option<usize>) -> Result<()> {
+    /// Scrollback limits: most rows and most bytes (or `NO_BYTE_LIMIT`). Applies now and to a restore.
+    pub fn set_scrollback(&mut self, rows: usize, bytes: usize) -> Result<()> {
         self.setup.scrollback = rows;
         self.setup.scrollback_bytes = bytes;
         self.term
             .set_scrollback_max_lines(Some(rows))?
-            .set_scrollback_max_bytes(bytes)?;
+            .set_scrollback_max_bytes(Some(bytes))?;
         Ok(())
     }
 
@@ -1735,7 +1738,7 @@ fn configure(
     replies: Replies,
 ) -> Result<Terminal<'static>> {
     term.set_scrollback_max_lines(Some(setup.scrollback))?
-        .set_scrollback_max_bytes(setup.scrollback_bytes)?
+        .set_scrollback_max_bytes(Some(setup.scrollback_bytes))?
         .set_terminfo_name(&setup.terminfo)?;
     term.set_kitty_image_storage_limit(Some(setup.images))?
         .set_default_cursor_blink(Some(true))?;
