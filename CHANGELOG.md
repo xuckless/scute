@@ -33,6 +33,8 @@ and the project follows [Semantic Versioning](https://semver.org/).
     longer act on another one.
   - A trust rule could be passed by with another spelling of the host's name.
   - Two saves of the settings at once could spoil the file, and an edit made by hand was written over.
+- On a Mac, Scute never found Rex, and ran every shell without it.
+- A coloured prompt on the last row ran down into the strip below it.
 - Shortcuts on a number or symbol key (Tab 1 to 9, text size, Next pane, the shortcuts list) did nothing on Linux, and
   typed stray characters into the shell.
 - Clicking the find field sent what was typed to the terminal.
