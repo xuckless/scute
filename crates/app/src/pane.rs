@@ -975,9 +975,9 @@ impl TermPane {
                     match s.kind {
                         Kind::Scee => {
                             if let Some(mut show) = Show::decode(&fields(&s.body)) {
-                                // A command that leaves its width out gets ours (`ui.json` `inlay.cols`).
+                                // A command that leaves its width out gets ours (`ui.json` `inlay.cols`), kept in the pane.
                                 if show.flag("cols").is_none() {
-                                    show.cols = self.look.ui.inlay.cols;
+                                    show.cols = self.look.ui.inlay.cols.min(self.grid.0);
                                 }
                                 self.shown_ids += 1;
                                 let (host, opens) = (self.whereabouts().0, show.opens);

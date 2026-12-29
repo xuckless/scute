@@ -103,19 +103,21 @@ fn rows_for(
     n.clamp(1, usize::from(u16::MAX)) as u16
 }
 
-/// Width ÷ height of one cell, from the terminal if it says, else the usual 1:2.
-fn cell_aspect() -> f32 {
+/// The terminal's columns and one cell's width ÷ height; what it doesn't say is no limit and the usual 1:2.
+fn terminal() -> (u16, f32) {
     #[cfg(unix)]
     {
         // SAFETY: TIOCGWINSZ writes one winsize into the struct we pass; a failure leaves it zeroed.
         let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
         let ok = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut ws) } == 0;
-        if ok && ws.ws_col > 0 && ws.ws_row > 0 && ws.ws_xpixel > 0 && ws.ws_ypixel > 0 {
-            return (f32::from(ws.ws_xpixel) / f32::from(ws.ws_col))
+        if ok && ws.ws_col > 0 {
+            let sized = ws.ws_row > 0 && ws.ws_xpixel > 0 && ws.ws_ypixel > 0;
+            let cell = (f32::from(ws.ws_xpixel) / f32::from(ws.ws_col))
                 / (f32::from(ws.ws_ypixel) / f32::from(ws.ws_row));
+            return (ws.ws_col, if sized { cell } else { 0.5 });
         }
     }
-    0.5
+    (u16::MAX, 0.5)
 }
 
 /// Signs of a terminal that shows what we send: (variable, the value it must have, or any). Scute sets the first and
@@ -315,10 +317,12 @@ fn main() {
         emit(&mut out, plain.as_bytes());
         return;
     }
-    // Without `--cols` the app draws it `ui.json` `inlay.cols` wide, so the rows are counted for that width.
+    // Without `--cols` the app draws it `ui.json` `inlay.cols` wide, or as wide as the pane if that is less, so the
+    // rows are counted for that width.
+    let (wide, cell) = terminal();
     let cols = flag_in(&argv, "cols")
         .and_then(|_| number(cmd, &argv, "cols"))
-        .map_or(store.design.ui.inlay.cols, |c| c as u16);
+        .map_or(store.design.ui.inlay.cols.min(wide), |c| c as u16);
     let aspect = match cmd.aspect > 0.0 {
         true => cmd.aspect,
         false => FALLBACK_ASPECT,
@@ -331,7 +335,7 @@ fn main() {
         kind,
         cols,
         shape,
-        cell_aspect(),
+        cell,
         lines.len(),
         rows_given,
         asked.is_some(),
