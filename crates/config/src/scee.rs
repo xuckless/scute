@@ -228,20 +228,102 @@ pub fn flag_in<'a>(argv: &'a [String], flag: &str) -> Option<&'a str> {
     found
 }
 
-/// A command line as one string a shell reads back as the same words: plain words bare, the rest in single quotes.
-pub fn quote(argv: &[String]) -> String {
+/// How a shell reads a quoted word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dialect {
+    Posix,
+    PowerShell,
+    /// `%NAME%` is expanded even inside quotes, and nothing on a typed line escapes it.
+    Cmd,
+}
+
+struct Quoting {
+    dialect: Dialect,
+    /// The programs that read this way; POSIX is every other one.
+    programs: &'static [&'static str],
+    /// What a bare word may hold besides letters and digits.
+    bare: &'static str,
+    quote: char,
+    /// What each mark that would end the quoting is written as inside it.
+    inside: &'static [(char, &'static str)],
+}
+
+/// One row per dialect, in `Dialect`'s order.
+const QUOTING: [Quoting; 3] = [
+    Quoting {
+        dialect: Dialect::Posix,
+        programs: &["sh", "bash", "zsh", "fish", "dash", "ksh", "nu"],
+        bare: "-_./=:,+@%",
+        quote: '\'',
+        inside: &[('\'', r"'\''")],
+    },
+    // PowerShell takes the curly single quotes for straight ones.
+    Quoting {
+        dialect: Dialect::PowerShell,
+        programs: &["powershell", "pwsh"],
+        bare: "-_./\\:+",
+        quote: '\'',
+        inside: &[
+            ('\'', "''"),
+            ('\u{2018}', "\u{2018}\u{2018}"),
+            ('\u{2019}', "\u{2019}\u{2019}"),
+            ('\u{201a}', "\u{201a}\u{201a}"),
+            ('\u{201b}', "\u{201b}\u{201b}"),
+        ],
+    },
+    Quoting {
+        dialect: Dialect::Cmd,
+        programs: &["cmd"],
+        bare: "-_./\\:+@",
+        quote: '"',
+        inside: &[('"', "\"\"")],
+    },
+];
+
+impl Dialect {
+    /// The dialect of the shell named or at `program`; one we don't know is this system's usual.
+    pub fn of(program: &str) -> Dialect {
+        let file = program.rsplit(['/', '\\']).next().unwrap_or(program);
+        let file = file.to_ascii_lowercase();
+        let name = file.strip_suffix(".exe").unwrap_or(&file);
+        match QUOTING.iter().find(|q| q.programs.contains(&name)) {
+            Some(q) => q.dialect,
+            None if cfg!(windows) => Dialect::PowerShell,
+            None => Dialect::Posix,
+        }
+    }
+}
+
+/// A command line as one string `dialect`'s shell reads back as the same words: plain words bare, the rest quoted.
+pub fn quote_for(dialect: Dialect, argv: &[String]) -> String {
+    let q = &QUOTING[dialect as usize];
     let plain = |w: &str| {
         !w.is_empty()
             && w.chars()
-                .all(|c| c.is_ascii_alphanumeric() || "-_./=:,+@%".contains(c))
+                .all(|c| c.is_ascii_alphanumeric() || q.bare.contains(c))
     };
     argv.iter()
         .map(|w| match plain(w) {
             true => w.clone(),
-            false => format!("'{}'", w.replace('\'', r"'\''")),
+            false => {
+                let mut out = String::from(q.quote);
+                for c in w.chars() {
+                    match q.inside.iter().find(|(mark, _)| *mark == c) {
+                        Some((_, written)) => out.push_str(written),
+                        None => out.push(c),
+                    }
+                }
+                out.push(q.quote);
+                out
+            }
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// `quote_for` a POSIX shell, what `scee`'s hosts run.
+pub fn quote(argv: &[String]) -> String {
+    quote_for(Dialect::Posix, argv)
 }
 
 /// Seconds written as `90`, `1:30` or `1:02:03`. Only a finite time is one, and none is before the start.
@@ -697,6 +779,18 @@ mod tests {
         for (argv, line) in cases {
             let argv: Vec<String> = argv.iter().map(|w| (*w).to_owned()).collect();
             assert_eq!(quote(&argv), *line);
+        }
+        // (the shell's program, the word, the line)
+        let shells: &[(&str, &str, &str)] = &[
+            ("/usr/bin/zsh", "it's here", r"'it'\''s here'"),
+            ("powershell.exe", "it's here", "'it''s here'"),
+            (r"C:\tools\pwsh.exe", "a\u{2019};b", "'a\u{2019}\u{2019};b'"),
+            ("pwsh", r"C:\Users\me", r"C:\Users\me"),
+            ("cmd.exe", r"C:\My Files & more", r#""C:\My Files & more""#),
+        ];
+        for (shell, word, line) in shells {
+            let got = quote_for(Dialect::of(shell), &[(*word).to_owned()]);
+            assert_eq!(got, *line, "{shell} {word}");
         }
         let times: &[(&str, Option<f64>, &str)] = &[
             ("90", Some(90.0), "1:30"),
