@@ -24,6 +24,21 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Over a hundred bugs found in a review of the whole app. The ones that lost something or acted in the wrong place:
+  - A failed AppImage download deleted the folder the app was in.
+  - A second window's tabs replaced the first one's in the saved state. Every window's tabs are kept now, and come back
+    together in one window.
+  - Closing a pane could leave its background programs running.
+  - Session and machine menus act on the server the row is from, and dragging, renaming, zooming and reopening a tab no
+    longer act on another one.
+  - A trust rule could be passed by with another spelling of the host's name.
+  - Two saves of the settings at once could spoil the file, and an edit made by hand was written over.
+- Clicking the find field sent what was typed to the terminal.
+- Films stop when their pane leaves the screen.
+- `scee` handles `?`, `#`, `--` and pipes in file names, and no longer prints a file name's control characters.
+- AltGr types its character instead of a Ctrl+Alt shortcut.
+- macOS and Windows get their own shortcuts where the system keeps the usual one, and Windows can check for updates.
+  Neither has been tried on a real machine yet.
 - The pane header flickered with the program's top row: when two colours shared it about evenly, when a program cleared
   and repainted slowly, and when coloured output scrolled by. It now follows only a colour that clearly leads, and rests
   while the row keeps changing. It also took a new colour late, as it waited for something else to draw.
