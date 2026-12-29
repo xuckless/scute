@@ -865,14 +865,6 @@ pub fn setup_agents(home: &Path, data: &Path) -> std::io::Result<()> {
             None => std::fs::remove_file(&settings_path),
         };
     };
-    if let Some(rex) = which("rex") {
-        let mut cmd = Command::new(rex);
-        cmd.args(["skill", "setup"]);
-        let (done, _, _) = run_timed(&mut cmd, std::time::Duration::from_secs(120))?;
-        if !done.success() {
-            log::warn!("rex skill setup did not finish");
-        }
-    }
     write_atomic(&hook, HOOK_SCRIPT.as_bytes())?;
     #[cfg(unix)]
     {
@@ -883,7 +875,17 @@ pub fn setup_agents(home: &Path, data: &Path) -> std::io::Result<()> {
     let command = hook_command(data);
     edit_settings(home, |s| with_hooks(s, &command)).inspect_err(|_| undo())?;
     let skill = home.join(CLAUDE_SKILL);
-    write_atomic(&skill.join("SKILL.md"), SKILL.as_bytes()).inspect_err(|_| undo())
+    write_atomic(&skill.join("SKILL.md"), SKILL.as_bytes()).inspect_err(|_| undo())?;
+    // Rex's part last: nothing of ours can fail after it and leave it set up behind a failed run.
+    if let Some(rex) = which("rex") {
+        let mut cmd = Command::new(rex);
+        cmd.args(["skill", "setup"]);
+        let (done, _, _) = run_timed(&mut cmd, std::time::Duration::from_secs(120))?;
+        if !done.success() {
+            log::warn!("rex skill setup did not finish");
+        }
+    }
+    Ok(())
 }
 
 /// Undoes `setup_agents`, Rex's part included.
