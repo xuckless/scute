@@ -336,7 +336,7 @@ impl Scute {
             Some((label, (.., Pick::Act(name)))) => (label, name),
             Some(_) | None => {
                 return self.settings(
-                    crate::settings::Open::Section(crate::settings::SHORTCUTS),
+                    crate::settings::Open::Page(crate::settings::SHORTCUTS),
                     window,
                     cx,
                 );
@@ -344,7 +344,7 @@ impl Scute {
         };
         if self.settings.is_none() {
             self.settings(
-                crate::settings::Open::Section(crate::settings::SHORTCUTS),
+                crate::settings::Open::Page(crate::settings::SHORTCUTS),
                 window,
                 cx,
             )

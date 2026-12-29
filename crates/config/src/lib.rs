@@ -534,19 +534,189 @@ pub struct Place {
     pub label: String,
 }
 
-/// Our menus (`menu.rs`): sizes, and what the bar's menus hold.
+/// The settings (`settings/`): every size of the pages, the rail and their controls.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsUi {
-    /// How wide the names' column is (grid): the controls start right after it; narrower in a tight window.
-    pub label: f32,
-    pub label_tight: f32,
     /// The welcome's column at most (grid): narrower when the window is.
     pub welcome_width: f32,
     /// The app's mark on the welcome's first step (grid).
     pub welcome_mark: f32,
+    /// How thick the ring around what the keyboard is on is (grid).
+    pub ring: f32,
+    /// How tall a line of words is on a page (grid).
+    pub line: f32,
+    /// A row on a page, and one in the welcome.
+    pub row: RowUi,
+    pub welcome_row: RowUi,
+    pub rail: RailUi,
+    pub page: PageUi,
+    pub slider: SliderUi,
+    pub number: NumberUi,
+    pub switch: SwitchUi,
+    pub segment: SegmentUi,
+    pub well: WellUi,
+    pub button: ButtonUi,
+    pub themes: ThemesUi,
+    pub ask: AskUi,
 }
 
+/// One row of a setting (grid).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RowUi {
+    pub height: f32,
+    pub pad: f32,
+    /// Between its name and its control.
+    pub gap: f32,
+    pub radius: f32,
+    /// The wash of ink on the row under the pointer.
+    pub hover: f32,
+    /// How wide the names' column is: the controls start right after it. Narrower in a tight window; long for the
+    /// choices, whose names are whole sentences.
+    pub name: f32,
+    pub name_tight: f32,
+    pub name_long: f32,
+}
+
+/// The settings' rail (grid): insets run top, right, bottom, left.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RailUi {
+    pub width: f32,
+    pub pad: [f32; 4],
+    pub row: f32,
+    /// A row's inset, and between its icon and name.
+    pub inset: f32,
+    pub radius: f32,
+    pub gap: f32,
+    /// Above and below a group's name.
+    pub head: [f32; 2],
+}
+
+/// A page of the settings and its cards (grid): insets run top, right, bottom, left.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageUi {
+    pub pad: [f32; 4],
+    /// The title's text, its row, and the room under it.
+    pub title: f32,
+    pub title_row: f32,
+    pub title_gap: f32,
+    /// A card at its widest, its inset, the room under it, its corner.
+    pub card: f32,
+    pub card_pad: f32,
+    pub card_gap: f32,
+    pub card_radius: f32,
+    /// The row that opens the Advanced fold, and how far the fold slides in from.
+    pub more: f32,
+    pub slide: f32,
+    /// The app's mark on Updates and about, that row's height, and the version's text.
+    pub mark: f32,
+    pub about: f32,
+    pub version: f32,
+}
+
+/// The slider (grid): its track narrows to `least` where the row is short of room.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SliderUi {
+    pub width: f32,
+    pub least: f32,
+    pub height: f32,
+    pub groove: f32,
+    /// The mark at the shipped value: wide, high, and how far down it starts.
+    pub tick: [f32; 2],
+    pub tick_at: f32,
+    pub knob: f32,
+    /// How many times its size the knob is under the pointer, and pressed.
+    pub hover: f32,
+    pub press: f32,
+}
+
+/// The number field (grid): its least width, and how its minus and plus repeat while held (first after, then every).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NumberUi {
+    pub width: f32,
+    pub height: f32,
+    pub button: f32,
+    pub radius: f32,
+    pub repeat_ms: [u64; 2],
+}
+
+/// The switch (grid).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SwitchUi {
+    pub width: f32,
+    pub height: f32,
+    pub knob: f32,
+    pub inset: f32,
+}
+
+/// The segmented control (grid): its corners outside and inside, and how many choices and letters it takes before a
+/// menu reads better.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SegmentUi {
+    pub height: f32,
+    pub pad: f32,
+    pub inset: f32,
+    pub radius: [f32; 2],
+    pub most: usize,
+    pub letters: usize,
+}
+
+/// A value's well on a page (grid): its inset, between its words and icon, and its widest.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WellUi {
+    pub pad: f32,
+    pub gap: f32,
+    pub most: f32,
+}
+
+/// A button of words on a page (grid), and its scale while pressed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ButtonUi {
+    pub height: f32,
+    pub pad: f32,
+    pub gap: f32,
+    pub radius: f32,
+    pub press: f32,
+}
+
+/// The themes' cards (grid).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThemesUi {
+    /// A card's least width, and all of them side by side at most.
+    pub least: f32,
+    pub most: f32,
+    pub gap: f32,
+    pub pad: f32,
+    pub radius: f32,
+    /// The picture's height, corner and inset (up and down, side to side), its text and its lines.
+    pub picture: f32,
+    pub picture_radius: f32,
+    pub picture_pad: [f32; 2],
+    pub text: f32,
+    pub line: f32,
+    /// The name's row, and its inset.
+    pub name: f32,
+    pub name_inset: f32,
+    /// How wide a colour's name is beside its well, where a theme's colours are changed.
+    pub colour: f32,
+}
+
+/// The one question the settings ask (grid): how far it sits off what opened it, and the scale it grows from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AskUi {
+    pub width: f32,
+    pub pad: f32,
+    pub radius: f32,
+    pub gap: f32,
+    pub from: f32,
+}
+
+/// Our menus (`menu.rs`): sizes, and what the bar's menus hold.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MenuUi {
@@ -617,6 +787,8 @@ pub struct Wash {
     /// Parallax's highlight token, dark and light.
     pub highlight: f32,
     pub highlight_light: f32,
+    /// What is chosen, or pressed to act, on a page: light theme, dark theme.
+    pub raised: [f32; 2],
 }
 
 /// What Parallax still draws for us (the window controls), on our grid.

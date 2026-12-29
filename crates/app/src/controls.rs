@@ -4,22 +4,302 @@
 use crate::look::{Look, hsla};
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
-    AnyElement, App, Bounds, CornerShape, Div, ElementId, FontWeight, Global, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
-    PathBuilder, Pixels, Point, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Window, canvas, div, linear_color_stop, linear_gradient, point, px,
+    AnyElement, App, Bounds, BoxShadow, ClickEvent, CornerShape, Div, ElementId, FontWeight,
+    Global, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, PathBuilder, Pixels, Point, Role, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, StyledTransform as _, Toggled, Window, canvas, div,
+    linear_color_stop, linear_gradient, point, px,
 };
 use parallax::icons::icon;
-use scute_config::Rgb;
+use parallax::prelude::ActiveTheme as _;
+use parallax_style::layout_id::LayoutIdExt as _;
+use parallax_style::transition::{Props, TransitionExt as _};
+use scute_config::{Rgb, RowUi};
 use std::cell::Cell;
 use std::rc::Rc;
+
+/// Where a control is drawn: on a page of the settings, or in the welcome, which keeps the controls it has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dress {
+    Page,
+    Welcome,
+}
+
+/// Reached with Tab and pressed with Enter or Space, with a ring of the accent inside it while the keyboard is on it.
+pub fn reach(d: Stateful<Div>, look: &Look) -> Stateful<Div> {
+    let ring = BoxShadow::new(px(0.), px(0.), hsla(look.roles.accent))
+        .spread_radius(look.g(look.ui.settings.ring))
+        .inset();
+    d.tab_index(0).focus_visible(move |s| s.shadow(vec![ring]))
+}
+
+/// A row of a setting: washed under the pointer; the caller adds its name and what follows it.
+pub fn line(id: impl Into<ElementId>, look: &Look, ui: &RowUi) -> Stateful<Div> {
+    div()
+        .id(id)
+        .group("row")
+        .min_h(look.g(ui.height))
+        .px(look.g(ui.pad))
+        .flex()
+        .items_center()
+        .gap(look.g(ui.gap))
+        .rounded(look.g(ui.radius))
+        .corner_shape(CornerShape::Continuous)
+        .hover(|d| d.bg(look.wash(ui.hover)))
+}
+
+/// What a button on a page is for: it says how loud it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    Plain,
+    /// The question's answer that takes something away.
+    Red,
+    Quiet,
+}
+
+/// A button of words on a page, with an icon before them if it has one.
+pub fn act(
+    id: impl Into<ElementId>,
+    look: &Look,
+    (glyph, label): (Option<&'static str>, String),
+    act: Act,
+    press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let (r, ui) = (&look.roles, &look.ui.settings.button);
+    let over = look.wash(look.ui.settings.row.hover);
+    let (ground, ink) = match act {
+        Act::Plain => (look.raised(), r.ink),
+        Act::Red => (hsla(r.red), r.ground),
+        Act::Quiet => (look.wash(0.), r.ink2),
+    };
+    reach(div().id(id), look)
+        .flex_none()
+        .h(look.g(ui.height))
+        .px(look.g(ui.pad))
+        .flex()
+        .items_center()
+        .gap(look.g(ui.gap))
+        .rounded(look.g(ui.radius))
+        .corner_shape(CornerShape::Continuous)
+        .font_family(SharedString::from(look.ui.kind.round.clone()))
+        .when(act == Act::Red, |d| d.font_weight(FontWeight::MEDIUM))
+        .text_color(hsla(ink))
+        .bg(ground)
+        .cursor_pointer()
+        .hover(move |d| d.bg(ground.blend(over)))
+        .active(|d| d.scale(ui.press))
+        .role(Role::Button)
+        .aria_label(SharedString::from(label.clone()))
+        .on_click(move |ev, window, cx| {
+            cx.stop_propagation();
+            press(ev, window, cx)
+        })
+        .children(glyph.map(|name| icon(name).color(hsla(ink))))
+        .child(label)
+}
+
+/// The segments of a choice of a few short words: (what it stands for, its words, whether it is the one).
+pub fn segments<T: Clone + 'static>(
+    id: SharedString,
+    look: &Look,
+    label: String,
+    choices: Vec<(T, String, bool)>,
+    pick: impl Fn(T, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let (r, ui) = (&look.roles, &look.ui.settings.segment);
+    let pick = Rc::new(pick);
+    let at = choices.iter().position(|(.., on)| *on);
+    let values: Vec<T> = choices.iter().map(|(v, ..)| v.clone()).collect();
+    let step = pick.clone();
+    let slide = cx.theme().motion.fast_spatial.clone();
+    let row = reach(div().id(id.clone()), look)
+        .flex_none()
+        .flex()
+        .p(look.g(ui.inset))
+        .rounded(look.g(ui.radius[0]))
+        .corner_shape(CornerShape::Continuous)
+        .bg(hsla(r.well))
+        .role(Role::RadioGroup)
+        .aria_label(SharedString::from(label))
+        // The arrows pick the one beside it.
+        .on_key_down(move |ev, window, cx| {
+            let to = match (ev.keystroke.key.as_str(), at) {
+                ("left", Some(i)) => i.checked_sub(1),
+                ("right", Some(i)) => Some(i + 1),
+                ("left" | "right", None) => Some(0),
+                (_, _) => return,
+            };
+            cx.stop_propagation();
+            if let Some(v) = to.and_then(|i| values.get(i)) {
+                step(v.clone(), window, cx)
+            }
+        })
+        .children(
+            choices
+                .into_iter()
+                .enumerate()
+                .map(|(i, (value, words, on))| {
+                    let pick = pick.clone();
+                    div()
+                        .id((id.clone(), i))
+                        .relative()
+                        .h(look.g(ui.height))
+                        .px(look.g(ui.pad))
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .text_color(hsla(if on { r.ink } else { r.ink2 }))
+                        .role(Role::RadioButton)
+                        .aria_label(SharedString::from(words.clone()))
+                        .aria_selected(on)
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            pick(value.clone(), window, cx)
+                        })
+                        // What is chosen slides from one to the next.
+                        .children(on.then(|| {
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .rounded(look.g(ui.radius[1]))
+                                .corner_shape(CornerShape::Continuous)
+                                .bg(look.raised())
+                                .layout_id(SharedString::from(format!("pill {id}")))
+                                .with_transition(slide.clone())
+                        }))
+                        .child(div().relative().child(words))
+                }),
+        );
+    // The pill moves inside the control, not with the page as it scrolls: this one follows its place at once.
+    row.morph_layout(SharedString::from(format!("segments {id}")))
+        .with_transition(crate::look::now())
+        .into_any_element()
+}
+
+/// The slider: a groove filled with the accent up to `at` (0 to 1), a tick at `tick`, and a round knob that grows
+/// under the pointer and while `held`. `press` gets the press and where the track is.
+pub fn slider(
+    id: SharedString,
+    look: &Look,
+    (at, tick): (f32, Option<f32>),
+    held: bool,
+    press: impl Fn(&MouseDownEvent, Bounds<Pixels>, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Stateful<Div> {
+    let (r, ui) = (&look.roles, &look.ui.settings.slider);
+    let g = |n: f32| look.g(n);
+    let seen: Rc<Cell<Bounds<Pixels>>> = Rc::default();
+    let track = seen.clone();
+    let groove = |colour| {
+        div()
+            .absolute()
+            .left_0()
+            .top(g((ui.height - ui.groove) / 2.))
+            .h(g(ui.groove))
+            .rounded_full()
+            .bg(hsla(colour))
+    };
+    let knob = div()
+        .id(SharedString::from(format!("knob {id}")))
+        .absolute()
+        .left(parallax::gpui::relative(at))
+        .ml(g(-ui.knob / 2.))
+        .top(g((ui.height - ui.knob) / 2.))
+        .size(g(ui.knob))
+        .rounded_full()
+        .bg(hsla(r.ink))
+        .group_hover("slider", |d| d.scale(ui.hover))
+        .when(held, |d| d.scale(ui.press))
+        .transition(Props::SCALE, cx.theme().motion.hover.clone());
+    reach(div().id(id), look)
+        .group("slider")
+        .relative()
+        .w(g(ui.width))
+        .min_w(g(ui.least))
+        .flex_shrink(1.)
+        .h(g(ui.height))
+        .rounded(g(ui.height / 4.))
+        .cursor_pointer()
+        .role(Role::Slider)
+        .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+            cx.stop_propagation();
+            press(ev, seen.get(), window, cx)
+        })
+        .child(
+            canvas(move |b, _, _| track.set(b), |_, _, _, _| {})
+                .absolute()
+                .size_full(),
+        )
+        .child(groove(r.line).right_0())
+        .child(groove(r.accent).w(parallax::gpui::relative(at)))
+        .children(tick.map(|t| {
+            div()
+                .absolute()
+                .left(parallax::gpui::relative(t))
+                .ml(g(-ui.tick[0] / 2.))
+                .top(g(ui.tick_at))
+                .w(g(ui.tick[0]))
+                .h(g(ui.tick[1]))
+                .rounded_full()
+                .bg(hsla(r.ink3))
+        }))
+        .child(knob)
+}
+
+/// The switch on a page: a track that fills with the accent, and a knob that slides across it.
+pub fn toggle(
+    id: SharedString,
+    look: &Look,
+    label: String,
+    on: bool,
+    set: impl Fn(bool, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let (r, ui) = (&look.roles, &look.ui.settings.switch);
+    let g = |n: f32| look.g(n);
+    let motion = &cx.theme().motion;
+    let (track, knob, at) = match on {
+        true => (r.accent, r.on_accent, ui.width - ui.knob - ui.inset),
+        false => (r.line, r.ink2, ui.inset),
+    };
+    let toggled = if on { Toggled::True } else { Toggled::False };
+    reach(div().id(id.clone()), look)
+        .flex_none()
+        .relative()
+        .w(g(ui.width))
+        .h(g(ui.height))
+        .rounded_full()
+        .bg(hsla(track))
+        .cursor_pointer()
+        .role(Role::Switch)
+        .aria_label(SharedString::from(label))
+        .aria_toggled(toggled)
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            set(!on, window, cx)
+        })
+        .child(
+            div()
+                .id(SharedString::from(format!("knob {id}")))
+                .absolute()
+                .top(g(ui.inset))
+                .left(g(at))
+                .size(g(ui.knob))
+                .rounded_full()
+                .bg(hsla(knob))
+                .transition(Props::INSET | Props::COLORS, motion.fast_spatial.clone()),
+        )
+        .transition(Props::COLORS, motion.hover.clone())
+        .into_any_element()
+}
 
 /// A glyph button, as the pane header's: an icon in a square that washes under the pointer.
 pub fn glyph(
     id: impl Into<ElementId>,
     look: &Look,
     name: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     press: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     div()

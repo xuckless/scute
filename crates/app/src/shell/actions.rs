@@ -311,7 +311,7 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
         s.settings(Open::Any, w, cx)
     }),
     ("shortcuts", "Keyboard shortcuts", "keyboard", |s, w, cx| {
-        s.settings(Open::Section(crate::settings::SHORTCUTS), w, cx)
+        s.settings(Open::Page(crate::settings::SHORTCUTS), w, cx)
     }),
     ("welcome", "Show the welcome", "book", |s, w, cx| {
         s.settings(Open::Welcome, w, cx)
@@ -320,7 +320,7 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
         "recommendations",
         "Recommendations",
         "package",
-        |s, w, cx| s.settings(Open::Section(crate::card::RECOMMEND), w, cx),
+        |s, w, cx| s.settings(Open::Page(crate::card::RECOMMEND), w, cx),
     ),
     ("inspect", "Inspect layout", "search", |_, w, cx| {
         parallax::widgets::inspector::toggle(w, cx)

@@ -1,24 +1,84 @@
 //! The welcome: a few steps over the same rows and cards, one column in the middle of the window.
 
 use super::page::head;
-use super::rail::{Rail, rail_row};
+use super::rail::Rail;
+use super::values::Known;
 use super::view::Go;
 use super::{Settings, SettingsEvent};
 use crate::card::Cards;
-use crate::controls::{button, plain};
-use crate::look::hsla;
+use crate::controls::{Dress, button, plain};
+use crate::look::{Look, hsla};
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
-    AnyElement, AnyView, App, Context, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, svg,
+    AnyElement, AnyView, App, Context, CornerShape, Div, ElementId, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    div, svg,
 };
+use parallax::icons::icon;
 use parallax::prelude::ActiveTheme as _;
 use parallax_style::transition::{Props, TransitionExt as _};
-use scute_config::walk::{Body, Row, Step};
-use serde_json::Value;
+use scute_config::walk::{Body, Step};
 
-/// The app's mark, one colour, for the welcome (`assets/brand`, drawn by scripts/brand.py).
-const MARK: &[u8] = include_bytes!("../../../../assets/brand/scute-one-colour.svg");
+/// A step in the row of steps, as a side tab: icon and name; the one shown wears the milky pill.
+fn step_tab(
+    look: &Look,
+    rail: Rail,
+    id: impl Into<ElementId>,
+    glyph_name: &str,
+    label: String,
+    on: bool,
+) -> Stateful<Div> {
+    let r = &look.roles;
+    // Icons alone still say their name to a screen reader.
+    let name = match rail {
+        Rail::Named => Some(label.clone()),
+        Rail::Icons | Rail::Top => None,
+    };
+    div()
+        .id(id)
+        .aria_label(SharedString::from(label))
+        .flex_none()
+        .h(look.g(9.))
+        .pl(look.g(2.))
+        .pr(look.g(1.5))
+        .flex()
+        .items_center()
+        .gap(look.g(2.))
+        .rounded(look.g(2.5))
+        .corner_shape(CornerShape::Continuous)
+        .cursor_pointer()
+        .font_family(SharedString::from(look.ui.kind.round.clone()))
+        .map(|d| {
+            if on {
+                d.backdrop(look.milk(0.72).fallback(hsla(r.raised_hover)))
+            } else {
+                d.hover(|d| d.bg(look.wash(0.12)))
+                    .active(|d| d.bg(look.wash(0.16)))
+            }
+        })
+        .role(Role::Tab)
+        .aria_selected(on)
+        .child(
+            icon(SharedString::from(glyph_name.to_owned())).color(hsla(if on {
+                r.ink
+            } else {
+                r.ink2
+            })),
+        )
+        .children(name.map(|name| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(hsla(r.ink).opacity(if on { 1. } else { 0.78 }))
+                .font_weight(if on {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .child(name)
+        }))
+}
 
 impl Settings {
     /// The welcome on the step `id`. One column, as wide as reads well and no wider than the window: the steps, the
@@ -27,7 +87,7 @@ impl Settings {
         &self,
         id: &str,
         shape: Rail,
-        all: &[(Row, Value, Option<Value>)],
+        all: &[Known],
         fold: impl Fn(String, &mut App) + Clone + 'static,
         tip: impl Fn(String, &mut App) -> AnyView + Clone + 'static,
         cx: &mut Context<Self>,
@@ -46,7 +106,7 @@ impl Settings {
             .gap(look.g(1.))
             .children(w.steps.iter().map(|st| {
                 let to = st.id.clone();
-                rail_row(
+                step_tab(
                     &look,
                     shape,
                     SharedString::from(format!("step {}", st.id)),
@@ -123,7 +183,7 @@ impl Settings {
     fn step_body(
         &self,
         step: Option<&Step>,
-        all: &[(Row, Value, Option<Value>)],
+        all: &[Known],
         fold: impl Fn(String, &mut App) + Clone + 'static,
         tip: impl Fn(String, &mut App) -> AnyView + Clone + 'static,
         cx: &mut Context<Self>,
@@ -138,7 +198,7 @@ impl Settings {
                     .py(look.g(4.))
                     .child(
                         svg()
-                            .data(MARK)
+                            .data(crate::update::MARK)
                             .size(look.g(ui.settings.welcome_mark))
                             .text_color(hsla(r.accent)),
                     )
@@ -146,19 +206,23 @@ impl Settings {
             ],
             Some(Body::Rows { rows }) => rows
                 .iter()
-                .filter_map(|path| all.iter().find(|(row, ..)| row.path == *path))
-                .map(|(row, now, shipped)| self.row(row, now, shipped.as_ref(), 0, None, cx))
+                .filter_map(|path| all.iter().find(|k| k.row.path == *path))
+                .map(|k| self.row(&k.row, &k.now, k.shipped.as_ref(), 0, None, cx))
                 .collect(),
             Some(Body::Tools { tools }) => crate::card::recommendations(
                 &look,
-                self.label(),
+                (Dress::Welcome, &self.row_ui()),
                 tip.clone(),
                 Cards::Tools(tools),
                 cx,
             ),
-            Some(Body::Agents) => {
-                crate::card::recommendations(&look, self.label(), tip.clone(), Cards::Agents, cx)
-            }
+            Some(Body::Agents) => crate::card::recommendations(
+                &look,
+                (Dress::Welcome, &self.row_ui()),
+                tip.clone(),
+                Cards::Agents,
+                cx,
+            ),
             Some(Body::Choices) => {
                 crate::choices::rows(&self.meta.choices, &self.shut, &look, fold.clone(), cx)
             }
@@ -172,6 +236,7 @@ mod tests {
     use super::*;
     use scute_config::store::FILES;
     use scute_config::walk::{DEFAULT_SETTINGS, Settings as Meta};
+    use serde_json::Value;
     use std::collections::HashSet;
 
     #[test]

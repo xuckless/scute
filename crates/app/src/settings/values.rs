@@ -2,12 +2,41 @@
 
 use super::mode::{Event, Mode};
 use super::{Settings, Typing};
-use crate::field::{Field, FieldEvent};
+use crate::controls::Dress;
+use crate::field::{Field, FieldEvent, Ground};
 use crate::live;
 use parallax::gpui::{App, AppContext as _, Context, FocusHandle};
+use scute_config::Roles;
 use scute_config::store::FILES;
-use scute_config::walk::{Kind, Row};
+use scute_config::walk::{Kind, Place, Row, matches};
 use serde_json::Value;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// A row with its value now, the one it goes back to, and where it is shown.
+pub(super) struct Known {
+    pub row: Row,
+    pub now: Value,
+    pub shipped: Option<Value>,
+    pub place: Option<Place>,
+    /// The kind of the row it is inside, and whether that one's keys are the person's: a list's items move and go, a
+    /// map's keys go.
+    pub parent: Option<(Kind, bool)>,
+}
+
+/// A theme as its card shows it.
+pub(super) struct Worn {
+    pub name: String,
+    pub light: bool,
+    pub roles: Roles,
+}
+
+/// What the pages are drawn from.
+pub(super) struct Walked {
+    pub rows: Vec<Known>,
+    /// In the files' order: a theme's place here is its place in `themes`.
+    pub themes: Vec<Worn>,
+}
 
 impl Settings {
     /// What settings.json offers at `path`, a part of an offered value too.
@@ -44,7 +73,14 @@ impl Settings {
             *slot = put;
             (at, put) = (parent.to_owned(), whole);
         }
-        match live::set(cx, &at, put) {
+        // The theme worn goes by its name: a new name is still the one worn.
+        let renamed = matches("themes/*/name", &at)
+            && live::value(cx, &at).0 == live::value(cx, "ui/theme").0;
+        let name = renamed.then(|| put.clone());
+        match live::set(cx, &at, put).and_then(|()| match name {
+            Some(name) => live::set(cx, "ui/theme", name),
+            None => Ok(()),
+        }) {
             Ok(()) => self.notes.remove(path),
             Err(e) => self.notes.insert(path.to_owned(), e),
         };
@@ -91,10 +127,12 @@ impl Settings {
     pub(super) fn edit(&mut self, path: &str, kind: Kind, cx: &mut Context<Self>) {
         let now = live::value(cx, path).0.cloned();
         let now = now.or_else(|| self.offered(path)).unwrap_or(Value::Null);
-        let text = match &now {
-            Value::String(s) => s.clone(),
-            v => v.to_string(),
+        let text = match (&now, kind) {
+            (_, Kind::Number) => self.typed(path, cx),
+            (Value::String(s), _) => s.clone(),
+            (v, _) => v.to_string(),
         };
+        let times = self.times(&self.meta.meta(path));
         let at = path.to_owned();
         let typing = self.field(
             &text,
@@ -109,7 +147,7 @@ impl Settings {
                     }
                     // Only a finite number is a number: "nan" and "inf" parse, but JSON has no word for them.
                     Kind::Number => match text.trim().parse::<f64>() {
-                        Ok(n) if n.is_finite() => s.put_number(&at, n, cx),
+                        Ok(n) if n.is_finite() => s.put_number(&at, n / times, cx),
                         Ok(_) | Err(_) => {
                             s.notes.insert(at.clone(), "Not a number".into());
                             cx.notify()
@@ -128,6 +166,13 @@ impl Settings {
             },
             cx,
         );
+        // A page's number is typed in its own field, over what it says now.
+        if kind == Kind::Number && self.dress() == Dress::Page {
+            typing.field.update(cx, |f, cx| {
+                f.ground = Ground::Middle;
+                f.select_all(cx)
+            })
+        }
         self.go(
             Event::Open(Mode::Edit {
                 path: path.to_owned(),
@@ -137,13 +182,36 @@ impl Settings {
         )
     }
 
-    pub(super) fn rows_of(&self, cx: &App) -> Vec<(Row, Value, Option<Value>)> {
-        FILES
-            .iter()
+    /// Every row and every theme as they are now, walked once until something changes.
+    pub(super) fn walked(&mut self, cx: &App) -> Rc<Walked> {
+        if let Some(walked) = &self.walked {
+            return walked.clone();
+        }
+        let design = live::design(cx);
+        let themes = design.themes.iter().map(|t| Worn {
+            name: t.name.clone(),
+            light: t.is_light(&design.ui.derive),
+            roles: t.roles(&design.ui.derive),
+        });
+        let walked = Rc::new(Walked {
+            rows: self.rows_of(cx),
+            themes: themes.collect(),
+        });
+        self.walked = Some(walked.clone());
+        walked
+    }
+
+    fn rows_of(&self, cx: &App) -> Vec<Known> {
+        let rows: Vec<Row> = (FILES.iter())
             .flat_map(|(file, _)| {
                 let now = live::value(cx, file).0.cloned().unwrap_or(Value::Null);
                 self.meta.walk(file, &now)
             })
+            .collect();
+        let kinds: HashMap<String, (Kind, bool)> = (rows.iter())
+            .map(|r| (r.path.clone(), (r.kind, r.meta.map)))
+            .collect();
+        rows.into_iter()
             .map(|row| {
                 // A key the file doesn't hold (offered by settings.json) is as shipped until it's set.
                 let (now, shipped) = live::value(cx, &row.path);
@@ -153,14 +221,22 @@ impl Settings {
                     true => self.baseline(&row.path, cx),
                     false => Some(now.clone()),
                 });
-                (row, now, shipped)
+                let place = self.meta.place(&row.path);
+                let parent = row.path.rsplit_once('/').and_then(|(p, _)| kinds.get(p));
+                Known {
+                    parent: parent.copied(),
+                    row,
+                    now,
+                    shipped,
+                    place,
+                }
             })
             .collect::<Vec<_>>()
             .into_iter()
             // What a person looks for first goes first (`first` in settings.json).
             .enumerate()
             .map(|(i, r)| {
-                let at = self.meta.first.iter().position(|p| *p == r.0.path);
+                let at = self.meta.first.iter().position(|p| *p == r.row.path);
                 (at.unwrap_or(i + self.meta.first.len()), r)
             })
             .collect::<std::collections::BTreeMap<_, _>>()

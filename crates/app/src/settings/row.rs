@@ -5,20 +5,21 @@ use super::items::{add_item, add_key, duplicate, move_up, remove};
 use super::mode::{Event, Mode};
 use super::numbers::number;
 use super::specs_of;
-use super::toggle;
-use crate::controls::{curve, glyph, hsv_rgb, pad, picker, rgb_hsv, spot, swatch, switch, well};
+use crate::controls::{
+    Dress, curve, glyph, hsv_rgb, line, pad, picker, reach, rgb_hsv, spot, swatch, switch, toggle,
+    well,
+};
 use crate::field::FieldEvent;
 use crate::live;
 use crate::look::{Look, hsla, keycaps};
-use crate::menu::{Place, Row as MenuRow};
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
-    Anchor, AnyElement, AnyView, App, AppContext as _, Bounds, Context, CornerShape, Div,
-    FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString,
+    AnyElement, AnyView, App, AppContext as _, Bounds, Context, CornerShape, Div,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, Role, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, div,
 };
 use parallax::icons::icon;
-use scute_config::walk::{Kind, Row, range, words};
+use scute_config::walk::{Kind, Row, range};
 use scute_config::{Chord, Platform, Rgb};
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -38,23 +39,113 @@ impl Settings {
     ) -> AnyElement {
         let look = &self.look;
         let r = &look.roles;
+        let ui = self.row_ui();
         let path = row.path.clone();
         let id = |tag: &str| SharedString::from(format!("{tag} {path}"));
-        // Shipped themes keep their names and places (the store refuses otherwise), and come first in the list: the
-        // first of the person's own has one above it to stay under.
-        let shipped_theme = |n: usize| live::value(cx, &format!("themes/{n}")).1.is_some();
-        let theme_at = (path.strip_prefix("themes/")).map(|p| p.strip_suffix("/name").unwrap_or(p));
-        let theme_at = theme_at.and_then(|n| n.parse::<usize>().ok());
-        let fixed = theme_at.is_some_and(shipped_theme);
-        let top = theme_at.is_some_and(|n| n == 0 || shipped_theme(n - 1));
-        let control = self.control(row, now, shipped, fixed, cx);
-        // Typing in place of the control.
-        let control = match &self.mode {
-            Mode::Edit { path: p, typing } | Mode::AddKey { path: p, typing } if *p == path => {
+        let control = self.control(row, now, shipped, cx);
+        let indent = STEP * depth as f32;
+        let heading = matches!(row.kind, Kind::Group | Kind::List);
+        // The names make one column and each control starts right after it, never across the window.
+        let name = div()
+            .flex_none()
+            .w(look.g((ui.name - indent).max(0.)))
+            .map(|d| match self.dress() {
+                // A long name takes a second line.
+                Dress::Page => d.py(look.g(1.)),
+                Dress::Welcome => d.truncate(),
+            })
+            .map(|d| match heading {
+                true => d.text_size(look.small()).text_color(hsla(r.ink3)),
+                false => d.text_color(hsla(r.ink)),
+            })
+            .child(row.name.clone());
+        // Only what ships can go back; something the person added is taken away instead.
+        let changed = shipped.is_some_and(|s| s != now);
+        let body = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(look.g(look.ui.settings.well.gap))
+            .children(self.note(&path))
+            .child(control)
+            .child(
                 div()
-                    .w(look.g(64.))
-                    .child(typing.field.clone())
-                    .into_any_element()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .children(self.tools(row, shipped, parent, changed, cx)),
+            );
+        let mut line = line(id("row"), look, &ui)
+            .pl(look.g(ui.pad + indent))
+            .child(name)
+            .child(body);
+        if let Some(help) = row.meta.help.clone() {
+            line = self.tipped(line, help);
+        }
+        div()
+            .flex()
+            .flex_col()
+            .child(line)
+            .children(self.below(row, now, cx))
+            .into_any_element()
+    }
+
+    /// Why the last change at `path` was refused, quietly beside it.
+    pub(super) fn note(&self, path: &str) -> Option<Div> {
+        let look = &self.look;
+        self.notes.get(path).map(|n| {
+            div()
+                .max_w(look.g(look.ui.settings.well.most))
+                .truncate()
+                .text_size(look.small())
+                .text_color(hsla(look.roles.red))
+                .child(n.clone())
+        })
+    }
+
+    /// `line` with its help, shown on hover only.
+    pub(super) fn tipped(&self, line: Stateful<Div>, help: String) -> Stateful<Div> {
+        let look = self.look.clone();
+        line.tooltip(move |_, cx| -> AnyView {
+            let (help, look) = (help.clone(), look.clone());
+            cx.new(|_| Tip(help.into(), look)).into()
+        })
+    }
+
+    /// A value's well as this place wears it: on a page its own sizes, and reached by the keyboard.
+    pub(super) fn dressed(&self, well: Stateful<Div>) -> Stateful<Div> {
+        let (look, ui) = (&self.look, &self.look.ui.settings.well);
+        match self.dress() {
+            Dress::Page => reach(well, look)
+                .px(look.g(ui.pad))
+                .gap(look.g(ui.gap))
+                .max_w(look.g(ui.most)),
+            Dress::Welcome => well,
+        }
+    }
+
+    /// Whether `path` is a shipped theme's name, which stays (the store refuses otherwise).
+    fn fixed(&self, path: &str, cx: &App) -> bool {
+        path.starts_with("themes/") && path.ends_with("/name") && live::value(cx, path).1.is_some()
+    }
+
+    /// The control a row's kind asks for, or the field it is typed in.
+    pub(super) fn control(
+        &self,
+        row: &Row,
+        now: &Value,
+        shipped: Option<&Value>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let look = &self.look;
+        let r = &look.roles;
+        let path = row.path.clone();
+        let id = |tag: &str| SharedString::from(format!("{tag} {path}"));
+        let dress = self.dress();
+        let typing = match &self.mode {
+            Mode::Edit { path: p, typing } | Mode::AddKey { path: p, typing } if *p == path => {
+                Some(typing.field.clone())
             }
             Mode::Idle
             | Mode::Edit { .. }
@@ -65,117 +156,33 @@ impl Settings {
             | Mode::Bezier(_)
             | Mode::Scrub { .. }
             | Mode::Record { .. }
-            | Mode::FindKey => control,
+            | Mode::Slide { .. }
+            | Mode::Hold { .. }
+            | Mode::FindKey
+            | Mode::Reset => None,
         };
-        // Only what ships can go back; something the person added is taken away instead.
-        let changed = shipped.is_some_and(|s| s != now);
-        let tools = self.tools(row, shipped, parent, (fixed, top, changed), cx);
-        // A theme: its nine colours and a way to wear it.
-        let theme = row.kind == Kind::Group
-            && path.starts_with("themes/")
-            && path.matches('/').count() == 1;
-        let (swatches, wear) = self.theme_parts(theme, &path, now, cx);
-        let note = self.notes.get(&path).cloned();
-        let heading = matches!(row.kind, Kind::Group | Kind::List) && !theme;
-        let mut line = div()
-            .id(id("row"))
-            .group("row")
-            .min_h(look.g(9.))
-            .pl(look.g(3.) + look.g(4.) * depth as f32)
-            .pr(look.g(2.))
-            .flex()
-            .items_center()
-            .gap(look.g(2.))
-            .rounded(look.g(2.))
-            .corner_shape(CornerShape::Continuous)
-            .hover(|d| d.bg(look.wash(0.04)))
-            .child(
-                // The names make one column and each control starts right after it, never across the window.
-                div()
-                    .flex_none()
-                    .w(look.g((self.label() - 4. * depth as f32).max(0.)))
-                    .truncate()
-                    .map(|d| {
-                        if heading {
-                            d.text_size(look.small()).text_color(hsla(r.ink3))
-                        } else {
-                            d.text_color(hsla(r.ink))
-                                .when(theme, |d| d.font_weight(FontWeight::MEDIUM))
-                        }
-                    })
-                    .child(row.name.clone()),
-            )
-            .children(note.map(|n| {
-                div()
-                    .max_w(look.g(60.))
-                    .truncate()
-                    .text_size(look.small())
-                    .text_color(hsla(r.red))
-                    .child(n)
-            }))
-            .children(swatches)
-            .child(control)
-            .children(wear)
-            .child(div().flex().items_center().children(tools));
-        if row.meta.folded {
-            let path = path.clone();
-            line = line
-                .cursor_pointer()
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    toggle(&mut s.unfolded, &path);
-                    cx.notify()
-                }));
-        }
-        if let Some(help) = row.meta.help.clone() {
-            let look = look.clone();
-            line = line.tooltip(move |_, cx| -> AnyView {
-                let (help, look) = (help.clone(), look.clone());
-                cx.new(|_| Tip(help.into(), look)).into()
-            });
-        }
-        let below = self.below(row, now, cx);
-        div()
-            .flex()
-            .flex_col()
-            .child(line)
-            .children(below)
-            .into_any_element()
-    }
-
-    /// The control a row's kind asks for; `fixed` is a shipped theme's, whose name stays.
-    fn control(
-        &self,
-        row: &Row,
-        now: &Value,
-        shipped: Option<&Value>,
-        fixed: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let look = &self.look;
-        let r = &look.roles;
-        let path = row.path.clone();
-        let id = |tag: &str| SharedString::from(format!("{tag} {path}"));
-        let me = cx.entity().downgrade();
-        match row.kind {
-            Kind::Group | Kind::List => div().into_any_element(),
-            Kind::Switch => {
-                let me = me.clone();
-                let path = path.clone();
-                switch(
-                    id("sw"),
-                    look,
-                    now.as_bool().unwrap_or(false),
-                    move |v, _, cx| {
-                        let _ = me.update(cx, |s, cx| s.apply(&path, json!(v), cx));
-                    },
-                )
+        match (row.kind, typing) {
+            // A page's number is typed in its own field, between its minus and plus.
+            (Kind::Number, _) if dress == Dress::Page => self.number(row, cx),
+            (_, Some(field)) => div().w(look.g(64.)).child(field).into_any_element(),
+            (Kind::Group | Kind::List, None) => div().into_any_element(),
+            (Kind::Switch, None) => {
+                let (me, path) = (cx.entity().downgrade(), path.clone());
+                let on = now.as_bool().unwrap_or(false);
+                let set = move |v, _: &mut Window, cx: &mut App| {
+                    let _ = me.update(cx, |s, cx| s.apply(&path, json!(v), cx));
+                };
+                match dress {
+                    Dress::Page => toggle(id("sw"), look, row.name.clone(), on, set, cx),
+                    Dress::Welcome => switch(id("sw"), look, on, set),
+                }
             }
-            Kind::Number => self.number(row, now, shipped, cx),
-            Kind::Colour => self.colour_well(row, now, cx),
-            Kind::Choice | Kind::Font => self.choice_well(row, now, cx),
-            Kind::Bezier => {
+            (Kind::Number, None) => self.scrubber(row, now, shipped, cx),
+            (Kind::Colour, None) => self.colour_well(row, now, cx),
+            (Kind::Choice | Kind::Font, None) => self.choice(row, now, cx),
+            (Kind::Bezier, None) => {
                 let b = bezier(now);
-                well(id("bezier"), look)
+                self.dressed(well(id("bezier"), look))
                     .child(div().w(look.g(8.)).h(look.g(5.)).child(curve(
                         look,
                         b,
@@ -189,7 +196,7 @@ impl Settings {
                     }))
                     .into_any_element()
             }
-            Kind::Key => {
+            (Kind::Key, None) => {
                 let caps = specs_of(cx, path.rsplit('/').next().unwrap_or_default())
                     .first()
                     .and_then(|s| Chord::parse(s, Platform::current()))
@@ -200,11 +207,11 @@ impl Settings {
                     .child(caps)
                     .into_any_element()
             }
-            Kind::Text | Kind::Icon if fixed => div()
+            (Kind::Text | Kind::Icon, None) if self.fixed(&path, cx) => div()
                 .text_color(hsla(r.ink))
                 .child(now.as_str().unwrap_or_default().to_owned())
                 .into_any_element(),
-            Kind::Text | Kind::Icon => self.text_well(row, now, cx),
+            (Kind::Text | Kind::Icon, None) => self.text_well(row, now, cx),
         }
     }
 
@@ -213,133 +220,41 @@ impl Settings {
         let path = row.path.clone();
         let id = |tag: &str| SharedString::from(format!("{tag} {path}"));
         let c = now.as_str().and_then(Rgb::parse).unwrap_or(Rgb([0; 3]));
-        well(id("colour"), look)
+        self.dressed(well(id("colour"), look))
+            .role(Role::Button)
+            .aria_label(SharedString::from(format!("{} {}", row.name, c.hex())))
             .child(swatch(look, c, look.g(4.)))
             .child(c.hex())
-            .on_click(cx.listener({
-                let path = path.clone();
-                move |s, _, _, cx| {
-                    let at = path.clone();
-                    // The knobs follow the hex as soon as it reads as a colour.
-                    let typing = s.field(
-                        &c.hex(),
-                        "#000000",
-                        move |s, ev, text, cx| {
-                            if *ev != FieldEvent::Change {
-                                return;
-                            }
-                            if let Some(typed) = Rgb::parse(text) {
-                                s.go(Event::Hsv(rgb_hsv(typed.0)), cx);
-                                s.apply(&at, json!(typed.hex()), cx)
-                            }
-                        },
-                        cx,
-                    );
-                    s.go(
-                        Event::Open(Mode::Colour {
-                            path: path.clone(),
-                            hsv: rgb_hsv(c.0),
-                            typing,
-                        }),
-                        cx,
-                    )
-                }
-            }))
+            .on_click(cx.listener(move |s, _, _, cx| s.pick_colour(&path, c, cx)))
             .into_any_element()
     }
 
-    fn choice_well(&self, row: &Row, now: &Value, cx: &mut Context<Self>) -> AnyElement {
-        let look = &self.look;
-        let r = &look.roles;
-        let path = row.path.clone();
-        let id = |tag: &str| SharedString::from(format!("{tag} {path}"));
-        let me = cx.entity().downgrade();
-        let open = matches!(&self.mode, Mode::Choice(p) if *p == path);
-        let text = now.as_str().unwrap_or_default().to_owned();
-        // A choice as settings.json words it; fonts, themes and icons by their own names, as written; our
-        // own values in plain words.
-        let shown = |c: &str| match row.meta.labels.get(c) {
-            Some(l) => l.clone(),
-            None if row.kind == Kind::Font
-                || matches!(
-                    row.meta.choices.first().map(String::as_str),
-                    Some("@themes" | "@icons")
-                ) =>
-            {
-                c.to_owned()
-            }
-            None if row.meta.choices.first().is_some_and(|c| c == "@actions") => {
-                match live::design(cx).ui.actions.get(c) {
-                    Some(a) => a.label.clone(),
-                    None => words(c),
+    /// Opens the picker on the colour at `path`, which is `c` now.
+    pub(super) fn pick_colour(&mut self, path: &str, c: Rgb, cx: &mut Context<Self>) {
+        let at = path.to_owned();
+        // The knobs follow the hex as soon as it reads as a colour.
+        let typing = self.field(
+            &c.hex(),
+            "#000000",
+            move |s, ev, text, cx| {
+                if *ev != FieldEvent::Change {
+                    return;
                 }
-            }
-            None => words(c),
-        };
-        let menu = open.then(|| {
-            let choices: Vec<String> = match row.meta.choices.first().map(String::as_str) {
-                _ if row.kind == Kind::Font => self.fonts.clone(),
-                Some("@themes") => live::design(cx)
-                    .themes
-                    .iter()
-                    .map(|t| t.name.clone())
-                    .collect(),
-                Some("@icons") => live::design(cx).icons.draw.keys().cloned().collect(),
-                Some("@actions") => crate::shell::ACTIONS
-                    .iter()
-                    .map(|(n, ..)| (*n).to_owned())
-                    .collect(),
-                Some("@looks") => parallax_looks::LOOKS
-                    .iter()
-                    .map(|(n, _)| (*n).to_owned())
-                    .collect(),
-                _ => row.meta.choices.clone(),
-            };
-            let rows = choices
-                .into_iter()
-                .map(|c| MenuRow::Item {
-                    icon: if row.meta.choices.first().is_some_and(|c| c == "@icons") {
-                        c.clone().into()
-                    } else {
-                        "".into()
-                    },
-                    label: shown(&c).into(),
-                    keys: String::new(),
-                    on: c == text,
-                    lit: false,
-                    pick: c,
-                })
-                .collect();
-            let (pick_me, close_me, at) = (me.clone(), me.clone(), path.clone());
-            div()
-                .absolute()
-                .top(look.g(8.))
-                .right_0()
-                .child(crate::menu::panel(
-                    "choice",
-                    look,
-                    rows,
-                    Place::Hang(Anchor::TopRight),
-                    move |c: String, _, cx| {
-                        let _ = pick_me.update(cx, |s, cx| {
-                            s.go(Event::Done, cx);
-                            s.apply(&at, json!(c), cx)
-                        });
-                    },
-                    move |_, cx| {
-                        let _ = close_me.update(cx, |s, cx| s.go(Event::Done, cx));
-                    },
-                ))
-        });
-        well(id("choice"), look)
-            .child(shown(&text))
-            .child(icon("chevron-down").color(hsla(r.ink3)))
-            .on_click(cx.listener({
-                let path = path.clone();
-                move |s, _, _, cx| s.go(Event::Open(Mode::Choice(path.clone())), cx)
-            }))
-            .children(menu)
-            .into_any_element()
+                if let Some(typed) = Rgb::parse(text) {
+                    s.go(Event::Hsv(rgb_hsv(typed.0)), cx);
+                    s.apply(&at, json!(typed.hex()), cx)
+                }
+            },
+            cx,
+        );
+        self.go(
+            Event::Open(Mode::Colour {
+                path: path.to_owned(),
+                hsv: rgb_hsv(c.0),
+                typing,
+            }),
+            cx,
+        )
     }
 
     fn text_well(&self, row: &Row, now: &Value, cx: &mut Context<Self>) -> AnyElement {
@@ -352,8 +267,18 @@ impl Settings {
             v => v.to_string(),
         };
         let kind = row.kind;
-        well(id("text"), look)
-            .max_w(look.g(80.))
+        let (text, ink) = match (text.is_empty(), self.dress()) {
+            (true, Dress::Page) => (row.meta.empty.clone(), r.ink3),
+            (true, Dress::Welcome) | (false, _) => (text, r.ink),
+        };
+        // The welcome's text wells stay plain.
+        let after = Some(&row.meta.icon).filter(|i| !i.is_empty() && self.dress() == Dress::Page);
+        let after = after.map(|i| icon(SharedString::from(i.clone())).color(hsla(r.ink2)));
+        self.dressed(well(id("text"), look))
+            .max_w(look.g(look.ui.settings.well.most))
+            .role(Role::Button)
+            .aria_label(SharedString::from(row.name.clone()))
+            .aria_value(text.clone())
             .when(kind == Kind::Icon, |d| {
                 d.child(
                     icon(SharedString::from(
@@ -362,7 +287,8 @@ impl Settings {
                     .color(hsla(r.ink)),
                 )
             })
-            .child(div().min_w_0().truncate().child(text))
+            .child(div().min_w_0().truncate().text_color(hsla(ink)).child(text))
+            .children(after)
             .on_click(cx.listener({
                 let path = path.clone();
                 move |s, _, _, cx| s.edit(&path, kind, cx)
@@ -376,7 +302,7 @@ impl Settings {
         row: &Row,
         shipped: Option<&Value>,
         parent: Option<(Kind, bool)>,
-        (fixed, top, changed): (bool, bool, bool),
+        changed: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let look = &self.look;
@@ -401,7 +327,7 @@ impl Settings {
                 shipped.and_then(Value::as_f64).unwrap_or(0.),
             );
             tools.push(
-                glyph(id("shuffle"), look, "shuffle", "Shuffle", move |_, cx| {
+                tool(id("shuffle"), look, "shuffle", "Shuffle", move |_, cx| {
                     let (min, max, step) = range(&meta, ship);
                     let t = (RandomState::new().hash_one(0u8) % 1_000_000) as f64 / 1e6;
                     let v = ((min + (max - min) * t) / step).round() * step;
@@ -413,7 +339,7 @@ impl Settings {
         if row.kind == Kind::List || row.meta.map {
             let list = row.kind == Kind::List;
             tools.push(
-                glyph(
+                tool(
                     id("add"),
                     look,
                     "plus",
@@ -424,40 +350,47 @@ impl Settings {
             );
         }
         if let Some((kind, map)) = parent {
-            if kind == Kind::List && !top {
+            // The first of a list has none to go above.
+            if kind == Kind::List && !path.ends_with("/0") {
                 tools.push(
-                    glyph(
+                    on_hover(tool(
                         id("up"),
                         look,
                         "chevron-up",
                         "Move up",
                         on(move_up, path.clone()),
-                    )
+                    ))
                     .into_any_element(),
                 );
             }
             if kind == Kind::List {
                 tools.push(
-                    glyph(
+                    on_hover(tool(
                         id("copy"),
                         look,
                         "copy",
                         "Duplicate",
                         on(duplicate, path.clone()),
-                    )
+                    ))
                     .into_any_element(),
                 );
             }
-            if (kind == Kind::List || map) && !fixed {
+            if kind == Kind::List || map {
                 tools.push(
-                    glyph(id("remove"), look, "x", "Remove", on(remove, path.clone()))
-                        .into_any_element(),
+                    on_hover(tool(
+                        id("remove"),
+                        look,
+                        "x",
+                        "Remove",
+                        on(remove, path.clone()),
+                    ))
+                    .into_any_element(),
                 );
             }
         }
         if changed {
             tools.push(
-                glyph(
+                tool(
                     id("reset"),
                     look,
                     "reset",
@@ -470,98 +403,47 @@ impl Settings {
         tools
     }
 
-    /// A theme's swatches and its way to be worn; nothing for any other row.
-    fn theme_parts(
-        &self,
-        theme: bool,
-        path: &str,
-        now: &Value,
-        cx: &mut Context<Self>,
-    ) -> (Option<Div>, Option<AnyElement>) {
+    /// The open colour's picker with its hex field, while one is open.
+    pub(super) fn colour_picker(&self, cx: &mut Context<Self>) -> Option<Div> {
         let look = &self.look;
-        let r = &look.roles;
-        let id = |tag: &str| SharedString::from(format!("{tag} {path}"));
-        let me = cx.entity().downgrade();
-        let worn = theme
-            && now.get("name").and_then(Value::as_str) == Some(live::design(cx).ui.theme.as_str());
-        let swatches = theme.then(|| {
-            div().flex().gap(look.g(1.)).children(
-                [
-                    "ground", "ink", "accent", "red", "green", "yellow", "blue", "magenta", "cyan",
-                ]
-                .iter()
-                .filter_map(|k| now.get(*k).and_then(Value::as_str).and_then(Rgb::parse))
-                .map(|c| swatch(look, c, look.g(4.))),
-            )
-        });
-        let wear = theme.then(|| {
-            let name = now
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            if worn {
-                div()
-                    .size(look.g(7.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icon("check").color(hsla(r.accent)))
-                    .into_any_element()
-            } else {
-                let me = me.clone();
-                glyph(
-                    id("wear"),
-                    look,
-                    "contrast",
-                    "Wear this theme",
-                    move |_, cx| {
-                        let _ = me.update(cx, |s, cx| s.apply("ui/theme", json!(name), cx));
-                    },
-                )
-                .into_any_element()
-            }
-        });
-        (swatches, wear)
+        let Mode::Colour { path, hsv, typing } = &self.mode else {
+            return None;
+        };
+        let (path, me) = (path.clone(), cx.entity().downgrade());
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(look.g(2.))
+                .child(picker(look, *hsv, move |hsv, _, cx| {
+                    let _ = me.update(cx, |s, cx| {
+                        let hexed = Rgb(hsv_rgb(hsv)).hex();
+                        s.go(Event::Hsv(hsv), cx);
+                        if let Mode::Colour { typing, .. } = &s.mode {
+                            let f = typing.field.clone();
+                            f.update(cx, |f, cx| f.set_text(&hexed, cx));
+                        }
+                        s.apply(&path, json!(hexed), cx)
+                    });
+                }))
+                .child(typing.field.clone()),
+        )
     }
 
     /// What opens in place under a row: the colour picker, the Bézier's handles.
     fn below(&self, row: &Row, now: &Value, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let look = &self.look;
+        let (look, ui) = (&self.look, self.row_ui());
+        // Under the control, past the name.
+        let indent = ui.pad + ui.name + ui.gap;
         match &self.mode {
-            Mode::Colour {
-                path: p,
-                hsv,
-                typing,
-            } if *p == row.path => {
-                let path = p.clone();
-                let me = cx.entity().downgrade();
-                Some(
-                    div()
-                        .pl(look.g(5. + self.label()))
-                        .pb(look.g(2.))
-                        .flex()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(look.g(2.))
-                                .child(picker(look, *hsv, move |hsv, _, cx| {
-                                    let _ = me.update(cx, |s, cx| {
-                                        let hexed = Rgb(hsv_rgb(hsv)).hex();
-                                        s.go(Event::Hsv(hsv), cx);
-                                        if let Mode::Colour { typing, .. } = &s.mode {
-                                            let f = typing.field.clone();
-                                            f.update(cx, |f, cx| f.set_text(&hexed, cx));
-                                        }
-                                        s.apply(&path, json!(hexed), cx)
-                                    });
-                                }))
-                                .child(typing.field.clone()),
-                        )
-                        .into_any_element(),
-                )
-            }
+            Mode::Colour { path: p, .. } if *p == row.path => Some(
+                div()
+                    .pl(look.g(indent))
+                    .pb(look.g(2.))
+                    .flex()
+                    .children(self.colour_picker(cx))
+                    .into_any_element(),
+            ),
             Mode::Bezier(p) if *p == row.path => {
                 let b = bezier(now);
                 let seen: Rc<Cell<Bounds<Pixels>>> = Rc::default();
@@ -587,7 +469,7 @@ impl Settings {
                 Some(
                     div()
                         .pb(look.g(2.))
-                        .pl(look.g(5. + self.label()))
+                        .pl(look.g(indent))
                         .flex()
                         .child(
                             pad(SharedString::from(format!("bezier-pad {}", p)), drag)
@@ -610,11 +492,40 @@ impl Settings {
             | Mode::Bezier(_)
             | Mode::Scrub { .. }
             | Mode::Record { .. }
-            | Mode::FindKey => {
-                (row.path == "ui/wallpaper/file").then(|| crate::wallpaper::shelf(look))
-            }
+            | Mode::Slide { .. }
+            | Mode::Hold { .. }
+            | Mode::FindKey
+            | Mode::Reset => (row.path == "ui/wallpaper/file").then(|| {
+                let shelf = crate::wallpaper::shelf(look);
+                match self.dress() {
+                    Dress::Page => shelf.pl(look.g(indent)),
+                    Dress::Welcome => shelf.pb(look.g(2.)).pr(look.g(4.)).justify_end(),
+                }
+                .into_any_element()
+            }),
         }
     }
+}
+
+/// How far each level of rows inside rows steps in, grid.
+const STEP: f32 = 4.;
+
+/// A glyph after a control, reached by the keyboard as the control is.
+pub(super) fn tool(
+    id: SharedString,
+    look: &Look,
+    name: &'static str,
+    label: impl Into<SharedString>,
+    press: impl Fn(&mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    reach(glyph(id, look, name, label, press), look)
+}
+
+/// A tool that shows while the pointer is on its row, or the keyboard on it.
+pub(super) fn on_hover(tool: Stateful<Div>) -> Stateful<Div> {
+    tool.opacity(0.)
+        .group_hover("row", |d| d.opacity(1.))
+        .focus(|d| d.opacity(1.))
 }
 
 fn bezier(v: &Value) -> [f32; 4] {

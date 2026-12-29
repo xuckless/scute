@@ -30,6 +30,29 @@ pub(super) fn duplicate(s: &mut Settings, cx: &mut Context<Settings>, path: &str
     s.change(parent, parent, Value::Array(items), cx)
 }
 
+/// A copy of the theme `name` to make one's own: worn, with its colours open.
+pub(super) fn add_theme(s: &mut Settings, cx: &mut Context<Settings>, name: &str) {
+    let Some(Value::Array(themes)) = live::value(cx, "themes").0.cloned() else {
+        return;
+    };
+    let Some(theme) = themes.iter().find(|t| t["name"] == name).cloned() else {
+        return;
+    };
+    let own = renamed(theme, &themes);
+    let (path, named) = (format!("themes/{}", themes.len()), own["name"].clone());
+    s.change("themes", &path, own, cx);
+    s.apply("ui/theme", named, cx);
+    s.dye(&path, cx)
+}
+
+/// Takes the person's own theme at `path` away; worn, the shipped one is worn in its place.
+pub(super) fn remove_theme(s: &mut Settings, cx: &mut Context<Settings>, path: &str) {
+    if live::value(cx, &join(path, "name")).0 == live::value(cx, "ui/theme").0 {
+        s.reset("ui/theme", cx)
+    }
+    remove(s, cx, path)
+}
+
 /// A copy of an item, its `name` (if it has one) marked as a copy no other item has: themes are told apart by name.
 fn renamed(mut v: Value, items: &[Value]) -> Value {
     if let Some(Value::String(n)) = v.get_mut("name") {

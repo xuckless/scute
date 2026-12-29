@@ -1,13 +1,15 @@
 //! The one thing the pane is in the middle of: every (mode, event) and what it asks the pane to do.
 
 use super::{SHORTCUTS, Typing};
+use parallax::gpui::Task;
 use scute_config::Chord;
-use scute_config::walk::join;
+use scute_config::walk::{join, under};
 
 /// The one thing the pane is in the middle of, with what belongs to it. `T` is what a field being typed in carries
-/// (`Typing`); the tests carry `()`. Every change goes through `Mode::next`.
+/// (`Typing`) and `B` the beat a held button repeats on, which stops when the mode goes; the tests carry `()`. Every
+/// change goes through `Mode::next`.
 #[derive(Debug, PartialEq)]
-pub(super) enum Mode<T = Typing> {
+pub(super) enum Mode<T = Typing, B = Task<()>> {
     Idle,
     /// Typing a value (text, number, Bézier, icon) or a theme's new name.
     Edit {
@@ -45,15 +47,29 @@ pub(super) enum Mode<T = Typing> {
         index: usize,
         clash: Option<(String, String)>,
     },
+    /// A slider's knob held: where its track starts and how wide it is.
+    Slide {
+        path: String,
+        left: f32,
+        width: f32,
+    },
+    /// A number's minus or plus held down: `by` steps at each beat.
+    Hold {
+        path: String,
+        by: f64,
+        beat: B,
+    },
     /// Waiting for a chord to find what it does.
     FindKey,
+    /// Asking whether everything goes back to how it shipped: the one question the settings ask.
+    Reset,
 }
 
 /// What can happen to the mode.
 #[derive(Debug, PartialEq)]
-pub(super) enum Event<T = Typing> {
+pub(super) enum Event<T = Typing, B = Task<()>> {
     /// Something was pressed that starts a mode.
-    Open(Mode<T>),
+    Open(Mode<T, B>),
     /// A field was submitted or let go, a menu picked from or shut, a clash answered.
     Done,
     /// Escape, with no modifier.
@@ -76,6 +92,10 @@ pub(super) enum Event<T = Typing> {
     Changed(String),
     /// The colour picker's knobs go here (the hex field read, or the picker dragged).
     Hsv([f32; 3]),
+    /// The held button's beat.
+    Beat,
+    /// Tab or an arrow, with the focus on something in the pane that made no use of it.
+    Walk { back: bool },
 }
 
 /// What a change of mode asks the pane to do.
@@ -103,6 +123,27 @@ pub(super) enum Act {
     },
     /// Type the number at this path.
     Type(String),
+    /// The slider at this path goes `t` of the way along its range.
+    Slide {
+        path: String,
+        t: f32,
+    },
+    /// The number at this path goes `by` steps on.
+    Step {
+        path: String,
+        by: f64,
+    },
+    /// The focus goes to the next control, or the one before.
+    Walk {
+        back: bool,
+    },
+    /// The choice whose menu is open goes to the next one, or the one before.
+    Choose {
+        path: String,
+        back: bool,
+    },
+    /// The focus goes to the question's other answer.
+    Other,
 }
 
 /// Enter on its own: the welcome's Next.
@@ -113,16 +154,32 @@ fn enter() -> Chord {
     }
 }
 
+/// The keys that walk the focus, and whether they walk it back.
+const WALK: &[(&str, bool, bool)] = &[
+    ("tab", false, false),
+    ("tab", true, true),
+    ("down", false, false),
+    ("up", false, true),
+];
+
+/// Which way a chord walks the focus, if it does.
+pub(super) fn walks(chord: &Chord) -> Option<bool> {
+    WALK.iter()
+        .find(|(key, shift, _)| {
+            *chord
+                == Chord {
+                    key: (*key).into(),
+                    shift: *shift,
+                    ..Chord::default()
+                }
+        })
+        .map(|(.., back)| *back)
+}
+
 /// How far the pointer goes before a press on a number is a drag, logical px.
 const SCRUB_SLOP: f32 = 3.;
 
-/// Whether `path` is `root` or inside it.
-pub(super) fn under(path: &str, root: &str) -> bool {
-    path.strip_prefix(root)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-}
-
-impl<T> Mode<T> {
+impl<T, B> Mode<T, B> {
     /// Whether the mode points into `root`, so a change of its shape leaves the mode pointing at the wrong thing.
     fn inside(&self, root: &str) -> bool {
         match self {
@@ -130,16 +187,18 @@ impl<T> Mode<T> {
             | Mode::AddKey { path, .. }
             | Mode::Colour { path, .. }
             | Mode::Scrub { path, .. }
+            | Mode::Slide { path, .. }
+            | Mode::Hold { path, .. }
             | Mode::Choice(path)
             | Mode::Bezier(path) => under(path, root),
             Mode::Record { action, .. } => under(&join(SHORTCUTS, action), root),
-            Mode::Idle | Mode::Import(_) | Mode::FindKey => false,
+            Mode::Idle | Mode::Import(_) | Mode::FindKey | Mode::Reset => false,
         }
     }
 
     /// Every (mode, event) is written out here; add behaviour as a mode, an event or a row, never as a check around
     /// a call to `go`.
-    pub(super) fn next(self, ev: Event<T>) -> (Mode<T>, Act) {
+    pub(super) fn next(self, ev: Event<T, B>) -> (Mode<T, B>, Act) {
         use Mode as M;
         match ev {
             Event::Open(mode) => (mode, Act::Redraw),
@@ -149,6 +208,9 @@ impl<T> Mode<T> {
                 M::Edit { .. }
                 | M::AddKey { .. }
                 | M::Import(_)
+                | M::Slide { .. }
+                | M::Hold { .. }
+                | M::Reset
                 | M::Choice(_)
                 | M::Colour { .. }
                 | M::Bezier(_)
@@ -163,6 +225,9 @@ impl<T> Mode<T> {
                 | M::Edit { .. }
                 | M::AddKey { .. }
                 | M::Import(_)
+                | M::Slide { .. }
+                | M::Hold { .. }
+                | M::Reset
                 | M::Choice(_)
                 | M::Colour { .. }
                 | M::Bezier(_)
@@ -198,10 +263,31 @@ impl<T> Mode<T> {
                 },
                 M::FindKey => (M::Idle, Act::Find(chord)),
                 M::Idle if chord == enter() => (M::Idle, Act::Next),
+                // Not a chord for the app: it goes where it goes from any control.
                 m @ (M::Idle
                 | M::Edit { .. }
                 | M::AddKey { .. }
                 | M::Import(_)
+                | M::Slide { .. }
+                | M::Hold { .. }
+                | M::Reset
+                | M::Choice(_)
+                | M::Colour { .. }
+                | M::Bezier(_)
+                | M::Scrub { .. }
+                | M::Record { clash: Some(_), .. })
+                    if walks(&chord).is_some() =>
+                {
+                    let back = walks(&chord).unwrap_or_default();
+                    m.next(Event::Walk { back })
+                }
+                m @ (M::Idle
+                | M::Edit { .. }
+                | M::AddKey { .. }
+                | M::Import(_)
+                | M::Slide { .. }
+                | M::Hold { .. }
+                | M::Reset
                 | M::Choice(_)
                 | M::Colour { .. }
                 | M::Bezier(_)
@@ -215,6 +301,9 @@ impl<T> Mode<T> {
                 | M::Edit { .. }
                 | M::AddKey { .. }
                 | M::Import(_)
+                | M::Slide { .. }
+                | M::Hold { .. }
+                | M::Reset
                 | M::Choice(_)
                 | M::Colour { .. }
                 | M::Bezier(_)
@@ -222,7 +311,19 @@ impl<T> Mode<T> {
             },
             Event::Move { x, left } => match self {
                 // The button came up somewhere the pane didn't hear it: the drag is over.
-                M::Scrub { .. } if !left => (M::Idle, Act::Redraw),
+                M::Scrub { .. } | M::Slide { .. } | M::Hold { .. } if !left => {
+                    (M::Idle, Act::Redraw)
+                }
+                M::Slide { path, left, width } => {
+                    let t = ((x - left) / width.max(1.)).clamp(0., 1.);
+                    let act = Act::Slide {
+                        path: path.clone(),
+                        t,
+                    };
+                    (M::Slide { path, left, width }, act)
+                }
+                // The pointer trembling on a held button lets nothing go.
+                m @ M::Hold { .. } => (m, Act::Ignore),
                 M::Scrub {
                     path,
                     from,
@@ -253,6 +354,7 @@ impl<T> Mode<T> {
                 | M::Edit { .. }
                 | M::AddKey { .. }
                 | M::Import(_)
+                | M::Reset
                 | M::Choice(_)
                 | M::Colour { .. }
                 | M::Bezier(_)
@@ -264,11 +366,14 @@ impl<T> Mode<T> {
                 M::Scrub {
                     path, moved: false, ..
                 } => (M::Idle, Act::Type(path)),
-                M::Scrub { moved: true, .. } => (M::Idle, Act::Redraw),
+                M::Scrub { moved: true, .. } | M::Slide { .. } | M::Hold { .. } => {
+                    (M::Idle, Act::Redraw)
+                }
                 m @ (M::Idle
                 | M::Edit { .. }
                 | M::AddKey { .. }
                 | M::Import(_)
+                | M::Reset
                 | M::Choice(_)
                 | M::Colour { .. }
                 | M::Bezier(_)
@@ -285,11 +390,56 @@ impl<T> Mode<T> {
                 | M::Edit { .. }
                 | M::AddKey { .. }
                 | M::Import(_)
+                | M::Slide { .. }
+                | M::Hold { .. }
+                | M::Reset
                 | M::Choice(_)
                 | M::Bezier(_)
                 | M::Scrub { .. }
                 | M::Record { .. }
                 | M::FindKey) => (m, Act::Ignore),
+            },
+            Event::Beat => match self {
+                M::Hold { path, by, beat } => {
+                    let act = Act::Step {
+                        path: path.clone(),
+                        by,
+                    };
+                    (M::Hold { path, by, beat }, act)
+                }
+                m @ (M::Idle
+                | M::Edit { .. }
+                | M::AddKey { .. }
+                | M::Import(_)
+                | M::Slide { .. }
+                | M::Reset
+                | M::Choice(_)
+                | M::Colour { .. }
+                | M::Bezier(_)
+                | M::Scrub { .. }
+                | M::Record { .. }
+                | M::FindKey) => (m, Act::Ignore),
+            },
+            Event::Walk { back } => match self {
+                M::Choice(path) => {
+                    let act = Act::Choose {
+                        path: path.clone(),
+                        back,
+                    };
+                    (M::Choice(path), act)
+                }
+                M::Reset => (M::Reset, Act::Other),
+                // The keys are no longer the pane's to take a chord from.
+                M::Record { .. } | M::FindKey => (M::Idle, Act::Walk { back }),
+                m @ (M::Idle
+                | M::Edit { .. }
+                | M::AddKey { .. }
+                | M::Import(_)
+                | M::Slide { .. }
+                | M::Hold { .. }
+                | M::Colour { .. }
+                | M::Bezier(_)
+                | M::Scrub { .. }) => (m, Act::Walk { back }),
             },
         }
     }
@@ -299,8 +449,8 @@ impl<T> Mode<T> {
 pub(super) mod tests {
     use super::*;
 
-    type M = Mode<()>;
-    type E = Event<()>;
+    type M = Mode<(), ()>;
+    type E = Event<(), ()>;
 
     // Every mode that points at a row points into `themes/1`; the recording one into `ui/keys/copy`.
     fn idle() -> M {
@@ -388,6 +538,43 @@ pub(super) mod tests {
             action: "copy".into(),
             index: 1,
             spec: "ctrl+shift+v".into(),
+        }
+    }
+    fn slide() -> M {
+        Mode::Slide {
+            path: "themes/1/size".into(),
+            left: 50.,
+            width: 200.,
+        }
+    }
+    fn hold() -> M {
+        Mode::Hold {
+            path: "themes/1/size".into(),
+            by: -1.,
+            beat: (),
+        }
+    }
+    fn reset() -> M {
+        Mode::Reset
+    }
+    fn slid(t: f32) -> Act {
+        Act::Slide {
+            path: "themes/1/size".into(),
+            t,
+        }
+    }
+    fn walk(back: bool) -> E {
+        Event::Walk { back }
+    }
+    fn plain(key: &str, shift: bool) -> E {
+        Event::Chord {
+            chord: Chord {
+                key: key.into(),
+                shift,
+                ..Chord::default()
+            },
+            spec: key.into(),
+            owners: Vec::new(),
         }
     }
     fn scrubbed() -> Act {
@@ -967,28 +1154,298 @@ pub(super) mod tests {
             ("record hsv", record(false), hsv(), record(false), Ignore),
             ("clash hsv", record(true), hsv(), record(true), Ignore),
             ("find hsv", find(), hsv(), find(), Ignore),
+            // A slider held, a minus or plus held, and the one question.
+            ("slide open", slide(), Event::Open(edit()), edit(), Redraw),
+            ("slide done", slide(), Event::Done, idle(), Redraw),
+            ("slide escape", slide(), Event::Escape, idle(), Take),
+            ("slide modifier", slide(), Event::Modifier, slide(), Ignore),
+            ("slide chord", slide(), chord(&["paste"]), slide(), Ignore),
+            ("slide blur", slide(), Event::Blur, slide(), Ignore),
+            ("slide hsv", slide(), hsv(), slide(), Ignore),
+            (
+                "slide changed elsewhere",
+                slide(),
+                outside(),
+                slide(),
+                Ignore,
+            ),
+            ("slide changed", slide(), inside(), idle(), Redraw),
+            ("slide up", slide(), Event::Up, idle(), Redraw),
+            ("slide move released", slide(), far(false), idle(), Redraw),
+            ("hold open", hold(), Event::Open(edit()), edit(), Redraw),
+            ("hold done", hold(), Event::Done, idle(), Redraw),
+            ("hold escape", hold(), Event::Escape, idle(), Take),
+            ("hold modifier", hold(), Event::Modifier, hold(), Ignore),
+            ("hold chord", hold(), chord(&["paste"]), hold(), Ignore),
+            ("hold blur", hold(), Event::Blur, hold(), Ignore),
+            ("hold hsv", hold(), hsv(), hold(), Ignore),
+            ("hold changed elsewhere", hold(), outside(), hold(), Ignore),
+            ("hold changed", hold(), inside(), idle(), Redraw),
+            ("hold up", hold(), Event::Up, idle(), Redraw),
+            ("hold move released", hold(), far(false), idle(), Redraw),
+            ("reset open", reset(), Event::Open(edit()), edit(), Redraw),
+            ("reset done", reset(), Event::Done, idle(), Redraw),
+            ("reset escape", reset(), Event::Escape, idle(), Take),
+            ("reset modifier", reset(), Event::Modifier, reset(), Ignore),
+            ("reset chord", reset(), chord(&["paste"]), reset(), Ignore),
+            ("reset blur", reset(), Event::Blur, reset(), Ignore),
+            ("reset hsv", reset(), hsv(), reset(), Ignore),
+            (
+                "reset changed elsewhere",
+                reset(),
+                outside(),
+                reset(),
+                Ignore,
+            ),
+            ("reset changed", reset(), inside(), reset(), Ignore),
+            ("reset up", reset(), Event::Up, reset(), Ignore),
+            ("reset move released", reset(), far(false), reset(), Ignore),
+            ("slide move", slide(), far(true), slide(), slid(0.25)),
+            (
+                "slide move before the track",
+                slide(),
+                near(),
+                slide(),
+                slid(0.),
+            ),
+            (
+                "slide move past the track",
+                slide(),
+                Event::Move {
+                    x: 900.,
+                    left: true,
+                },
+                slide(),
+                slid(1.),
+            ),
+            ("hold move", hold(), far(true), hold(), Ignore),
+            ("reset move", reset(), far(true), reset(), Ignore),
+            // The beat: only a held button has one.
+            (
+                "hold beat",
+                hold(),
+                Event::Beat,
+                hold(),
+                Act::Step {
+                    path: "themes/1/size".into(),
+                    by: -1.,
+                },
+            ),
+            ("idle beat", idle(), Event::Beat, idle(), Ignore),
+            ("edit beat", edit(), Event::Beat, edit(), Ignore),
+            ("add key beat", add_key(), Event::Beat, add_key(), Ignore),
+            ("import beat", import(), Event::Beat, import(), Ignore),
+            ("choice beat", choice(), Event::Beat, choice(), Ignore),
+            (
+                "colour beat",
+                colour(GREY),
+                Event::Beat,
+                colour(GREY),
+                Ignore,
+            ),
+            ("bezier beat", bezier(), Event::Beat, bezier(), Ignore),
+            (
+                "scrub beat",
+                scrub(false),
+                Event::Beat,
+                scrub(false),
+                Ignore,
+            ),
+            (
+                "scrubbed beat",
+                scrub(true),
+                Event::Beat,
+                scrub(true),
+                Ignore,
+            ),
+            (
+                "record beat",
+                record(false),
+                Event::Beat,
+                record(false),
+                Ignore,
+            ),
+            (
+                "clash beat",
+                record(true),
+                Event::Beat,
+                record(true),
+                Ignore,
+            ),
+            ("find beat", find(), Event::Beat, find(), Ignore),
+            ("slide beat", slide(), Event::Beat, slide(), Ignore),
+            ("reset beat", reset(), Event::Beat, reset(), Ignore),
+            // Walking the focus: an open menu moves its choice, the question its answer, a chord awaited is let go.
+            (
+                "idle walk",
+                idle(),
+                walk(false),
+                idle(),
+                Act::Walk { back: false },
+            ),
+            (
+                "edit walk",
+                edit(),
+                walk(false),
+                edit(),
+                Act::Walk { back: false },
+            ),
+            (
+                "add key walk",
+                add_key(),
+                walk(false),
+                add_key(),
+                Act::Walk { back: false },
+            ),
+            (
+                "import walk",
+                import(),
+                walk(false),
+                import(),
+                Act::Walk { back: false },
+            ),
+            (
+                "choice walk",
+                choice(),
+                walk(true),
+                choice(),
+                Act::Choose {
+                    path: "themes/1/name".into(),
+                    back: true,
+                },
+            ),
+            (
+                "colour walk",
+                colour(GREY),
+                walk(false),
+                colour(GREY),
+                Act::Walk { back: false },
+            ),
+            (
+                "bezier walk",
+                bezier(),
+                walk(false),
+                bezier(),
+                Act::Walk { back: false },
+            ),
+            (
+                "scrub walk",
+                scrub(false),
+                walk(false),
+                scrub(false),
+                Act::Walk { back: false },
+            ),
+            (
+                "scrubbed walk",
+                scrub(true),
+                walk(false),
+                scrub(true),
+                Act::Walk { back: false },
+            ),
+            (
+                "record walk",
+                record(false),
+                walk(false),
+                idle(),
+                Act::Walk { back: false },
+            ),
+            (
+                "clash walk",
+                record(true),
+                walk(false),
+                idle(),
+                Act::Walk { back: false },
+            ),
+            (
+                "find walk",
+                find(),
+                walk(false),
+                idle(),
+                Act::Walk { back: false },
+            ),
+            (
+                "slide walk",
+                slide(),
+                walk(false),
+                slide(),
+                Act::Walk { back: false },
+            ),
+            ("reset walk", reset(), walk(false), reset(), Act::Other),
+            (
+                "hold walk",
+                hold(),
+                walk(false),
+                hold(),
+                Act::Walk { back: false },
+            ),
+            // Its keys with the focus on the pane itself; a chord awaited takes them as any other.
+            (
+                "idle tab",
+                idle(),
+                plain("tab", false),
+                idle(),
+                Act::Walk { back: false },
+            ),
+            (
+                "idle shift tab",
+                idle(),
+                plain("tab", true),
+                idle(),
+                Act::Walk { back: true },
+            ),
+            (
+                "idle down",
+                idle(),
+                plain("down", false),
+                idle(),
+                Act::Walk { back: false },
+            ),
+            (
+                "idle up arrow",
+                idle(),
+                plain("up", false),
+                idle(),
+                Act::Walk { back: true },
+            ),
+            ("idle shift up", idle(), plain("up", true), idle(), Ignore),
+            (
+                "choice down",
+                choice(),
+                plain("down", false),
+                choice(),
+                Act::Choose {
+                    path: "themes/1/name".into(),
+                    back: false,
+                },
+            ),
+            (
+                "reset tab",
+                reset(),
+                plain("tab", false),
+                reset(),
+                Act::Other,
+            ),
+            (
+                "clash tab",
+                record(true),
+                plain("tab", false),
+                idle(),
+                Act::Walk { back: false },
+            ),
+            (
+                "record tab",
+                record(false),
+                plain("tab", false),
+                idle(),
+                Act::Bind {
+                    action: "copy".into(),
+                    index: 1,
+                    spec: "tab".into(),
+                },
+            ),
         ];
         for (name, mode, ev, want, act) in table {
             assert_eq!(mode.next(ev), (want, act), "{name}");
-        }
-    }
-
-    #[test]
-    fn paths_under_a_root() {
-        let table = [
-            ("itself", "themes/1", "themes/1", true),
-            ("a child", "themes/1/ink", "themes/1", true),
-            (
-                "a sibling with the same start",
-                "themes/10",
-                "themes/1",
-                false,
-            ),
-            ("the parent", "themes", "themes/1", false),
-            ("elsewhere", "ui/grid", "themes", false),
-        ];
-        for (name, path, root, want) in table {
-            assert_eq!(under(path, root), want, "{name}");
         }
     }
 }

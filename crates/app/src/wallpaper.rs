@@ -10,9 +10,9 @@ use crate::look::{Look, hsla};
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
-    AnyElement, App, Bounds, CornerShape, InteractiveElement, IntoElement, MouseButton, ObjectFit,
-    ParentElement, PathFilter, Pixels, RenderImage, Size, StatefulInteractiveElement, Styled,
-    StyledImage, Window, div, img, point, px, size,
+    App, Bounds, CornerShape, Div, InteractiveElement, MouseButton, ObjectFit, ParentElement,
+    PathFilter, Pixels, RenderImage, Size, StatefulInteractiveElement, Styled, StyledImage, Window,
+    div, img, point, px, size,
 };
 use parallax_system::{FilePick, FileSource, pick_files};
 use scute_config::store::data_dir;
@@ -144,7 +144,7 @@ pub fn next(cx: &mut App) {
 
 /// The library as a row of thumbnails under the settings' file row: a press shows one, the secondary button takes
 /// it out of the library. A picture that can't be shown says why beside them.
-pub fn shelf(look: &Look) -> AnyElement {
+pub fn shelf(look: &Look) -> Div {
     let (w, r) = (&look.ui.wallpaper, &look.roles);
     let side = look.g(w.shelf);
     let why = match shown(w) {
@@ -162,9 +162,6 @@ pub fn shelf(look: &Look) -> AnyElement {
         .flex()
         .flex_wrap()
         .gap(look.g(2.))
-        .pb(look.g(2.))
-        .pr(look.g(4.))
-        .justify_end()
         .children(thumbs.enumerate().map(|(i, (small, p))| {
             let on = chosen.as_ref() == Some(&p);
             let (shows, goes) = (p.clone(), p);
@@ -185,7 +182,6 @@ pub fn shelf(look: &Look) -> AnyElement {
                 })
         }))
         .children(why.map(|why| div().text_color(hsla(r.ink3)).child(why)))
-        .into_any_element()
 }
 
 /// How long ffmpeg has to say its version before it counts as not there.

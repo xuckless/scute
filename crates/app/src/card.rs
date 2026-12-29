@@ -4,17 +4,20 @@
 //! over a full-screen program, never without the `Offers` global (the twin and tests don't install it), never when
 //! `shell.json` `offer` is off.
 
+use crate::controls::{self, Dress};
 use crate::live::{self, Live};
 use crate::look::{Look, Screen, hsla};
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
-    AnyElement, AnyView, App, BorrowAppContext as _, CornerShape, Div, Global, InteractiveElement,
-    IntoElement, ObjectFit, ParentElement, SharedString, Stateful, StatefulInteractiveElement,
-    Styled, StyledImage as _, div, img,
+    AnyElement, AnyView, App, BorrowAppContext as _, ClickEvent, CornerShape, Div, Global,
+    InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, StyledImage as _, Window, div, img,
 };
 use parallax::icons::icon;
+use scute_config::{RowUi, ShellKit};
 use scute_kit::{self as kit, Answer};
 use std::collections::HashMap;
+use std::path::Path;
 
 /// What the row is doing; one for the whole app. Every change goes through `Card::next`.
 #[derive(Clone, Debug, PartialEq)]
@@ -321,9 +324,8 @@ pub fn row(
     )
 }
 
-/// The settings section Recommendations draws its rows in: one of its own with no data rows (the raw
-/// `shell/recommend` list stays in "Shell and sessions").
-pub const RECOMMEND: &str = "recommend";
+/// The settings page Recommendations are on.
+pub const RECOMMEND: &str = "shell";
 
 /// Which of Recommendations' rows to draw.
 #[derive(Clone, Copy, Debug)]
@@ -334,52 +336,12 @@ pub enum Cards<'a> {
     Agents,
 }
 
-/// One row among the settings pane's own (`Settings::row`): its icon, its name in the names column (`label`, grid),
-/// then what the caller adds (state, a button). Recommendations and Updates draw theirs with it.
-pub fn line(
-    look: &Look,
-    label: f32,
-    id: SharedString,
-    glyph: AnyElement,
-    text: SharedString,
-) -> Stateful<Div> {
-    let (g, r) = (|n: f32| look.g(n), &look.roles);
-    div()
-        .id(id)
-        .min_h(g(9.))
-        .pl(g(3.))
-        .pr(g(2.))
-        .flex()
-        .items_center()
-        .gap(g(2.))
-        .rounded(g(2.))
-        .corner_shape(CornerShape::Continuous)
-        .hover(|d| d.bg(look.wash(0.04)))
-        .child(
-            div()
-                .flex_none()
-                .size(g(4.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(glyph),
-        )
-        .child(
-            div()
-                .w(g(label))
-                .flex_none()
-                .truncate()
-                .text_color(hsla(r.ink))
-                .child(text),
-        )
-}
-
-/// Recommendations' rows: each tool (or agents) with its icon, name, state and its one button; then "Set up all"
-/// under the tools, or how the job under way is going. Help shows on hover. `label` is the settings' names column
-/// for the window's room (`Settings::label`, grid).
+/// Recommendations' rows, among the settings' own: each tool (or agents) with its name, state and its one button; then
+/// "Set up all" under the tools, or how the job under way is going. Help shows on hover. On a page they are plain rows;
+/// the welcome gives each its icon.
 pub fn recommendations(
     look: &Look,
-    label: f32,
+    (dress, ui): (Dress, &RowUi),
     tip: impl Fn(String, &mut App) -> AnyView + Clone + 'static,
     cards: Cards,
     cx: &mut App,
@@ -396,87 +358,36 @@ pub fn recommendations(
     // A job starts only from a quiet card: while one runs or a failure waits, the buttons that start one are inert.
     let ready = card == Card::Quiet;
     let button = |id: SharedString, label: String, main: bool, press: Box<dyn Fn(&mut App)>| {
-        crate::controls::button(id, look, label, main)
+        pressed(id, look, dress, (label, main), press)
             .when(!ready, |d| d.text_color(hsla(r.ink3)).cursor_default())
-            .on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                press(cx)
-            })
     };
     // The dismiss button stays live in every state: `Card::next` decides what a press does.
     let dismiss = |id: SharedString| {
-        crate::controls::button(id, look, words.later.clone(), false).on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            go(Event::Dismiss, cx)
-        })
+        let press = Box::new(|cx: &mut App| go(Event::Dismiss, cx));
+        pressed(id, look, dress, (words.later.clone(), false), press)
     };
+    // A row's icon, its name in the names' column, then what the caller adds.
     let line = |id: SharedString, glyph: AnyElement, text: SharedString| {
-        line(look, label, id, glyph, text)
-    };
-    // Each row as (id, icon, name, help, state, its button: words, whether it is the main one, the job it runs).
-    type Facts = (
-        String,
-        String,
-        String,
-        String,
-        String,
-        Option<(String, bool, Job)>,
-    );
-    let facts: Vec<Facts> = match cards {
-        Cards::Tools(names) => names
-            .iter()
-            .filter_map(|name| {
-                let rec = shell.recommend.iter().find(|r| r.tool == *name)?;
-                let tool = shell.tools.iter().find(|t| t.name == *name)?;
-                let install = |state: String| {
-                    let job = Job::Install(tool.name.clone());
-                    (state, Some((words.install.clone(), true, job)))
-                };
-                let (state, act) = match kit::have(tool, &data) {
-                    kit::Have::Missing => install(words.missing.clone()),
-                    kit::Have::Ours { version } if version != tool.version => {
-                        install(words.update.replace("{version}", &tool.version))
-                    }
-                    kit::Have::Ours { version } => (
-                        words.installed.replace("{version}", &version),
-                        Some((
-                            words.remove.clone(),
-                            false,
-                            Job::RemoveTool(tool.name.clone()),
-                        )),
-                    ),
-                    kit::Have::Theirs { .. } => (words.theirs.clone(), None),
-                };
-                Some((
-                    tool.name.clone(),
-                    rec.icon.clone(),
-                    rec.name.clone(),
-                    rec.help.clone(),
-                    state,
-                    act,
-                ))
-            })
-            .collect(),
-        Cards::Agents => {
-            let a = &shell.agents;
-            // Set up while its status hook is there.
-            let (state, act) = match data.join(kit::HOOK_FILE).exists() {
-                true => (
-                    a.on.clone(),
-                    (words.remove.clone(), false, Job::RemoveAgents),
-                ),
-                false => (a.off.clone(), (words.set_up.clone(), true, Job::Agents)),
-            };
-            vec![(
-                "agents".into(),
-                a.icon.clone(),
-                a.name.clone(),
-                a.help.clone(),
-                state,
-                Some(act),
-            )]
+        let row = crate::controls::line(id, look, ui);
+        let name = div().flex_none().text_color(hsla(r.ink));
+        match dress {
+            Dress::Page if text.is_empty() => row,
+            Dress::Page => row.child(name.w(look.g(ui.name)).child(text)),
+            Dress::Welcome => row
+                .pr(look.g(2.))
+                .child(
+                    div()
+                        .flex_none()
+                        .size(look.g(4.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(glyph),
+                )
+                .child(name.w(look.g(ui.name)).truncate().child(text)),
         }
     };
+    let facts = facts(&shell, &data, cards);
     let rows = facts
         .into_iter()
         .map(|(id, glyph, name, help, state, act)| {
@@ -540,6 +451,94 @@ pub fn recommendations(
         (Card::Quiet, Cards::Agents) => Vec::new(),
     };
     rows.chain(foot).collect()
+}
+
+/// A row as (id, icon, name, help, state, its button: words, whether it is the main one, the job it runs).
+type Facts = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<(String, bool, Job)>,
+);
+
+/// What each of Recommendations' rows says now.
+fn facts(shell: &ShellKit, data: &Path, cards: Cards) -> Vec<Facts> {
+    let words = &shell.card;
+    match cards {
+        Cards::Tools(names) => names
+            .iter()
+            .filter_map(|name| {
+                let rec = shell.recommend.iter().find(|r| r.tool == *name)?;
+                let tool = shell.tools.iter().find(|t| t.name == *name)?;
+                let install = |state: String| {
+                    let job = Job::Install(tool.name.clone());
+                    (state, Some((words.install.clone(), true, job)))
+                };
+                let (state, act) = match kit::have(tool, data) {
+                    kit::Have::Missing => install(words.missing.clone()),
+                    kit::Have::Ours { version } if version != tool.version => {
+                        install(words.update.replace("{version}", &tool.version))
+                    }
+                    kit::Have::Ours { version } => (
+                        words.installed.replace("{version}", &version),
+                        Some((
+                            words.remove.clone(),
+                            false,
+                            Job::RemoveTool(tool.name.clone()),
+                        )),
+                    ),
+                    kit::Have::Theirs { .. } => (words.theirs.clone(), None),
+                };
+                Some((
+                    tool.name.clone(),
+                    rec.icon.clone(),
+                    rec.name.clone(),
+                    rec.help.clone(),
+                    state,
+                    act,
+                ))
+            })
+            .collect(),
+        Cards::Agents => {
+            let a = &shell.agents;
+            // Set up while its status hook is there.
+            let (state, act) = match data.join(kit::HOOK_FILE).exists() {
+                true => (
+                    a.on.clone(),
+                    (words.remove.clone(), false, Job::RemoveAgents),
+                ),
+                false => (a.off.clone(), (words.set_up.clone(), true, Job::Agents)),
+            };
+            vec![(
+                "agents".into(),
+                a.icon.clone(),
+                a.name.clone(),
+                a.help.clone(),
+                state,
+                Some(act),
+            )]
+        }
+    }
+}
+
+/// One of the rows' buttons, as the settings' page or the welcome has them.
+fn pressed(
+    id: SharedString,
+    look: &Look,
+    dress: Dress,
+    (label, main): (String, bool),
+    press: Box<dyn Fn(&mut App)>,
+) -> Stateful<Div> {
+    let press = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+        cx.stop_propagation();
+        press(cx)
+    };
+    match dress {
+        Dress::Page => controls::act(id, look, (None, label), controls::Act::Plain, press),
+        Dress::Welcome => controls::button(id, look, label, main).on_click(press),
+    }
 }
 
 #[cfg(test)]

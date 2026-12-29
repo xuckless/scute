@@ -2,12 +2,12 @@
 
 use scute_config::Chord;
 
-/// What the pane shows: one section, a search across all of them, the actions bound to a chord, or a step of the
-/// welcome (by its id in `settings.json` `welcome`). Searching and finding remember the section to come back to
+/// What the pane shows: one page (by its id in `settings.json` `rail`), a search across all of them, the actions bound to a chord, or a step of the
+/// welcome (by its id in `settings.json` `welcome`). Searching and finding remember the page to come back to
 /// (`back`). Every change goes through `View::next`.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum View {
-    Section(String),
+    Page(String),
     Search { query: String, back: String },
     Found { chord: Chord, back: String },
     Welcome(String),
@@ -16,7 +16,7 @@ pub(super) enum View {
 /// What can happen to the view.
 #[derive(Debug, PartialEq)]
 pub(super) enum Go {
-    /// A section picked (the rail, the window, a shortcut).
+    /// A page picked (the rail, the window, a shortcut).
     Show(String),
     /// The search's words, as typed.
     Type(String),
@@ -41,9 +41,9 @@ pub(super) enum Turn {
 /// What the window asks the pane to show.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Open<'a> {
-    /// Whatever it shows; a new pane starts on the first section.
+    /// Whatever it shows; a new pane starts on the first page.
     Any,
-    Section(&'a str),
+    Page(&'a str),
     Welcome,
 }
 
@@ -52,7 +52,7 @@ impl Open<'_> {
     pub(super) fn go(self) -> Option<Go> {
         match self {
             Open::Any => None,
-            Open::Section(at) => Some(Go::Show(at.to_owned())),
+            Open::Page(at) => Some(Go::Show(at.to_owned())),
             Open::Welcome => Some(Go::Begin),
         }
     }
@@ -66,34 +66,30 @@ impl View {
         let to = Turn::To;
         match (self, go) {
             (
-                View::Section(_) | View::Search { .. } | View::Found { .. } | View::Welcome(_),
-                Go::Show(section),
-            ) => to(View::Section(section)),
-            (View::Section(back), Go::Type(q)) if q.trim().is_empty() => to(View::Section(back)),
-            (View::Section(back), Go::Type(query)) => to(View::Search { query, back }),
-            (View::Search { back, .. }, Go::Type(q)) if q.trim().is_empty() => {
-                to(View::Section(back))
-            }
+                View::Page(_) | View::Search { .. } | View::Found { .. } | View::Welcome(_),
+                Go::Show(page),
+            ) => to(View::Page(page)),
+            (View::Page(back), Go::Type(q)) if q.trim().is_empty() => to(View::Page(back)),
+            (View::Page(back), Go::Type(query)) => to(View::Search { query, back }),
+            (View::Search { back, .. }, Go::Type(q)) if q.trim().is_empty() => to(View::Page(back)),
             (View::Search { back, .. }, Go::Type(query)) => to(View::Search { query, back }),
             // Finding empties the search; that emptying is no reason to leave.
             (found @ View::Found { .. }, Go::Type(q)) if q.trim().is_empty() => to(found),
             (View::Found { back, .. }, Go::Type(query)) => to(View::Search { query, back }),
             (
-                View::Section(back) | View::Search { back, .. } | View::Found { back, .. },
+                View::Page(back) | View::Search { back, .. } | View::Found { back, .. },
                 Go::Find(chord),
             ) => to(View::Found { chord, back }),
             // The welcome has no search: typing and finding leave it where it is.
             (welcome @ View::Welcome(_), Go::Type(_) | Go::Find(_)) => to(welcome),
             (
-                view @ (View::Section(_)
-                | View::Search { .. }
-                | View::Found { .. }
-                | View::Welcome(_)),
+                view
+                @ (View::Page(_) | View::Search { .. } | View::Found { .. } | View::Welcome(_)),
                 Go::Begin,
             ) => to(steps.first().cloned().map_or(view, View::Welcome)),
             // Next and Back mean nothing outside the welcome (Enter goes on to the program).
             (
-                view @ (View::Section(_) | View::Search { .. } | View::Found { .. }),
+                view @ (View::Page(_) | View::Search { .. } | View::Found { .. }),
                 Go::Next | Go::Back,
             ) => to(view),
             // Next on the last step ends the welcome.
@@ -114,10 +110,8 @@ impl View {
             }
             // A step picked goes to it, from the welcome or from anywhere; an id that is no step changes nothing.
             (
-                view @ (View::Section(_)
-                | View::Search { .. }
-                | View::Found { .. }
-                | View::Welcome(_)),
+                view
+                @ (View::Page(_) | View::Search { .. } | View::Found { .. } | View::Welcome(_)),
                 Go::Step(id),
             ) => match at(&id) {
                 Some(_) => to(View::Welcome(id)),
@@ -126,12 +120,10 @@ impl View {
         }
     }
 
-    /// The section the view comes from; the welcome comes from none.
+    /// The page the view comes from; the welcome comes from none.
     pub(super) fn back(&self) -> Option<&str> {
         match self {
-            View::Section(s) | View::Search { back: s, .. } | View::Found { back: s, .. } => {
-                Some(s)
-            }
+            View::Page(s) | View::Search { back: s, .. } | View::Found { back: s, .. } => Some(s),
             View::Welcome(_) => None,
         }
     }
@@ -140,7 +132,7 @@ impl View {
     pub(super) fn query(&self) -> &str {
         match self {
             View::Search { query, .. } => query,
-            View::Section(_) | View::Found { .. } | View::Welcome(_) => "",
+            View::Page(_) | View::Found { .. } | View::Welcome(_) => "",
         }
     }
 
@@ -148,9 +140,9 @@ impl View {
     pub(super) fn shows(&self, open: Open) -> bool {
         match (open, self) {
             (Open::Any, _) => true,
-            (Open::Section(at), view) => view.back() == Some(at),
+            (Open::Page(at), view) => view.back() == Some(at),
             (Open::Welcome, View::Welcome(_)) => true,
-            (Open::Welcome, View::Section(_) | View::Search { .. } | View::Found { .. }) => false,
+            (Open::Welcome, View::Page(_) | View::Search { .. } | View::Found { .. }) => false,
         }
     }
 }
@@ -162,7 +154,7 @@ mod tests {
 
     #[test]
     fn view_transitions() {
-        let section = |s: &str| View::Section(s.into());
+        let page = |s: &str| View::Page(s.into());
         let search = |q: &str, back: &str| View::Search {
             query: q.into(),
             back: back.into(),
@@ -179,60 +171,60 @@ mod tests {
         // One row per (view, event): (name, view, event, the welcome's steps, where it leaves the pane).
         let table = [
             (
-                "section shows another",
-                section("ui"),
+                "page shows another",
+                page("ui"),
                 Go::Show("themes".into()),
                 &steps[..],
-                to(section("themes")),
+                to(page("themes")),
             ),
             (
-                "section shows itself",
-                section("ui"),
+                "page shows itself",
+                page("ui"),
                 Go::Show("ui".into()),
                 &steps,
-                to(section("ui")),
+                to(page("ui")),
             ),
             (
-                "search shows a section",
+                "search shows a page",
                 search("font", "ui"),
                 Go::Show("themes".into()),
                 &steps,
-                to(section("themes")),
+                to(page("themes")),
             ),
             (
-                "found shows a section",
+                "found shows a page",
                 found("ui"),
                 Go::Show("themes".into()),
                 &steps,
-                to(section("themes")),
+                to(page("themes")),
             ),
             (
-                "welcome shows a section",
+                "welcome shows a page",
                 welcome("looks"),
                 Go::Show("choices".into()),
                 &steps,
-                to(section("choices")),
+                to(page("choices")),
             ),
             (
-                "section typed into",
-                section("ui"),
+                "page typed into",
+                page("ui"),
                 typed("font"),
                 &steps,
                 to(search("font", "ui")),
             ),
             (
-                "section typed blank",
-                section("ui"),
+                "page typed blank",
+                page("ui"),
                 typed("  "),
                 &steps,
-                to(section("ui")),
+                to(page("ui")),
             ),
             (
-                "section typed empty",
-                section("ui"),
+                "page typed empty",
+                page("ui"),
                 typed(""),
                 &steps,
-                to(section("ui")),
+                to(page("ui")),
             ),
             (
                 "search typed more",
@@ -246,14 +238,14 @@ mod tests {
                 search("font", "ui"),
                 typed(""),
                 &steps,
-                to(section("ui")),
+                to(page("ui")),
             ),
             (
                 "search blanked",
                 search("font", "ui"),
                 typed(" "),
                 &steps,
-                to(section("ui")),
+                to(page("ui")),
             ),
             (
                 "found typed into",
@@ -284,8 +276,8 @@ mod tests {
                 to(welcome("looks")),
             ),
             (
-                "section finds",
-                section("ui"),
+                "page finds",
+                page("ui"),
                 Go::Find(v()),
                 &steps,
                 to(found("ui")),
@@ -312,8 +304,8 @@ mod tests {
                 to(welcome("safety")),
             ),
             (
-                "section begins the welcome",
-                section("ui"),
+                "page begins the welcome",
+                page("ui"),
                 Go::Begin,
                 &steps,
                 to(welcome("hello")),
@@ -341,17 +333,17 @@ mod tests {
             ),
             (
                 "no steps, no welcome",
-                section("ui"),
+                page("ui"),
                 Go::Begin,
                 &[],
-                to(section("ui")),
+                to(page("ui")),
             ),
             (
-                "section next stays",
-                section("ui"),
+                "page next stays",
+                page("ui"),
                 Go::Next,
                 &steps,
-                to(section("ui")),
+                to(page("ui")),
             ),
             (
                 "search next stays",
@@ -368,11 +360,11 @@ mod tests {
                 to(found("ui")),
             ),
             (
-                "section back stays",
-                section("ui"),
+                "page back stays",
+                page("ui"),
                 Go::Back,
                 &steps,
-                to(section("ui")),
+                to(page("ui")),
             ),
             (
                 "search back stays",
@@ -466,8 +458,8 @@ mod tests {
                 to(welcome("looks")),
             ),
             (
-                "section picks a step",
-                section("ui"),
+                "page picks a step",
+                page("ui"),
                 step("looks"),
                 &steps,
                 to(welcome("looks")),
@@ -487,11 +479,11 @@ mod tests {
                 to(welcome("looks")),
             ),
             (
-                "section picks no step",
-                section("ui"),
+                "page picks no step",
+                page("ui"),
                 step("gone"),
                 &steps,
-                to(section("ui")),
+                to(page("ui")),
             ),
         ];
         for (name, view, go, steps, want) in table {
@@ -502,7 +494,7 @@ mod tests {
     #[test]
     fn what_the_pane_already_shows() {
         let welcome = View::Welcome("looks".into());
-        let section = View::Section("ui".into());
+        let page = View::Page("ui".into());
         let search = View::Search {
             query: "font".into(),
             back: "ui".into(),
@@ -513,19 +505,14 @@ mod tests {
         };
         // (name, view, what is asked, whether it already shows it: asking again shuts the pane).
         let table = [
-            ("anything shuts a section", &section, Open::Any, true),
+            ("anything shuts a page", &page, Open::Any, true),
             ("anything shuts the welcome", &welcome, Open::Any, true),
-            ("its section", &section, Open::Section("ui"), true),
-            ("another section", &section, Open::Section("themes"), false),
-            ("a search's section", &search, Open::Section("ui"), true),
-            ("a find's section", &found, Open::Section("ui/keys"), true),
-            (
-                "a section over the welcome",
-                &welcome,
-                Open::Section("ui"),
-                false,
-            ),
-            ("the welcome over a section", &section, Open::Welcome, false),
+            ("its page", &page, Open::Page("ui"), true),
+            ("another page", &page, Open::Page("themes"), false),
+            ("a search's page", &search, Open::Page("ui"), true),
+            ("a find's page", &found, Open::Page("ui/keys"), true),
+            ("a page over the welcome", &welcome, Open::Page("ui"), false),
+            ("the welcome over a page", &page, Open::Welcome, false),
             ("the welcome over a search", &search, Open::Welcome, false),
             ("the welcome over a find", &found, Open::Welcome, false),
             ("the welcome again", &welcome, Open::Welcome, true),

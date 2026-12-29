@@ -4,7 +4,7 @@
 use super::frame::{BESIDE_SHEET, Frame, Ground, In, Shows, only};
 use super::tabdrag::{Shown, shown};
 use super::{ACTIONS, Ask, Drag, MENUS, Menu, Over, Scute, Shut, Split, Spot, Tab, state_of};
-use crate::look::{Room, Screen, hsla, room};
+use crate::look::{Room, Screen, hsla, now, room};
 use crate::menu::Place;
 use crate::programs::{app_icon, tile};
 use crate::wallpaper;
@@ -360,7 +360,7 @@ impl Scute {
             .when(landed.is_some(), |d| d.scale(tb.lift))
             .transition(
                 Props::COLORS | Props::SCALE,
-                if landed.is_some() { self.now() } else { hover },
+                if landed.is_some() { now() } else { hover },
             )
             .starting_style(|s| s.opacity(0.));
         // Its place in the row: as wide as a tab gets along the top, narrowing together when the row is full (the
@@ -425,17 +425,12 @@ impl Scute {
     /// frame (the row is new, each tab drawn where it was); else gliding, as the others make room and it eases in.
     fn tab_motion(&self, tid: u64, cx: &App) -> Transition {
         match &self.drag {
-            Some(Drag::Tab(d)) if d.tab == tid => self.now(),
-            Some(Drag::Landing { .. }) => self.now(),
+            Some(Drag::Tab(d)) if d.tab == tid => now(),
+            Some(Drag::Landing { .. }) => now(),
             Some(Drag::Tab(_) | Drag::Rail | Drag::Gap(..) | Drag::Aside(_)) | None => {
                 cx.theme().motion.fast_spatial.clone()
             }
         }
-    }
-
-    /// A transition that is no transition: the value is drawn where it is set, this frame.
-    fn now(&self) -> Transition {
-        Transition::from(Timing::new(Duration::ZERO, Cubic::new(0., 0., 1., 1.)))
     }
 
     /// The dragged tab, drawn over everything: lifted milky frost with its tile and name, as big as it was in the row;

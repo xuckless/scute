@@ -1,19 +1,18 @@
 //! Scute's own updates: a quiet check for a newer release at start (`ui.json` `update.check`), and the Updates
-//! section in Settings with what runs, what is out and the one button that fits. Nothing updates without a click,
+//! and about page in Settings with what runs, what is out and the one button that fits. Nothing updates without a click,
 //! and nothing restarts without one.
 
+use crate::controls::{Act, act};
 use crate::live;
 use crate::look::{Look, hsla};
-use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
-    AnyElement, App, BorrowAppContext as _, Global, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement as _, Styled, div,
+    AnyElement, App, BorrowAppContext as _, FontWeight, Global, IntoElement, ParentElement, Styled,
+    div, svg,
 };
-use parallax::icons::icon;
 use scute_kit::update::{self as up, How};
 
-/// The settings section the rows are drawn in, above its own data rows.
-pub const UPDATES: &str = "ui/update";
+/// The app's mark, one colour, for the welcome and the about page (`assets/brand`, drawn by scripts/brand.py).
+pub const MARK: &[u8] = include_bytes!("../../../assets/brand/scute-one-colour.svg");
 
 /// Where the update stands; one for the whole app. Every change goes through `Update::next`.
 #[derive(Clone, Debug, PartialEq)]
@@ -180,15 +179,34 @@ fn go(ev: Event, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// The Updates section's row: the version running, where the update stands, and the button that fits. `label` is
-/// the settings' names column (grid).
-pub fn rows(look: &Look, label: f32, cx: &mut App) -> Vec<AnyElement> {
-    let Some(u) = cx.try_global::<Updates>() else {
-        return Vec::new();
-    };
+/// The top of the settings' about page: the mark, the version running, the button that fits and where the update stands.
+/// With no updates followed (the twin, tests), the mark and the version alone.
+pub fn about(look: &Look, cx: &App) -> AnyElement {
     let design = live::design(cx);
     let (w, repo) = (&design.ui.update.words, design.ui.update.repo.clone());
-    let have = env!("CARGO_PKG_VERSION");
+    let (r, ui) = (&look.roles, &look.ui.settings);
+    let mark = svg()
+        .data(MARK)
+        .flex_none()
+        .size(look.g(ui.page.mark))
+        .text_color(hsla(r.accent));
+    let row = div()
+        .h(look.g(ui.page.about))
+        .px(look.g(ui.row.pad))
+        .flex()
+        .items_center()
+        .gap(look.g(ui.row.gap))
+        .child(mark)
+        .child(
+            div()
+                .flex_none()
+                .text_size(look.g(ui.page.version))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(w.have.replace("{version}", env!("CARGO_PKG_VERSION"))),
+        );
+    let Some(u) = cx.try_global::<Updates>() else {
+        return row.into_any_element();
+    };
     let check = (w.check_now.clone(), Press::Check);
     let (state, press) = match (&u.now, &u.how) {
         (Update::Unchecked, _) => (w.unchecked.clone(), Some(check)),
@@ -209,34 +227,23 @@ pub fn rows(look: &Look, label: f32, cx: &mut App) -> Vec<AnyElement> {
         ),
         (Update::Failed(why), _) => (w.failed.replace("{why}", why), Some(check)),
     };
-    let r = &look.roles;
     let button = press.map(|(words, press)| {
-        crate::controls::button(SharedString::from("update-act"), look, words, true).on_click(
-            move |_, _, cx| {
-                cx.stop_propagation();
-                match &press {
-                    Press::Check => go(Event::Check, cx),
-                    Press::Start => go(Event::Start, cx),
-                    Press::Open(url) => cx.open_url(url),
-                    Press::Restart => cx.restart(),
-                }
+        act(
+            "update-act",
+            look,
+            (None, words),
+            Act::Plain,
+            move |_, _, cx| match &press {
+                Press::Check => go(Event::Check, cx),
+                Press::Start => go(Event::Start, cx),
+                Press::Open(url) => cx.open_url(url),
+                Press::Restart => cx.restart(),
             },
         )
     });
-    vec![
-        crate::card::line(
-            look,
-            label,
-            "update".into(),
-            icon(SharedString::from("again"))
-                .color(hsla(r.ink2))
-                .into_any_element(),
-            w.have.replace("{version}", have).into(),
-        )
-        .child(div().flex_none().text_color(hsla(r.ink3)).child(state))
-        .when_some(button, |d, b| d.child(b))
-        .into_any_element(),
-    ]
+    row.children(button)
+        .child(div().min_w_0().text_color(hsla(r.ink3)).child(state))
+        .into_any_element()
 }
 
 /// What the row's button does.
