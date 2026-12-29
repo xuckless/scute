@@ -998,7 +998,11 @@ impl Link {
                 changed = link.changed() => {
                     if changed.is_err() { break }
                     match link.borrow_and_update().clone() {
-                        LinkState::Connected => Event::Linked,
+                        LinkState::Connected => {
+                            // A resize's answer may have been lost with the connection: the newest size goes again.
+                            due = Some(tokio::time::Instant::now());
+                            Event::Linked
+                        }
                         LinkState::Gone(_) => Event::Gone,
                         LinkState::Reconnecting { .. } => continue,
                     }
