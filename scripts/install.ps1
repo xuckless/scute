@@ -21,8 +21,16 @@ function Set-UserPath([bool]$with) {
   [Environment]::SetEnvironmentVariable('Path', ($parts -join ';'), 'User')
 }
 
+# A running program's file can't be replaced or removed.
+function Stop-IfRunning {
+  Get-Process scute, scee -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$home_\*" } |
+    ForEach-Object { throw "Scute is running from $home_; close it and run this again" }
+}
+
 if ($Uninstall) {
+  Stop-IfRunning
   Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $home_, $link
+  if (Test-Path $home_) { throw "could not remove all of $home_" }
   Set-UserPath $false
   Say 'removed'
   return
@@ -46,8 +54,7 @@ try {
   Expand-Archive $zip -DestinationPath $tmp
   $dir = Join-Path $tmp ([IO.Path]::GetFileNameWithoutExtension($row.Name))
 
-  Get-Process scute, scee -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$home_\*" } |
-    ForEach-Object { throw "Scute is running from $home_; close it and run this again" }
+  Stop-IfRunning
   Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $home_
   New-Item -ItemType Directory -Force (Split-Path $home_) | Out-Null
   Move-Item $dir $home_
