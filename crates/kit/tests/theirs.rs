@@ -51,6 +51,6 @@ fn their_own_setup_is_found_and_left_alone() {
         !data.join("kit/starship.toml").exists(),
         "their starship.toml wins"
     );
-    assert_eq!(state(&data), State::Off, "the kit is still there, off");
+    assert_eq!(state(&data), State::Missing, "no install has finished here");
     let _ = std::fs::remove_dir_all(&root);
 }

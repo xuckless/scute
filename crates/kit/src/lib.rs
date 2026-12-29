@@ -203,6 +203,7 @@ const STARSHIP: &str = "starship";
 const FETCH_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 pub use scute_config::store::{data_dir, state_dir};
 pub mod update;
+const OFF: &str = "off";
 const DOWNLOADS: &str = "downloads";
 const VERSION: &str = ".version";
 const NU_AUTOLOAD: &str = "nushell/vendor/autoload";
@@ -210,6 +211,7 @@ const NU_AUTOLOAD: &str = "nushell/vendor/autoload";
 /// Where the kit stands in `data`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
+    /// No install has finished: a kit folder left by one that failed, or by a single tool, is still this.
     Missing,
     Off,
     On,
@@ -217,10 +219,10 @@ pub enum State {
 
 pub fn state(data: &Path) -> State {
     let kit = data.join(KIT);
-    match (kit.exists(), kit.join(ON).exists()) {
-        (false, _) => State::Missing,
-        (true, false) => State::Off,
-        (true, true) => State::On,
+    match (kit.join(ON).exists(), kit.join(OFF).exists()) {
+        (true, _) => State::On,
+        (false, true) => State::Off,
+        (false, false) => State::Missing,
     }
 }
 
@@ -649,11 +651,13 @@ pub fn repaint(kit: &ShellKit, roles: &Roles, data: &Path) -> std::io::Result<()
 
 /// Turns the kit on or off for shells started from now on, keeping what is installed.
 pub fn switch(data: &Path, on: bool) -> std::io::Result<()> {
-    let flag = data.join(KIT).join(ON);
+    let dir = data.join(KIT);
     match on {
-        true => std::fs::write(flag, ""),
-        false if flag.exists() => std::fs::remove_file(flag),
-        false => Ok(()),
+        true => {
+            std::fs::write(dir.join(ON), "")?;
+            gone(std::fs::remove_file(dir.join(OFF)))
+        }
+        false => gone(std::fs::rename(dir.join(ON), dir.join(OFF))),
     }
 }
 

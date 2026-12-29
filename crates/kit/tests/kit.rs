@@ -131,7 +131,8 @@ fn kit_switches_and_goes_away_whole() {
         &data,
     )
     .expect("repaint");
-    assert_eq!(state(&data), State::Off);
+    // A folder with no finished install: the next Set up installs, never only switches it on.
+    assert_eq!(state(&data), State::Missing);
     switch(&data, true).expect("on");
     assert_eq!(state(&data), State::On);
     switch(&data, false).expect("off");
