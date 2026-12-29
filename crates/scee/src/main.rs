@@ -246,28 +246,27 @@ fn main() {
             fail(2, &format!("--{name} takes one of {}", of.join(", ")));
         }
     }
+    // The `--rows` typed, apart from the command's default: the default sizes what Scute draws, never what is printed.
+    let asked = flag_in(&argv, "rows")
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|v| v.is_finite());
     let rows_given = number(cmd, &argv, "rows");
     let in_scute = IN_SCUTE.iter().any(|(var, want)| {
         std::env::var(var).is_ok_and(|v| want.is_none_or(|w| v.eq_ignore_ascii_case(w)))
     });
     let in_tmux = std::env::var_os("TMUX").is_some();
-    // Folders by name; texts as they are. `cap` bounds the read: inside Scute only the count up to
-    // the rows limit is ever used, outside the rows flag (or all of it) is printed.
+    // Folders by name; texts as they are. `cap` bounds it: inside Scute only the count up to the rows
+    // limit is ever used, outside the rows asked for (or all of it) are printed.
     let listing = |cap: Option<usize>| -> std::io::Result<Vec<String>> {
         match kind {
             Kind::Files => {
                 let names = std::fs::read_dir(&path)?
                     .filter_map(Result::ok)
                     .map(|e| e.file_name().to_string_lossy().into_owned());
-                Ok(match cap {
-                    // Counting only: no sort, and never more than the cap is kept.
-                    Some(n) => names.take(n).collect(),
-                    None => {
-                        let mut all: Vec<String> = names.collect();
-                        all.sort();
-                        all
-                    }
-                })
+                let mut all: Vec<String> = names.collect();
+                all.sort();
+                all.truncate(cap.unwrap_or(usize::MAX));
+                Ok(all)
             }
             _ => {
                 use std::io::{BufRead as _, Read as _};
@@ -286,7 +285,7 @@ fn main() {
         );
     let cap = match in_scute && !in_tmux {
         true => Some(rows_given.map_or(16.0, |r| r.max(1.0)) as usize),
-        false => rows_given.map(|r| r.max(1.0) as usize),
+        false => asked.and(rows_given).map(|r| r.max(1.0) as usize),
     };
     let lines = match textual {
         true => listing(cap).unwrap_or_else(|e| fail(1, &format!("could not read {path}: {e}"))),
@@ -296,7 +295,6 @@ fn main() {
         if in_tmux {
             eprintln!("scee: tmux keeps pictures out; run scee outside tmux");
         }
-        let limit = rows_given.map_or(usize::MAX, |r| r as usize);
         let words = WORDS
             .iter()
             .find(|(k, _)| *k == kind)
@@ -305,15 +303,7 @@ fn main() {
             (true, Kind::Plot) | (false, _) => {
                 format!("{path}: {words}, open it in Scute to see it here\n")
             }
-            _ => format!(
-                "{}\n",
-                lines
-                    .iter()
-                    .take(limit)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            ),
+            _ => format!("{}\n", lines.join("\n")),
         };
         emit(&mut out, plain.as_bytes());
         return;
@@ -327,7 +317,6 @@ fn main() {
         .then(|| imagesize::size(&path).ok())
         .flatten()
         .map_or(aspect, |s| s.width as f32 / s.height.max(1) as f32);
-    let explicit = flag_in(&argv, "rows").is_some();
     let rows = rows_for(
         kind,
         cols,
@@ -335,8 +324,8 @@ fn main() {
         cell_aspect(),
         lines.len(),
         rows_given,
-        explicit,
-    ) + if explicit { 0 } else { cmd.bar };
+        asked.is_some(),
+    ) + if asked.is_some() { 0 } else { cmd.bar };
     // The command line's word, else the setting on this computer, else (a host without Scute) what Scute ships.
     let opens = match flag_in(&argv, "in") {
         Some(said) => Opens::named(said).unwrap_or_else(|| {
