@@ -171,7 +171,13 @@ fn shells_mark_prompts_through_themes_and_resizes() {
         let mut seen = Vec::new();
         for (keys, marked) in MARKS {
             send(&pane, Input::Bytes(keys.into()));
-            let drawn = expect(&pane, &mut seen, &["\x1b]133;A", "\x1b]133;B"], shell);
+            // Enter ends the line first: bash may still draw the prompt it stands at once more, in place.
+            let marks = match keys {
+                "" => &["\x1b]133;A", "\x1b]133;B"][..],
+                _ => &["\n", "\x1b]133;A", "\x1b]133;B"],
+            };
+            let read = expect(&pane, &mut seen, marks, shell);
+            let drawn = read.rsplit(marks[marks.len() - 2]).next().unwrap_or(&read);
             assert_eq!(
                 drawn.contains(FAILED),
                 marked,
