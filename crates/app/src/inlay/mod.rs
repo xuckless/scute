@@ -23,7 +23,7 @@ use parallax::gpui::{
 use parallax::icons::icon;
 use scute_config::scee::{CELLS, Kind, Show, Table, quote};
 use scute_config::{Allow, InlayUi, TrustRules};
-use scute_session::Remote;
+use scute_session::{Remote, default_socket};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -633,8 +633,13 @@ impl Shown {
                 match (source(&self.show.src), remote) {
                     (Source::Refused, _) => Body::Broken(REFUSED.into()),
                     (Source::Url, _) => self.shape(),
-                    // A file that isn't on this computer comes over from the Rex host, once, into the cache.
-                    (Source::Path, Some(remote)) if !Path::new(&self.show.src).exists() => {
+                    // A file that isn't on this computer comes over from the Rex host, once, into the cache. Another
+                    // host's path is always fetched: the same one here is another file. Once fetched, it is here.
+                    (Source::Path, Some(remote))
+                        if matches!(self.lease, Lease::Own | Lease::Gone)
+                            && (!default_socket().is_some_and(|s| s == remote.link.socket())
+                                || !Path::new(&self.show.src).exists()) =>
+                    {
                         let (remote, src, pane, id) =
                             (remote.clone(), self.show.src.clone(), pane.clone(), self.id);
                         // A fetched file is kept in the cache, so the cache's size is the most one may be
