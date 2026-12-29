@@ -361,7 +361,8 @@ pub fn shown(w: &Wallpaper) -> Shown {
     }
     let file = PathBuf::from(&w.file);
     let film = (w.motion && needs_player(&file) && player()).then(|| file.clone());
-    let file = match moving(&file) && (film.is_some() || !w.motion) {
+    // Only an animated WebP moves without the player: any other moving picture shows its still.
+    let file = match moving(&file) && (!w.motion || needs_player(&file)) {
         true => still(&file).unwrap_or(file),
         false => file,
     };
