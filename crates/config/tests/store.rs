@@ -260,6 +260,15 @@ fn themes_lay_over_the_shipped_ones_by_name() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The temporary files a write left in `dir`.
+fn leftovers(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "new"))
+        .collect()
+}
+
 fn scratch(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("scute-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -354,7 +363,7 @@ fn a_failed_save_is_kept_and_retried() {
     s.set("ui/type/size", json!(15.5)).unwrap();
     assert!(s.flush().is_err());
     assert!(s.save_failure().is_some_and(|w| w.contains("ui.json")));
-    assert!(!dir.join("ui.json.new").exists(), "no temp left behind");
+    assert!(leftovers(&dir).is_empty(), "no temp left behind");
     std::fs::remove_dir_all(dir.join("ui.json")).unwrap();
     s.flush().unwrap();
     assert!(s.save_failure().is_none());
@@ -407,7 +416,7 @@ fn atomic_writes_keep_links_and_modes() {
     let blocked = dir.join("blocked");
     std::fs::create_dir_all(&blocked).unwrap();
     assert!(write_atomic(&blocked, b"x").is_err());
-    assert!(!dir.join("blocked.new").exists());
+    assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

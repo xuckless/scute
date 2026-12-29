@@ -683,8 +683,11 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = target.parent() {
         std::fs::create_dir_all(dir)?;
     }
+    // A name of this write's own: two Scutes saving one file at once would otherwise write into each other's.
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let write = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut name = target.file_name().unwrap_or_default().to_os_string();
-    name.push(".new");
+    name.push(format!(".{}-{write}.new", std::process::id()));
     let fresh = target.with_file_name(name);
     let put = || -> std::io::Result<()> {
         let mut file = std::fs::File::create(&fresh)?;
