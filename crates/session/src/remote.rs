@@ -10,9 +10,18 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::Path;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 
 /// Rex's error codes for something that is not there any more.
 const GONE: [&str; 2] = ["not_found", "session_not_found"];
+
+/// How a transfer's close reads: `what` failed, unless Rex closed it as done.
+fn closed(what: &str, frame: Option<CloseFrame>) -> Result<(), Error> {
+    match frame.map(|f| u16::from(f.code)) {
+        Some(1000) | None => Ok(()),
+        Some(code) => Err(Error::Protocol(format!("{what} ended with {code}"))),
+    }
+}
 
 /// A pane's block on a Rex server.
 #[derive(Clone)]
@@ -214,12 +223,10 @@ impl Remote {
                         return Err(too_big());
                     }
                     Message::Binary(b) => got.extend_from_slice(&b),
-                    Message::Close(f) => match f.map(|f| u16::from(f.code)) {
-                        Some(1000) | None => break,
-                        Some(code) => {
-                            return Err(Error::Protocol(format!("download ended with {code}")));
-                        }
-                    },
+                    Message::Close(f) => {
+                        closed("download", f)?;
+                        break;
+                    }
                     _ => {}
                 }
             }
@@ -244,7 +251,11 @@ impl Remote {
                 within(silence, ws.send(Message::binary(chunk.to_vec()))).await??;
             }
             within(silence, ws.close(None)).await??;
-            while let Some(Ok(_)) = within(silence, ws.next()).await? {}
+            while let Some(msg) = within(silence, ws.next()).await? {
+                if let Message::Close(f) = msg? {
+                    closed("upload", f)?;
+                }
+            }
             Ok(())
         })
         .await
