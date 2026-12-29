@@ -1167,6 +1167,7 @@ impl TermPane {
     pub fn find_step(&mut self, older: bool, cx: &mut Context<Self>) {
         if let (Some(f), Ok(step)) = (&mut self.find, self.term.find_step(older)) {
             f.at = step.map(|(at, _)| at);
+            f.total = step.map_or(0, |(_, total)| total);
         }
         cx.notify();
     }
