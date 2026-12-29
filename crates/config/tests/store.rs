@@ -284,7 +284,9 @@ fn what_a_design_cannot_be_is_refused() {
         d.shell.tools[0].assets.keys().next().unwrap().clone()
     };
     let hash = format!("shell/tools/0/assets/{plat}/sha256");
-    let rows: [(&str, Value); 12] = [
+    let rows: [(&str, Value); 14] = [
+        ("icons/grid", json!(0)),
+        ("icons/grid", json!(-15)),
         ("ui/tabs/railMax", json!(10)),
         ("commands/show/flags/cols/min", json!(500)),
         ("commands/show/flags/cols/max", json!(1)),

@@ -269,6 +269,10 @@ const CANNOT: &[(fn(&Design) -> bool, &str)] = &[
         "the grid must be more than 0",
     ),
     (
+        |d| !(d.icons.grid.is_finite() && d.icons.grid > 0.),
+        "the icons' grid must be more than 0",
+    ),
+    (
         |d| !d.ui.fit.steps.iter().all(|[_, k]| k.is_finite() && *k > 0.),
         "every step's size must be more than 0",
     ),
