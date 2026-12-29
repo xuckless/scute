@@ -54,7 +54,14 @@ impl Write for Tee {
 }
 
 fn main() -> Result<(), parallax::platform::Error> {
-    let launch = match args::parse(std::env::args().skip(1)) {
+    // `env::args` panics on a word that isn't UTF-8; this says so.
+    let words: Result<Vec<String>, _> = (std::env::args_os().skip(1))
+        .map(std::ffi::OsString::into_string)
+        .collect();
+    let parsed = words
+        .map_err(|word| format!("not UTF-8: {}", word.to_string_lossy()))
+        .and_then(args::parse);
+    let launch = match parsed {
         Ok(Parsed::Version) => {
             println!("scute {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
