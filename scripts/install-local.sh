@@ -22,6 +22,8 @@ if [ "${1:-}" = "--uninstall" ]; then
   rm -f "$bin/scute" "$bin/scee" "$data/applications/$id.desktop" "$data/metainfo/$id.metainfo.xml" \
     "$data/icons/hicolor/scalable/apps/$id.svg" "$data/icons/hicolor/scalable/apps/skink.svg"
   for s in $sizes; do rm -f "$data/icons/hicolor/${s}x${s}/apps/$id.png"; done
+  # What the app writes again for itself; the rest there (wallpapers, the agents' hook) is the person's.
+  rm -rf "$data/scute/bin" "$data/scute/shell" "$data/scute/kit"
   refresh
   echo "scute removed from $prefix"
   exit 0
