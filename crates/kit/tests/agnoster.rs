@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-const COLS: u16 = 120;
+/// Wide enough that a Mac's long temporary folders stay in the prompt's row.
+const COLS: u16 = 240;
 const ROWS: u16 = 6;
 const PRESET: &str = include_str!("../../../data/shell/starship/agnoster.toml");
 

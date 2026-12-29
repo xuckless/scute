@@ -261,6 +261,7 @@ fn themes_lay_over_the_shipped_ones_by_name() {
 }
 
 /// The temporary files a write left in `dir`.
+#[cfg(unix)]
 fn leftovers(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     std::fs::read_dir(dir)
         .unwrap()
