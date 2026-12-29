@@ -624,23 +624,7 @@ impl Scute {
         }
         let saved = self.saved_tab(&self.tabs[i], cx);
         let gone = self.tabs.remove(i);
-        // What was open about this tab goes with it.
-        let about = match &self.over {
-            Over::Tab(id)
-            | Over::Rename { tab: id, .. }
-            | Over::Confirm(Shut::Tab(id) | Shut::Others(id)) => Some(*id),
-            Over::None
-            | Over::Palette { .. }
-            | Over::Activity { .. }
-            | Over::Sessions { .. }
-            | Over::Commands
-            | Over::Confirm(Shut::Window)
-            | Over::Quit(_)
-            | Over::Prompt { .. } => None,
-        };
-        if about == Some(gone.id) {
-            self.over = Over::None;
-        }
+        self.forget_tabs();
         if self.tabs.is_empty() {
             // The app may quit with its last window: its shells go first.
             let ends = self.look.ui.tabs.end_programs;
@@ -662,6 +646,26 @@ impl Scute {
             cx.notify();
         }
         self.focus_asking(window, cx);
+    }
+
+    /// What was open about a tab that has left the row goes with it, or the keys would still type into it.
+    fn forget_tabs(&mut self) {
+        let about = match &self.over {
+            Over::Tab(id)
+            | Over::Rename { tab: id, .. }
+            | Over::Confirm(Shut::Tab(id) | Shut::Others(id)) => Some(*id),
+            Over::None
+            | Over::Palette { .. }
+            | Over::Activity { .. }
+            | Over::Sessions { .. }
+            | Over::Commands
+            | Over::Confirm(Shut::Window)
+            | Over::Quit(_)
+            | Over::Prompt { .. } => None,
+        };
+        if about.is_some_and(|id| self.at(id).is_none()) {
+            self.over = Over::None;
+        }
     }
 
     fn select(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -854,7 +858,8 @@ impl Scute {
             let ends = pane.read(cx).kill();
             Self::tell_ended(vec![ends], cx);
         }
-        t.zoomed = false;
+        // Zoom stays on its pane while there is a split behind it.
+        t.zoomed &= t.focused != *pane && t.root.panes().len() > 1;
         if t.focused == *pane
             && let Some(next) = t.root.panes().into_iter().next()
         {
