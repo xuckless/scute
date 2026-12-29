@@ -627,7 +627,15 @@ impl Scute {
         // program would start in whichever pane came next.
         let here = at.is_none().then(|| self.here(window, cx)).flatten();
         if let (None, None, Some(r)) = (&at, &self.launch, self.followed_remote(window, cx)) {
-            return Self::tell_rex(async move { r.new_window(here.as_deref()).await }, cx);
+            return cx
+                .spawn_in(window, async move |this, cx| {
+                    let made = r.new_window(here.as_deref()).await;
+                    let _ = this.update_in(cx, |s, window, cx| match made {
+                        Ok(made) => s.go_to_block(&r.link, made, window, cx),
+                        Err(e) => log::warn!("Rex: {e}"),
+                    });
+                })
+                .detach();
         }
         self.tab_in(at, here, window, cx);
     }
@@ -824,8 +832,11 @@ impl Scute {
                 .filter_map(
                     |e| match e.recv_timeout(std::time::Duration::from_secs(60)) {
                         Ok(scute_session::Killed::Failed(why)) => Some(why),
-                        Ok(scute_session::Killed::Closed | scute_session::Killed::AlreadyGone)
-                        | Err(_) => None,
+                        Ok(scute_session::Killed::Closed | scute_session::Killed::AlreadyGone) => {
+                            None
+                        }
+                        // No answer, in time or at all, is no word that it went.
+                        Err(e) => Some(e.to_string()),
                     },
                 )
                 .collect::<Vec<_>>()

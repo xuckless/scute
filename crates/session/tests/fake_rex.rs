@@ -163,6 +163,10 @@ async fn control(
         ),
         ("session.view", json!({"revision": 3, "windows": []})),
         (
+            "session.new_window",
+            json!({"window_id": "w2", "block_ids": ["block:2"], "revision": 3}),
+        ),
+        (
             "data.connect",
             json!({"ticket": "AAECAwQFBgcICQoLDA0ODw", "expires_in_ms": 60000}),
         ),
@@ -652,5 +656,27 @@ fn a_shell_ends_from_any_executor() {
     };
     assert_eq!(killed, Killed::Closed);
     assert!(!shell.wait().expect("wait").success(), "it was killed");
+    let _ = std::fs::remove_file(path);
+}
+
+/// A new window's answer names the block to show, and carries the view it is laid out from.
+#[test]
+fn a_new_window_says_what_to_show() {
+    let path = socket("window");
+    serve(path.clone(), Fake::default());
+    let backend = Backend::Rex {
+        socket: path.clone(),
+        label: "lane-rex-fake".into(),
+        on: On::Focused,
+        tuning: tuning(),
+    };
+    let pane = open(&backend, 80, 24).expect("open");
+    let remote = pane.remote.clone().expect("a Rex pane");
+    let (session, block, view) = tokio::runtime::Runtime::new()
+        .expect("runtime")
+        .block_on(remote.new_window(None))
+        .expect("made");
+    assert_eq!((session, block), (remote.at.session, "block:2".into()));
+    assert_eq!(view["revision"], 3);
     let _ = std::fs::remove_file(path);
 }

@@ -459,6 +459,21 @@ impl Scute {
         cx.notify();
     }
 
+    /// Shows the tab of a block this window asked Rex for, laid out from the session's view that came with it.
+    pub(super) fn go_to_block(
+        &mut self,
+        link: &Link,
+        (session, block, view): (String, String, serde_json::Value),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.follow(link.socket(), &session, &view, window, cx);
+        let on = |p: &Entity<TermPane>| p.read(cx).at() == Some((session.as_str(), block.as_str()));
+        if let Some(i) = (self.tabs.iter()).position(|t| t.root.panes().iter().any(on)) {
+            self.select(i, window, cx)
+        }
+    }
+
     /// A Rex layout as our splits, a pane on each block (the one in `keep` if shown already); runs along one axis
     /// merge, as ours do.
     fn grow(
