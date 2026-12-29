@@ -190,6 +190,8 @@ pub struct Surface {
 pub struct Frame {
     pub cols: u16,
     pub rows: Vec<Vec<Run>>,
+    /// A full-screen program has the screen (the alternate one), not the shell.
+    pub alternate: bool,
     pub fg: Rgb,
     pub bg: Rgb,
     pub cursor: Option<Cursor>,
@@ -1602,6 +1604,7 @@ impl Term {
 
     /// What to draw now, or `None` when nothing changed since the last frame.
     pub fn frame(&mut self) -> Result<Option<Frame>> {
+        let alternate = self.alternate_screen();
         // While the program holds the screen (mode 2026) the last whole frame stays up; a hold past a second is
         // let go, as Ghostty does, so a program that never ends one can't freeze the pane.
         let held = self.effects().and_then(|e| e.held);
@@ -1714,6 +1717,7 @@ impl Term {
         Ok(Some(Frame {
             cols,
             rows,
+            alternate,
             fg: colors.foreground.into(),
             bg: colors.background.into(),
             cursor,

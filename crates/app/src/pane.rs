@@ -799,8 +799,9 @@ impl TermPane {
         let now = Instant::now();
         let ev = match self.term.frame() {
             Ok(Some(f)) => {
+                let alternate = f.alternate;
                 self.frame = Some(Rc::new(f));
-                match self.term.alternate_screen() {
+                match alternate {
                     true => HeaderEvent::Program(self.top_ground()),
                     false => HeaderEvent::Shell,
                 }

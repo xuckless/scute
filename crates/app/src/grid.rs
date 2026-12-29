@@ -95,8 +95,9 @@ pub fn paint(
         f32::from(bounds.bottom()) * s - oy,
     );
     let rows = frame.rows.len();
-    // A cell's box; the last column and row reach the sheet's edge (Ghostty's `window-padding-color = extend`), so
-    // the grid covers it edge to edge while every cell stays whole pixels.
+    // A cell's box; the last column reaches the sheet's edge, and so does a full-screen program's last row (Ghostty's
+    // `window-padding-color = extend`), so a program covers the sheet edge to edge while every cell stays whole pixels.
+    // The shell's last row is only text that got there: a prompt's colours end with their row.
     let cells = |col: u16, cols: u16, row: usize| {
         let x0 = f32::from(col) * w;
         let y0 = row as f32 * h;
@@ -105,7 +106,10 @@ pub fn paint(
         } else {
             f32::from(col + cols) * w
         };
-        let y1 = if row + 1 >= rows { bottom } else { y0 + h };
+        let y1 = match frame.alternate && row + 1 >= rows {
+            true => bottom,
+            false => y0 + h,
+        };
         Bounds::new(at(x0, y0), size(px((x1 - x0) / s), px((y1 - y0) / s)))
     };
     let rect = |window: &mut Window, x0: f32, y0: f32, x1: f32, y1: f32, colour: Hsla| {
