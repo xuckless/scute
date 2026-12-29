@@ -1,7 +1,7 @@
 //! Drawing the window: the tabs, the bar and its buttons, the rail, what hangs over the window, the body and its
 //! drags, and the window's frame around them.
 
-use super::frame::Ground;
+use super::frame::{BESIDE_SHEET, Frame, Ground, In, Shows, only};
 use super::tabdrag::{Shown, shown};
 use super::{ACTIONS, Ask, Drag, MENUS, Menu, Over, Scute, Shut, Split, Spot, Tab, state_of};
 use crate::look::{Room, Screen, hsla, room};
@@ -11,8 +11,8 @@ use crate::wallpaper;
 use parallax::gpui::{
     Anchor, AnyElement, App, Context, CornerShape, CustomMaterial, Div, ExternalPaths, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseMoveEvent, ParentElement,
-    Render, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledTransform,
-    Window, canvas, div, px,
+    Render, Role, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled,
+    StyledTransform, Window, canvas, div, px,
 };
 use parallax::icons::icon;
 use parallax::motion::curves::Cubic;
@@ -95,6 +95,7 @@ pub(super) const SEEN_SHEET: usize = 1;
 pub(super) const SEEN_PILL: usize = 2;
 
 impl Render for Scute {
+    /// The frame, and on it the bar and the body, which are kept as they were drawn while only the frame changes.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The chrome is sized for the screen the window is on: another density or width (another monitor, an OS
         // zoom) sizes it again, icons and all.
@@ -102,8 +103,85 @@ impl Render for Scute {
             self.wear(window, cx);
         }
         self.drop_stale_drag();
-        let mut tabs = self.tabs_view(window, cx);
-        let bar = self.bar(&mut tabs, cx);
+        let fps = self.look.ui.backdrop.fps;
+        self.time = match fps > 0. {
+            true => self.steps(fps).floor() as f32 / fps,
+            false => 0.,
+        };
+        // The window is called what its active tab is.
+        let title = self
+            .tabs
+            .get(self.active)
+            .map(|t| self.tab_name(t, cx))
+            .unwrap_or_default();
+        if title != self.title {
+            window.set_window_title(&title);
+            self.title = title;
+        }
+
+        let (field, under, over) = match self.ground(window, cx) {
+            Ground::Bare => (None, None, None),
+            Ground::Whole(field) => (Some(field), Some(self.frame.clone()), None),
+            Ground::Around(_) => (None, Some(self.frame.clone()), None),
+            Ground::Beside { field, .. } => {
+                let beside = only(field, BESIDE_SHEET);
+                (Some(beside), None, Some(self.frame.clone()))
+            }
+        };
+        let bar = StyleRefinement::default().flex_1().min_w_0().h_full();
+        let bar = self.bar.clone().cached(bar);
+        let body = match self.keeps_still(cx) {
+            true => (self.body.clone())
+                .cached(StyleRefinement::default().size_full())
+                .into_any_element(),
+            false => self.body.clone().into_any_element(),
+        };
+        let scaffold = self.scaffold(bar, over, body, field, window);
+        let picture = self.picture(window);
+        let me = cx.entity().downgrade();
+        let toast = crate::toast::layer(&self.look, &self.toast, move |_, cx| {
+            let _ = me.update(cx, |s, cx| s.toasted(crate::toast::Event::Dismiss, cx));
+        });
+        div()
+            .id("scute-wallpaper")
+            .size_full()
+            .children(picture)
+            .children(under)
+            .child(scaffold)
+            .children(self.ghost(cx))
+            .children(self.follow_tab(cx))
+            .children(toast)
+            .on_drop(cx.listener(|_, paths: &ExternalPaths, _, cx| {
+                wallpaper::take(paths.paths().to_vec(), cx)
+            }))
+    }
+}
+
+impl Scute {
+    /// Whether the body's last drawing holds until it is told otherwise: every pane on show keeps still.
+    fn keeps_still(&self, cx: &App) -> bool {
+        let shown = self
+            .tabs
+            .get(self.active)
+            .filter(|_| self.settings.is_none());
+        shown.is_none_or(|t| t.root.panes().iter().all(|p| p.read(cx).keeps_still()))
+    }
+
+    /// The bar's part: its buttons, and along the top the tabs.
+    pub(super) fn draw_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let mut tabs = match self.side {
+            Side::Top => self.tabs_view(window, cx),
+            Side::Left | Side::Right => Vec::new(),
+        };
+        self.bar(&mut tabs, cx).into_any_element()
+    }
+
+    /// The body's part: down the side the tabs, the sheets, and what hangs over the window.
+    pub(super) fn draw_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let tabs = match self.side {
+            Side::Top => Vec::new(),
+            Side::Left | Side::Right => self.tabs_view(window, cx),
+        };
         let rail = self.rail(tabs, cx);
         // The rail's edge: the gap beside it, dragged to make it wider or narrower.
         let edge = (self.side != Side::Top && self.tabs_open).then(|| {
@@ -121,17 +199,6 @@ impl Render for Scute {
                 )
         });
         let palette = self.overlay(window, cx);
-        // The window is called what its active tab is.
-        let title = self
-            .tabs
-            .get(self.active)
-            .map(|t| self.tab_name(t, cx))
-            .unwrap_or_default();
-        if title != self.title {
-            window.set_window_title(&title);
-            self.title = title;
-        }
-
         // The active tab's sheets, or only its focused pane while zoomed.
         let pages = self.tabs.get(self.active).map(|t| {
             let focused = t.focused.entity_id();
@@ -147,38 +214,17 @@ impl Render for Scute {
             .flex()
             .child(measure(&self.seen, SEEN_SHEET))
             .map(|d| match &self.settings {
-                Some((s, _)) => d.child(s.clone()).child(self.covers(s.entity_id(), true)),
+                Some((s, _)) => d
+                    .child(s.clone())
+                    .child(self.covers(s.entity_id(), Shows::Nothing)),
                 None => d.children(pages),
             });
-        let body = self
-            .body(cx)
+        self.body(cx)
             .children(palette)
             .children(rail)
             .children(edge)
-            .child(pages);
-        let (whole, strips) = match self.ground(window, cx) {
-            Ground::Bare => (None, None),
-            Ground::Whole(field) => (Some(field), None),
-            Ground::Around(field) => (None, Some(self.strips(field))),
-        };
-        let scaffold = self.scaffold(bar, body, whole, window);
-        let picture = self.picture(window);
-        let me = cx.entity().downgrade();
-        let toast = crate::toast::layer(&self.look, &self.toast, move |_, cx| {
-            let _ = me.update(cx, |s, cx| s.toasted(crate::toast::Event::Dismiss, cx));
-        });
-        div()
-            .id("scute-wallpaper")
-            .size_full()
-            .children(picture)
-            .children(strips)
-            .child(scaffold)
-            .children(self.ghost(cx))
-            .children(self.follow_tab(cx))
-            .children(toast)
-            .on_drop(cx.listener(|_, paths: &ExternalPaths, _, cx| {
-                wallpaper::take(paths.paths().to_vec(), cx)
-            }))
+            .child(pages)
+            .into_any_element()
     }
 }
 
@@ -615,14 +661,13 @@ impl Scute {
             .role(Role::TabList)
             .aria_label("Tabs");
         div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
+            .size_full()
             .flex()
             .items_center()
             .gap(g(bar_ui.gap))
             // The same room at the bar's end as at its start (`chrome::bar_end`).
             .pr(crate::chrome::bar_end(&ui.bar))
+            .child(self.uncover(In::Bar))
             .children(buttons)
             .map(|d| {
                 if top {
@@ -633,7 +678,7 @@ impl Scute {
                             .flex()
                             .flex_initial()
                             .min_w_0()
-                            .child(self.glass())
+                            .child(self.glass(In::Bar))
                             .child(strip.children(tabs.drain(..))),
                     )
                 } else {
@@ -682,7 +727,7 @@ impl Scute {
             .rounded(g(bar_ui.radius))
             .corner_shape(CornerShape::Continuous)
             .backdrop(self.look.milk(bar_ui.milk))
-            .child(self.glass())
+            .child(self.glass(In::Bar))
             .cursor_pointer()
             .when(open, |d| d.bg(self.look.wash(bar_ui.lit)))
             .hover(|d| d.bg(self.look.wash(bar_ui.hover)))
@@ -727,7 +772,7 @@ impl Scute {
                 .opacity(if self.tabs_open { 1. } else { 0. })
                 .role(Role::TabList)
                 .aria_label("Tabs")
-                .child(self.glass())
+                .child(self.glass(In::Body))
                 .child(
                     div()
                         .id("rail-tabs")
@@ -832,6 +877,7 @@ impl Scute {
                     s.typed(ev, window, cx)
                 }
             }))
+            .child(self.uncover(In::Body))
             .child(measure(&self.seen, SEEN_BODY))
     }
 
@@ -880,11 +926,13 @@ impl Scute {
         cx.notify()
     }
 
-    /// The window's frame around the bar and the body, on the field where the Scaffold paints it (`Ground::Whole`).
+    /// The window's frame around the bar and the body, on the `field` where the Scaffold paints it, with `over`
+    /// between.
     fn scaffold(
         &self,
-        bar: Div,
-        body: Stateful<Div>,
+        bar: impl IntoElement,
+        over: Option<Entity<Frame>>,
+        body: AnyElement,
         field: Option<CustomMaterial>,
         window: &Window,
     ) -> Scaffold {
@@ -897,10 +945,14 @@ impl Scute {
             .when_some(field, |s, field| s.backdrop(field))
             .map(|s| match crate::chrome::CHROME.draws_bar(window) {
                 // Our bar is the window's title bar.
-                true => s.title_bar_child(bar).child(body),
+                // The strips go in before it: its glass reads them.
+                true => s
+                    .when_some(over, |s, over| s.title_bar_child(over))
+                    .title_bar_child(bar)
+                    .child(body),
                 // The system drew its own title bar (Windows): its menu bar goes on the window, and our bar is the
                 // first row under them.
-                false => s.child(
+                false => s.children(over).child(
                     div()
                         .size_full()
                         .flex()

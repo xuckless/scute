@@ -1,7 +1,8 @@
 //! A window's life: the app opening, the bundled type, a new window and what it starts with, what it hears of the
 //! world, its clocks, the film under the frame, the corner's word, and wearing the design again.
 
-use super::{Closed, Moved, Over, Scute, Shut, TYPING};
+use super::frame::{Frame, Part};
+use super::{Closed, Film, Moved, Over, Scute, Shut, TYPING};
 use crate::live::{self, Live};
 use crate::look::{Look, Room, Screen, room, sized};
 use crate::restore::State;
@@ -278,6 +279,13 @@ impl Scute {
             frame_source,
             wallpaper: shown,
             film: None,
+            bar: Part::new(Self::draw_bar, cx),
+            body: Part::new(Self::draw_body, cx),
+            frame: {
+                let me = cx.weak_entity();
+                cx.new(|_| Frame(me))
+            },
+            time: 0.,
             born: std::time::Instant::now(),
             _tick: None,
             seen: Rc::new(Cell::new([[0.; 4]; 3])),
@@ -387,29 +395,6 @@ impl Scute {
     /// working while the window is in front.
     fn keep_time(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.play(window, cx);
-        // The film's newest frame goes on show at its pace while the window is in front; behind others nobody takes
-        // frames and ffmpeg waits.
-        cx.spawn_in(window, async move |this, cx| {
-            loop {
-                let fps = this.update_in(cx, |s, window, cx| {
-                    if let Some((player, on_show)) = &mut s.film
-                        && window.is_window_active()
-                        && let Some(next) = player.next()
-                    {
-                        if let Some(old) = on_show.replace(next) {
-                            let _ = window.drop_image(old);
-                        }
-                        cx.notify()
-                    }
-                    s.look.ui.wallpaper.fps.max(1.)
-                });
-                let Ok(fps) = fps else { break };
-                cx.background_executor()
-                    .timer(std::time::Duration::from_secs_f32(1. / fps))
-                    .await;
-            }
-        })
-        .detach();
         self.tick(window, cx);
         cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -428,6 +413,11 @@ impl Scute {
         .detach();
     }
 
+    /// Draws the frame again, and nothing over it.
+    fn step(&self, cx: &mut Context<Self>) {
+        self.frame.update(cx, |_, cx| cx.notify())
+    }
+
     /// Steps the frame field at `backdrop.fps` as it is set now; none while still or with reduce motion.
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let fps = self.look.ui.backdrop.fps;
@@ -437,7 +427,7 @@ impl Scute {
                 loop {
                     let left = this.update_in(cx, |s, window, cx| {
                         if window.is_window_active() {
-                            cx.notify()
+                            s.step(cx)
                         }
                         // Up to the field's next step, not a whole step from now: a timer always wakes a little late,
                         // and those bits would add up until a step is never drawn.
@@ -459,19 +449,42 @@ impl Scute {
             wallpaper::Shown::Film(file, _, still) if !reduce => Some((file.clone(), *still)),
             _ => None,
         };
-        if want.as_ref().map(|(f, _)| f) == self.film.as_ref().map(|(p, _)| &p.file) {
+        if want.as_ref().map(|(f, _)| f) == self.film.as_ref().map(|f| &f.player.file) {
             return;
         }
-        if let Some((_, Some(old))) = self.film.take() {
+        if let Some(old) = self.film.take().and_then(|f| f.on_show) {
             let _ = window.drop_image(old);
         }
         let w = &self.look.ui.wallpaper;
-        self.film = want
-            .and_then(|(file, still)| {
-                let player = wallpaper::Player::start(&file, still, w);
-                player.inspect_err(|e| log::warn!("wallpaper: {e}")).ok()
-            })
-            .map(|p| (p, None));
+        let player = want.and_then(|(file, still)| {
+            let player = wallpaper::Player::start(&file, still, w);
+            player.inspect_err(|e| log::warn!("wallpaper: {e}")).ok()
+        });
+        self.film = player.map(|player| Film {
+            player,
+            on_show: None,
+            // The newest frame goes on show at the film's pace while the window is in front; behind others nobody
+            // takes frames and ffmpeg waits.
+            _reel: cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    let fps = this.update_in(cx, |s, window, cx| {
+                        if let Some(film) = &mut s.film
+                            && window.is_window_active()
+                            && let Some(next) = film.player.next()
+                        {
+                            if let Some(old) = film.on_show.replace(next) {
+                                let _ = window.drop_image(old);
+                            }
+                            s.step(cx)
+                        }
+                        s.look.ui.wallpaper.fps.max(1.)
+                    });
+                    let Ok(fps) = fps else { break };
+                    let wait = std::time::Duration::from_secs_f32(1. / fps);
+                    cx.background_executor().timer(wait).await;
+                }
+            }),
+        });
     }
 
     /// Shows the last word said anywhere, unless this window has shown it.

@@ -27,7 +27,9 @@ and the project follows [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - The background took a fifth or more of a Mac's GPU for as long as the window was in front. It is painted only where no
-  pane covers it now, and looks the same.
+  pane covers it now, in a floating window and over an unblurred wallpaper too, more cheaply under a see-through pane,
+  and its steps no longer draw the bar and the panes again. It looks the same.
+- An idle window woke 24 times a second for a film that wasn't playing, and drew itself anew every 0.7 s.
 - The background missed a step now and then, and ran a little slower than `backdrop.fps`.
 - Over a hundred bugs found in a review of the whole app. The ones that lost something or acted in the wrong place:
   - A failed AppImage download deleted the folder the app was in.

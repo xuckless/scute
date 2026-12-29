@@ -1,5 +1,6 @@
 //! The active tab's panes on screen: a run of splits with its gaps, a pane on its sheet under its header.
 
+use super::frame::{In, Shows};
 use super::view::spot;
 use super::{Axis, Drag, Scute, Split, Spot};
 use crate::look::hsla;
@@ -154,7 +155,7 @@ impl Scute {
             .corner_shape(CornerShape::Continuous)
             .bg(hsla(r.ground))
             .overflow_hidden()
-            .child(self.covers(view.entity_id(), true))
+            .child(self.covers(view.entity_id(), Shows::Nothing))
             .child(
                 div()
                     .flex_none()
@@ -234,6 +235,12 @@ impl Scute {
         let id = pane.entity_id().as_u64();
         let motion = cx.theme().motion.clone();
         let see_through = pn.opacity < 1.;
+        let bright = on || !pn.rest_dim;
+        let shows = match (bright, see_through) {
+            (false, _) => Shows::Field,
+            (true, true) => Shows::Blur,
+            (true, false) => Shows::Nothing,
+        };
         pane.update(cx, |p, cx| p.catch_up(cx));
         let header = self.pane_header(pane, on, cx);
         let me = pane.clone();
@@ -259,8 +266,8 @@ impl Scute {
                 MouseButton::Left,
                 cx.listener(move |s, _, window, cx| s.focus_pane(me.clone(), window, cx)),
             )
-            .child(self.covers(pane.entity_id(), on && !see_through))
-            .children(see_through.then(|| self.glass()))
+            .child(self.covers(pane.entity_id(), shows))
+            .children(see_through.then(|| self.glass(In::Body)))
             .when(pn.header, |d| d.child(header))
             .child(
                 div().relative().flex_1().min_h_0().flex().child(
@@ -274,7 +281,7 @@ impl Scute {
                 ),
             )
             // A pane resting out of focus dims a little, as a tiler does (ui.json `pane.restDim`).
-            .opacity(if on || !pn.rest_dim { 1. } else { pn.dim })
+            .opacity(if bright { 1. } else { pn.dim })
             // Focus dims and brightens softly; a split glides the panes to their new places (the layout id
             // below). Nothing scales or pops: a pane shown again (a tab switch) just appears.
             .transition(Props::OPACITY, motion.hover.clone());

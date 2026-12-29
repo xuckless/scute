@@ -10,17 +10,21 @@
 // widens with height and the contact darkens where a shape is close, as it does under real light.
 //
 // params
-//   0  top colour, a unit (device px per block)        1  bottom colour, a 1 / field size (cycles per logical px)
+//   0  top colour, a what to work out (below)          1  bottom colour, a 1 / field size (cycles per logical px)
 //   2  x light, y vignette, z the field's time (seconds, in whole steps), w drift (logical px per second)
 //   3  dot tone rgb, a strength                         4  glyph tone rgb, a strength
 //   5  x dots from, y glyphs from (field density), z the sheet's corner radius, w shadow strength
 //   6  the sheet (x, y, w, h, logical px, in this element)
 //   7  the tab pill (x, y, w, h)
+//
+// What to work out (frame.rs): 0 every pixel; below 0 nothing in the sheet, which is painted in strips of its own;
+// above 0 what lies under a pane's frost, whose blur averages blocks of this many device px: a quarter of each block,
+// as the mean of its cell and four times as strong (1: every pixel, as strong as it is).
 
 // The constants (the glyph ramp, the cell, the light, the field's shape) are written above this file from
 // `ui.json` `backdrop` (look.rs `frame_shader`): GLYPHS, CELL, GLYPH_PIXEL, SHEET_HEIGHT, PILL_HEIGHT, PILL_RADIUS,
-// PILL_STOPS, RAYS (RAY_COUNT of them, toward the light and over the sky: how far each goes sideways per px of height, and its share of the
-// light), REACH (the furthest of them), GLYPH_TONE (floor, gain over level),
+// PILL_STOPS, RAYS (RAY_COUNT of them, toward the light and over the sky: how far each goes sideways per px of height,
+// and its share of the light), REACH (the furthest of them), GLYPH_TONE (floor, gain over level),
 // GLYPH_GAIN, COVERAGE, LATTICE, TURN, LACUNARITY, SHIFT, WARP, DRIFT, SHEET_CLEAR (1: no shade under a see-through
 // sheet), OPACITY (the frame's own, for a see-through window); and `fn ground` with FIELD: the frame's own colours
 // and 1, or the wallpaper under the frame (blurred, greyed, dimmed toward them) and how strongly the field shows on it.
@@ -114,15 +118,79 @@ fn lit(p: vec2<f32>, sheet: vec4<f32>, sheet_radius: f32, pill: vec4<f32>) -> f3
     return light;
 }
 
-fn material(i: MaterialInput) -> vec4<f32> {
-    let unit = max(i.params[0].a, 1.0);
-    // Blocks of `unit` device pixels, counted from the window's corner.
-    let block = floor(i.local * i.scale / unit);
-    let to_logical = unit / i.scale;
+// How far up the ramp a cell this dense is, 0 to 1, and which glyph that is.
+fn level_of(density: f32, ascii_from: f32) -> f32 {
+    return clamp((density - ascii_from) / (1.0 - ascii_from) * GLYPH_GAIN, 0.0, 1.0);
+}
+
+fn glyph_of(level: f32) -> u32 {
+    return GLYPHS[u32(clamp(1.0 + level * 9.0, 1.0, 9.0))];
+}
+
+// How much of the frame dots cover where the field is this dense.
+fn coverage_of(density: f32, dots_from: f32, ascii_from: f32) -> f32 {
+    return clamp((density - dots_from) / max(ascii_from - dots_from, 0.001), 0.0, 1.0) * COVERAGE;
+}
+
+// The field and the shadows on `ground`, at `block` (`to_logical` px wide), working out `what`.
+fn field(i: MaterialInput, ground: vec3<f32>, block: vec2<f32>, to_logical: f32, what: f32) -> vec3<f32> {
     let t = i.params[2].z;
     let zoom = i.params[1].a;
     let drift = i.params[2].w;
+    let dots = i.params[3];
+    let glyphs = i.params[4];
+    let dots_from = i.params[5].x;
+    let ascii_from = i.params[5].y;
+    var colour = ground;
+
+    // ASCII where the field is dense, one glyph per cell, read at the cell's centre.
+    let glyph_block = floor(block / GLYPH_PIXEL);
+    let cell = floor(glyph_block / CELL);
+    let in_cell = glyph_block - cell * CELL;
+    let cell_density = cloud((cell + 0.5) * CELL * GLYPH_PIXEL * to_logical, zoom, t, drift);
+    let dense = cell_density > ascii_from;
+    let level = level_of(cell_density, ascii_from);
+    let glyph = glyph_of(level);
+    let glyph_tone = FIELD * glyphs.a * (GLYPH_TONE.x + GLYPH_TONE.y * level);
+
+    // Under a pane's frost no dot is told from the next: the cell's mean tone.
+    if (what > 0.0) {
+        let counts = select(1.0, 4.0, what > 1.0);
+        if (dense) {
+            return mix(colour, glyphs.rgb, glyph_tone * counts * f32(countOneBits(glyph)) / (CELL.x * CELL.y));
+        }
+        return mix(colour, dots.rgb, FIELD * dots.a * counts * coverage_of(cell_density, dots_from, ascii_from));
+    }
+
+    if (dense) {
+        if (in_cell.x < 5.0 && in_cell.y < 6.0) {
+            let bit = u32(in_cell.y) * 5u + (4u - u32(in_cell.x));
+            if (((glyph >> bit) & 1u) == 1u) {
+                colour = mix(colour, glyphs.rgb, glyph_tone);
+            }
+        }
+    } else {
+        // An ordered dither where it is thin: a dot when the density beats the block's Bayer threshold.
+        let density = cloud((block + 0.5) * to_logical, zoom, t, drift);
+        if (coverage_of(density, dots_from, ascii_from) > bayer(vec2<u32>(block) & vec2<u32>(7u))) {
+            colour = mix(colour, dots.rgb, FIELD * dots.a);
+        }
+    }
+    // Mostly the key light: the sky's occlusion alone darkens every narrow gap into a stripe.
+    return colour * (1.0 - i.params[5].w * (1.0 - lit(i.local, i.params[6], i.params[5].z, i.params[7])));
+}
+
+fn material(i: MaterialInput) -> vec4<f32> {
+    let what = i.params[0].a;
     let sheet = i.params[6];
+    let pixel = floor(i.local * i.scale);
+    let first = ceil(sheet.xy * i.scale);
+    let end = floor((sheet.xy + sheet.zw) * i.scale);
+    if (what < 0.0 && all(pixel >= first) && all(pixel < end)) {
+        return vec4<f32>(0.0);
+    }
+    // The field is drawn in blocks of this many device pixels, counted from the window's corner.
+    let unit = max(floor(i.scale + 0.5), 1.0);
 
     // Ground: the two frame colours top to bottom, lit from above, darker at the corners.
     let uv = i.local / i.size;
@@ -132,36 +200,13 @@ fn material(i: MaterialInput) -> vec4<f32> {
     colour *= 1.0 - i.params[2].y * smoothstep(0.5, 1.6, dot(centred, centred));
     colour = ground(i.local, colour);
 
-    // ASCII where the field is dense, one glyph per cell, read at the cell's centre.
-    let glyph_block = floor(block / GLYPH_PIXEL);
-    let cell = floor(glyph_block / CELL);
-    let in_cell = glyph_block - cell * CELL;
-    let cell_density = cloud((cell + 0.5) * CELL * GLYPH_PIXEL * to_logical, zoom, t, drift);
-    let dots_from = i.params[5].x;
-    let ascii_from = i.params[5].y;
-    if (cell_density > ascii_from) {
-        if (in_cell.x < 5.0 && in_cell.y < 6.0) {
-            let level = clamp((cell_density - ascii_from) / (1.0 - ascii_from) * GLYPH_GAIN, 0.0, 1.0);
-            let glyph = GLYPHS[u32(clamp(1.0 + level * 9.0, 1.0, 9.0))];
-            let bit = u32(in_cell.y) * 5u + (4u - u32(in_cell.x));
-            if (((glyph >> bit) & 1u) == 1u) {
-                colour = mix(colour, i.params[4].rgb, FIELD * i.params[4].a * (GLYPH_TONE.x + GLYPH_TONE.y * level));
-            }
-        }
-    } else {
-        // An ordered dither where it is thin: a dot when the density beats the block's Bayer threshold.
-        let density = cloud((block + 0.5) * to_logical, zoom, t, drift);
-        let coverage = clamp((density - dots_from) / max(ascii_from - dots_from, 0.001), 0.0, 1.0) * COVERAGE;
-        if (coverage > bayer(vec2<u32>(block) & vec2<u32>(7u))) {
-            colour = mix(colour, i.params[3].rgb, FIELD * i.params[3].a);
-        }
+    // Under frost, a quarter of each block of `what` pixels stands for all of it.
+    let in_block = pixel - floor(pixel / max(what, 1.0)) * what;
+    if (what <= 1.0 || all(in_block < vec2<f32>(what * 0.5))) {
+        colour = field(i, colour, floor(pixel / unit), unit / i.scale, what);
     }
-
-    // Mostly the key light: the sky's occlusion alone darkens every narrow gap into a stripe.
-    colour *= 1.0 - i.params[5].w * (1.0 - lit(i.local, sheet, i.params[5].z, i.params[7]));
     // The colour is worked out in float and shown in 8 bits a channel: a smooth ramp there steps into bands. An
     // ordered dither of half a step per device pixel spreads each step over its neighbours, so no band shows.
-    let pixel = vec2<u32>(floor(i.local * i.scale)) & vec2<u32>(7u);
-    colour += (bayer(pixel) - 0.5) / 255.0;
+    colour += (bayer(vec2<u32>(pixel) & vec2<u32>(7u)) - 0.5) / 255.0;
     return vec4<f32>(colour, OPACITY);
 }

@@ -312,6 +312,13 @@ impl Over {
     }
 }
 
+/// A film under the frame: what plays it, its frame on show, and what takes each next one.
+struct Film {
+    player: wallpaper::Player,
+    on_show: Option<Arc<RenderImage>>,
+    _reel: Task<()>,
+}
+
 pub struct Scute {
     look: Look,
     chords: Rc<Vec<(String, Chord)>>,
@@ -359,10 +366,18 @@ pub struct Scute {
     frame_source: String,
     /// The wallpaper under the frame, as last read from the settings.
     wallpaper: wallpaper::Shown,
-    /// The film under the frame while one plays, and its frame on show.
-    film: Option<(wallpaper::Player, Option<std::sync::Arc<RenderImage>>)>,
+    /// The film under the frame while one plays.
+    film: Option<Film>,
+    /// The parts of the window drawn apart from the frame.
+    bar: Entity<frame::Part>,
+    body: Entity<frame::Part>,
+    /// The frame's field where it is painted in strips; told of each step (`Frame`).
+    frame: Entity<frame::Frame>,
     /// When the window opened: the field's time runs from it.
     born: Instant,
+    /// The field's time in this drawing, seconds, in whole steps: read once, or what is painted on either side of a
+    /// step would differ.
+    time: f32,
     /// Steps the frame's field (ui.json `backdrop.fps`) while the window is in front.
     _tick: Option<Task<()>>,
     /// Where the body, the sheets and the pill landed last frame (`measure`).

@@ -32,10 +32,10 @@ pub fn start(cx: &mut App) -> Result<(), serde_json::Error> {
         loop {
             cx.background_executor().timer(LOOK_EVERY).await;
             cx.update(|cx| {
-                let store = &mut cx.global_mut::<Live>().0;
-                // A save that failed was said once (`set`); it is tried again here until it lands.
-                if store.save_failure().is_some() {
-                    let _ = store.flush();
+                // A save that failed was said once (`set`); it is tried again here until it lands. Only then is the
+                // store taken to be changed: that alone has every window wear its design again.
+                if cx.global::<Live>().0.save_failure().is_some() {
+                    let _ = cx.global_mut::<Live>().0.flush();
                 }
                 take_in(cx);
             });

@@ -1,41 +1,152 @@
 //! The window's frame: the field (shaders/frame.wgsl) under everything, and the wallpaper under it. The field's shader
-//! is most of what a frame of ours costs the GPU, so it is painted only where no solid sheet covers it.
+//! is most of what a frame of ours costs the GPU, so it is painted only where no solid sheet covers it; and a step of
+//! the field draws the frame alone: the bar and the body over it are views of their own (`Part`), kept as they were.
 
 use super::Scute;
 use super::view::{SEEN_BODY, SEEN_PILL, SEEN_SHEET, rgba, tone};
 use crate::look::hsla;
 use crate::wallpaper;
 use parallax::gpui::{
-    App, Bounds, ContentMask, CornerShape, Corners, CustomMaterial, Decorations, Div, EntityId,
-    ImageSource, IntoElement, ParentElement, Pixels, Styled, Tiling, Window, canvas, div, img,
-    point, px,
+    AnyElement, App, AppContext, Bounds, ContentMask, Context, CornerShape, Corners,
+    CustomMaterial, Decorations, Div, Entity, EntityId, ImageSource, IntoElement, ParentElement,
+    Pixels, Render, Styled, Subscription, Tiling, WeakEntity, Window, canvas, div, img, point, px,
+    size,
 };
 use parallax::prelude::*;
-use scute_config::mix;
+use scute_config::{Field, RAMPS, mix};
 use std::collections::HashSet;
+
+/// A part of the window with a view of its own, drawn again only when the window's state says so (`Scute` notifies) or
+/// something in it does.
+pub(super) struct Part {
+    app: WeakEntity<Scute>,
+    draw: fn(&mut Scute, &mut Window, &mut Context<Scute>) -> AnyElement,
+    _told: Subscription,
+}
+
+impl Part {
+    pub(super) fn new(
+        draw: fn(&mut Scute, &mut Window, &mut Context<Scute>) -> AnyElement,
+        cx: &mut Context<Scute>,
+    ) -> Entity<Part> {
+        let app = cx.entity();
+        cx.new(|cx| Part {
+            app: app.downgrade(),
+            draw,
+            _told: cx.observe(&app, |_, _, cx| cx.notify()),
+        })
+    }
+}
+
+impl Render for Part {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let draw = self.draw;
+        self.app
+            .update(cx, |app, cx| draw(app, window, cx))
+            .unwrap_or_else(|_| div().into_any_element())
+    }
+}
+
+/// The field where it is painted in strips. A step of it (and a film's next frame) notifies this view, so the window is
+/// drawn again without its `Part`s.
+pub(super) struct Frame(pub(super) WeakEntity<Scute>);
+
+impl Render for Frame {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let strips = self
+            .0
+            .read_with(cx, |app, cx| match app.ground(window, cx) {
+                Ground::Bare | Ground::Whole(_) => None,
+                Ground::Around(field) => Some(app.strips(field, None, window, cx)),
+                Ground::Beside { field, sheet } => Some(app.strips(field, Some(sheet), window, cx)),
+            });
+        // Painted by the window's own measures: it takes no room, wherever it is laid in.
+        div().absolute().size_0().children(strips.ok().flatten())
+    }
+}
+
+/// Where in the window something is: each `Part` says what covers the field in it, and says it anew when it is drawn.
+#[derive(Clone, Copy)]
+pub(super) enum In {
+    Bar,
+    Body,
+}
+
+/// What shows of the field through a sheet at full strength.
+#[derive(Clone, Copy)]
+pub(super) enum Shows {
+    /// All of it: the sheet is dimmed, or about to be.
+    Field,
+    /// Its blur, under a see-through pane's frost.
+    Blur,
+    Nothing,
+}
 
 /// What hides the field. Sheets are laid out before anything is painted, so the field knows where they are in the very
 /// frame it is painted in: a sheet that glides, opens or closes never leaves a hole behind.
 #[derive(Default)]
 pub(super) struct Covers {
-    /// The solid parts of this frame's sheets, window px.
-    solid: Vec<Bounds<Pixels>>,
-    /// What this frame's glass on the field reads of it: more than its own bounds, some of it under a sheet.
-    read: Vec<Bounds<Pixels>>,
+    /// By `In`.
+    parts: [Laid; 2],
     /// The views whose sheets were last painted at full strength: one coming into focus is see-through until its fade
     /// ends.
     full: HashSet<EntityId>,
+}
+
+/// What one part of the window laid over the field, window px.
+#[derive(Default)]
+struct Laid {
+    /// The parts of its sheets nothing shows through.
+    solid: Vec<Bounds<Pixels>>,
+    /// The parts of its sheets only a blur shows through.
+    frosted: Vec<Bounds<Pixels>>,
+    /// What its glass on the field reads of it: more than its own bounds, some of it under a sheet.
+    read: Vec<Bounds<Pixels>>,
 }
 
 /// How the field gets on screen.
 pub(super) enum Ground {
     /// Its shader isn't registered: the frame shows nothing of ours.
     Bare,
-    /// By the Scaffold, whole, as its own ground: a floating window casts its shadow inside its edge too, under the
-    /// field; and over a wallpaper each strip would blur the ones painted before it into its picture.
+    /// By the Scaffold, whole, as its own ground: over a blurred wallpaper each strip would blur the ones painted
+    /// before it into its picture, and in a see-through floating window two paintings can't meet without a seam.
     Whole(CustomMaterial),
     /// Right under the Scaffold, in strips around the `Covers`.
     Around(CustomMaterial),
+    /// In a floating window, whose shadow the Scaffold casts inside its edge too, under the field: by the Scaffold
+    /// beside the sheets, and over that, in `sheet` (window px), in strips.
+    Beside {
+        field: CustomMaterial,
+        sheet: Bounds<Pixels>,
+    },
+}
+
+/// What the shader works out, as its first param says it; above 0, only what a blur keeps (`Scute::tile`).
+const ALL: f32 = 0.;
+pub(super) const BESIDE_SHEET: f32 = -1.;
+
+/// Where the Scaffold paints the frame: the window, less the room it leaves for the shadow on each side that floats.
+fn frame_area(window: &Window, cx: &App) -> Bounds<Pixels> {
+    let inset = cx.theme().layout.scaffold.window_inset;
+    let tiling = match window.window_decorations() {
+        Decorations::Server => Tiling::tiled(),
+        Decorations::Client { tiling } => tiling,
+    };
+    let room = |tiled: bool| if tiled { px(0.) } else { inset };
+    let size = window.viewport_size();
+    Bounds::from_corners(
+        point(room(tiling.left), room(tiling.top)),
+        point(
+            size.width - room(tiling.right),
+            size.height - room(tiling.bottom),
+        ),
+    )
+}
+
+/// `field`, working out `what`.
+pub(super) fn only(mut field: CustomMaterial, what: f32) -> CustomMaterial {
+    field.params[0][3] = what;
+    field
 }
 
 /// `b` on whole device pixels: its first corner taken to one by `from`, its last by `to`.
@@ -52,10 +163,10 @@ fn pixels(
     )
 }
 
-/// The parts of a sheet nothing shows through: all of it but the squares its round corners are in (a continuous corner
-/// starts within twice its radius), as two rects that cross, each one px inside the sheet, whose own edge is
+/// The parts of a sheet nothing shows sharp through: all of it but the squares its round corners are in (a continuous
+/// corner starts within twice its radius), as two rects that cross, each one px inside the sheet, whose own edge is
 /// antialiased.
-fn solid(sheet: Bounds<Pixels>, radius: Pixels, scale: f32) -> [Bounds<Pixels>; 2] {
+fn inner(sheet: Bounds<Pixels>, radius: Pixels, scale: f32) -> [Bounds<Pixels>; 2] {
     let (edge, corner) = (px(1.), radius * 2.);
     [(edge, corner), (corner, edge)].map(|(x, y)| {
         let by = point(x, y);
@@ -92,26 +203,46 @@ fn around(area: Bounds<Pixels>, holes: &[Bounds<Pixels>]) -> Vec<Bounds<Pixels>>
 }
 
 impl Scute {
-    /// Says that the sheet this is laid in, view `id`'s, hides the field while it is `opaque` and at full strength.
-    pub(super) fn covers(&self, id: EntityId, opaque: bool) -> impl IntoElement + use<> {
+    /// Starts what `part` lays over the field anew: its first child, laid out before the rest of it.
+    pub(super) fn uncover(&self, part: In) -> impl IntoElement + use<> {
+        let covers = self.covers.clone();
+        canvas(
+            move |_, _, _| covers.borrow_mut().parts[part as usize] = Laid::default(),
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_0()
+    }
+
+    /// Says what shows of the field through the sheet this is laid in, view `id`'s, in the body.
+    pub(super) fn covers(&self, id: EntityId, shows: Shows) -> impl IntoElement + use<> {
         let (laid, painted) = (self.covers.clone(), self.covers.clone());
         let radius = px(self.look.ui.pane.radius);
         canvas(
             move |sheet, window, _| {
-                let mut covers = laid.borrow_mut();
-                if opaque && covers.full.contains(&id) {
-                    let sheet = sheet.intersect(&window.content_mask().bounds);
-                    covers
-                        .solid
-                        .extend(solid(sheet, radius, window.scale_factor()));
+                let covers = &mut *laid.borrow_mut();
+                if !covers.full.contains(&id) {
+                    return;
+                }
+                let Laid { solid, frosted, .. } = &mut covers.parts[In::Body as usize];
+                let sheet = sheet.intersect(&window.content_mask().bounds);
+                let parts = inner(sheet, radius, window.scale_factor());
+                match shows {
+                    Shows::Nothing => solid.extend(parts),
+                    Shows::Blur => frosted.extend(parts),
+                    Shows::Field => {}
                 }
             },
             move |_, _, window, _| {
                 let full = &mut painted.borrow_mut().full;
-                match window.element_opacity() < 1. {
+                let changed = match window.element_opacity() < 1. {
                     true => full.remove(&id),
                     false => full.insert(id),
                 };
+                // Laid out again as it is now: nothing else may draw its part for a long time.
+                if changed {
+                    window.refresh();
+                }
             },
         )
         .absolute()
@@ -119,13 +250,13 @@ impl Scute {
     }
 
     /// Says that what this is laid in holds glass on the field, which reads the field that far around it.
-    pub(super) fn glass(&self) -> impl IntoElement + use<> {
+    pub(super) fn glass(&self, part: In) -> impl IntoElement + use<> {
         let (covers, reach) = (self.covers.clone(), px(self.look.milk(0.).reach()));
         canvas(
             move |glass, window, _| {
                 let read = glass.dilate(reach);
                 let read = pixels(read, window.scale_factor(), f32::floor, f32::ceil);
-                covers.borrow_mut().read.push(read);
+                covers.borrow_mut().parts[part as usize].read.push(read);
             },
             |_, _, _, _| {},
         )
@@ -135,16 +266,32 @@ impl Scute {
 
     /// The field as this window can show it.
     pub(super) fn ground(&self, window: &Window, cx: &App) -> Ground {
-        let Some(field) = self.field(window, cx) else {
+        let Some(field) = self.field(cx) else {
             return Ground::Bare;
         };
-        let fills = match window.window_decorations() {
-            Decorations::Server => true,
-            Decorations::Client { tiling } => tiling == Tiling::tiled(),
+        let blur = match self.wallpaper.is_picture() {
+            true => self.look.ui.wallpaper.blur,
+            false => 0.,
         };
-        match fills && !self.wallpaper.is_picture() {
-            true => Ground::Around(field),
-            false => Ground::Whole(field.reach(self.look.ui.wallpaper.blur)),
+        let floats = match window.window_decorations() {
+            Decorations::Server => false,
+            Decorations::Client { tiling } => tiling != Tiling::tiled(),
+        };
+        match (floats, blur > 0.) {
+            (_, true) => Ground::Whole(field.reach(blur)),
+            (false, false) => Ground::Around(field),
+            (true, false) if self.look.ui.window.opacity < 1. => Ground::Whole(field),
+            (true, false) => {
+                let area = frame_area(window, cx);
+                // The shader's own sum, on the same numbers: the sheet's whole device pixels.
+                let [x, y, w, h] = field.params[6].map(px);
+                let sheet = Bounds::new(point(x, y), size(w, h));
+                let sheet = pixels(sheet, window.scale_factor(), f32::ceil, f32::floor);
+                Ground::Beside {
+                    field,
+                    sheet: sheet + area.origin,
+                }
+            }
         }
     }
 
@@ -153,46 +300,79 @@ impl Scute {
         self.born.elapsed().as_secs_f64() * f64::from(fps)
     }
 
-    /// The field in strips around this frame's covers: each strip is the whole field, cut to it.
-    pub(super) fn strips(&self, field: CustomMaterial) -> impl IntoElement + use<> {
-        let (laid, painted) = (self.covers.clone(), self.covers.clone());
+    /// The device px across which a pane's frost can't tell the field's pixels apart (its blur averages blocks this big
+    /// and bigger), so the shader works out a quarter of each block and has it count for all. 1 is every pixel: where
+    /// a block is too small to save anything, or a tone four times as strong would clip.
+    fn tile(&self, scale: f32) -> f32 {
+        const LEAST: f32 = 8.;
+        let (ui, b) = (&self.look.ui, &self.look.ui.backdrop);
+        let [cell_w, cell_h] = b.shader.cell;
+        let ramp = RAMPS[Field::new(b.seed, &b.field).ramp];
+        let ink = ramp.map(u32::count_ones).into_iter().max().unwrap_or(0) as f32;
+        let glyphs = b.glyph_strength * ink / (cell_w * cell_h);
+        let strongest = glyphs.max(b.dot_strength * b.shader.coverage);
+        // The finest level GPUI's blur reads, as its shaders work it out.
+        let tile = ((ui.frost.blur * scale).log2() - 0.9).floor().exp2();
+        match tile >= LEAST && strongest * 4. <= 1. {
+            true => tile,
+            false => 1.,
+        }
+    }
+
+    /// The field in strips around this frame's covers, all over the window or in `sheet` alone: each strip is the
+    /// whole field, cut to it.
+    fn strips(
+        &self,
+        field: CustomMaterial,
+        sheet: Option<Bounds<Pixels>>,
+        window: &Window,
+        cx: &App,
+    ) -> impl IntoElement + use<> {
+        let covers = self.covers.clone();
+        let (frame, scale) = (frame_area(window, cx), window.scale_factor());
+        let blurred = only(field, self.tile(scale));
         canvas(
-            // Laid out before the sheets, which then say where they are.
-            move |_, _, _| {
-                let mut covers = laid.borrow_mut();
-                covers.solid.clear();
-                covers.read.clear();
-            },
-            move |area, _, window, _| {
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let covers = covers.borrow();
+                let all = |of: fn(&Laid) -> &Vec<Bounds<Pixels>>| -> Vec<_> {
+                    covers.parts.iter().flat_map(of).copied().collect()
+                };
+                let read = all(|p| &p.read);
+                let solid = (all(|p| &p.solid).into_iter()).flat_map(|s| around(s, &read));
+                let solid: Vec<_> = solid.collect();
+                // The two rects of a sheet cross: the second is cut around the first.
+                let frosted = (all(|p| &p.frosted).into_iter()).fold(Vec::new(), |mut done, s| {
+                    done.extend(around(s, &done));
+                    done
+                });
+                let rest = around(sheet.unwrap_or(frame), &[solid, frosted.clone()].concat());
                 // A mask grows to whole device pixels: from a quarter of one inside, it ends on the strip's own.
-                let inside = px(0.25 / window.scale_factor());
-                let covers = painted.borrow();
-                let hidden: Vec<_> = (covers.solid.iter())
-                    .flat_map(|sheet| around(*sheet, &covers.read))
-                    .collect();
-                for strip in around(area, &hidden) {
-                    let mask = ContentMask::rect(strip.dilate(-inside));
-                    window.with_content_mask(Some(mask), |window| {
-                        window.paint_backdrop(
-                            area,
-                            Corners::default(),
-                            CornerShape::default(),
-                            field.into(),
-                        )
-                    });
+                let inside = px(0.25 / scale);
+                for (field, strips) in [(field, rest), (blurred, frosted)] {
+                    for strip in strips {
+                        let mask = ContentMask::rect(strip.dilate(-inside));
+                        window.with_content_mask(Some(mask), |window| {
+                            window.paint_backdrop(
+                                frame,
+                                Corners::default(),
+                                CornerShape::default(),
+                                field.into(),
+                            )
+                        });
+                    }
                 }
             },
         )
         .absolute()
-        .inset_0()
+        .size_0()
     }
 
     /// The field's material, from the theme and where the body, the sheets and the pill landed; `None` while its
     /// shader is not registered.
-    fn field(&self, window: &Window, cx: &App) -> Option<CustomMaterial> {
+    fn field(&self, cx: &App) -> Option<CustomMaterial> {
         let (r, light, ui) = (&self.look.roles, self.look.light, &self.look.ui);
         let b = &ui.backdrop;
-        let unit = window.scale_factor().round().max(1.);
         let seen = self.seen.get();
         let bar_h = f32::from(cx.theme().layout.scaffold.title_bar_height);
         let (ox, oy) = (seen[SEEN_BODY][0], seen[SEEN_BODY][1] - bar_h);
@@ -206,20 +386,18 @@ impl Scute {
         };
         let side = |[l, d]: [f32; 2]| if light { l } else { d };
         let light_vignette = [side(b.glow), side(b.vignette)];
-        // Read here once, not by the shader for each strip: two strips painted on either side of a step would differ.
-        let time = match b.fps > 0. {
-            true => self.steps(b.fps).floor() as f32 / b.fps,
-            false => 0.,
-        };
         self.frame_shader.map(|id| {
             let top_colour = r.frame;
             let bottom = mix(r.frame, r.ground, b.bottom);
             let [t0, t1, t2, _] = rgba(top_colour);
             let [b0, b1, b2, _] = rgba(bottom);
             CustomMaterial::new(id, hsla(top_colour))
-                .param(0, [t0, t1, t2, unit])
+                .param(0, [t0, t1, t2, ALL])
                 .param(1, [b0, b1, b2, 1. / b.size.max(1.)])
-                .param(2, [light_vignette[0], light_vignette[1], time, b.drift])
+                .param(
+                    2,
+                    [light_vignette[0], light_vignette[1], self.time, b.drift],
+                )
                 // One ink, one grid (the owner's portfolio): dots in the theme's accent, glyphs in its ink.
                 .param(
                     3,
@@ -235,7 +413,7 @@ impl Scute {
     /// The wallpaper lies under it all, on the frame colour (where a contained picture leaves room); the frame's
     /// shader reads it as its ground. Pictures dropped on the frame (not on a pane) become the wallpaper.
     pub(super) fn picture(&self, window: &Window) -> Option<Div> {
-        let frame_on_show = self.film.as_ref().and_then(|(_, f)| f.clone());
+        let frame_on_show = self.film.as_ref().and_then(|f| f.on_show.clone());
         match &self.wallpaper {
             wallpaper::Shown::Picture(file, px_size) | wallpaper::Shown::Film(_, file, px_size) => {
                 let area = window.viewport_size();
@@ -324,7 +502,7 @@ mod tests {
             (2., [8.25, 40., 300.5, 77.25]),
         ] {
             let sheet = rect(sheet);
-            let parts = solid(sheet, px(16.), scale);
+            let parts = inner(sheet, px(16.), scale);
             for part in parts {
                 assert!(!part.is_empty() && part.is_contained_within(&sheet));
                 for n in [part.left(), part.top(), part.right(), part.bottom()] {
