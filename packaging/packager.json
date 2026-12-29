@@ -3,7 +3,6 @@
   "identifier": "cc.skink.Scute",
   "description": "A terminal for more than text",
   "longDescription": "A terminal on libghostty, drawn by Parallax. Programs can put pictures, video, web pages and charts in the scrollback.",
-  "licenseFile": "LICENSE",
   "category": "Utility",
   "outDir": "target/release",
   "binaries": [
@@ -19,6 +18,17 @@
     "packaging/scute.ico",
     "packaging/scute.icns"
   ],
+  "windows": { "signCommand": "sh @ROOT@/scripts/sign.sh %1" },
+  "nsis": {
+    "template": "packaging/windows/setup.nsi",
+    "installerIcon": "packaging/scute.ico",
+    "customLanguageFiles": { "English": "packaging/windows/setup.nsh" },
+    "appdataPaths": ["$APPDATA\\scute", "$LOCALAPPDATA\\scute"]
+  },
+  "wix": {
+    "bannerPath": "packaging/windows/msi-banner.bmp",
+    "dialogImagePath": "packaging/windows/msi-dialog.bmp"
+  },
   "deb": {
     "desktopTemplate": "packaging/linux/desktop.hbs",
     "section": "utils",

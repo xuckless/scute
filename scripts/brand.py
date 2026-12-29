@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Draws the brand from one geometry: the mark, wordmark and README pictures (assets/brand) and the app icon
-(packaging: SVG, PNG sizes, .ico, .icns).
+(packaging: SVG, PNG sizes, .ico, .icns) and the pictures of the dmg, the Windows setup and the msi, whose sizes,
+places and words are packaging/installers.json.
 
 Scute is skink's sister: skink's frame and colours (Tokyo Night ground, the teal-blue-violet edge), and inside it a
 prompt, `>_`, whose `>` is two scutes (the overlapping plates of a skink's skin), filled with the backdrop's own
@@ -9,7 +10,7 @@ Bayer-dithered cloud field. Small icons are a drawing of their own: flat plates,
 Needs fontTools and ImageMagick (with its rsvg delegate). Run it again after changing a number here; nothing it
 writes is edited by hand.
 """
-import math, struct, subprocess
+import json, math, struct, subprocess
 from pathlib import Path
 from fontTools.ttLib import TTFont
 from fontTools.pens.svgPathPen import SVGPathPen
@@ -72,15 +73,16 @@ def cloud(x, y):
     return .5 + .25 * math.sin(6.3 * u + 2.1 * v) + .25 * math.sin(3.7 * v - 4.9 * u + 1.7)
 
 
-def dither(density):
-    """Bayer cells where `density(x, y)` beats the threshold, one path per colour band along the diagonal."""
+def dither(density, wide=256, high=256, cell=CELL, span=512):
+    """Bayer cells where `density(x, y)` beats the threshold, one path per colour band along the diagonal, which runs
+    from teal to violet as x + y goes from 0 to `span`."""
     bands = {}
-    for j in range(256 // CELL + 1):
-        for i in range(256 // CELL + 1):
-            x, y = i * CELL + CELL / 2, j * CELL + CELL / 2
+    for j in range(high // cell + 1):
+        for i in range(wide // cell + 1):
+            x, y = i * cell + cell / 2, j * cell + cell / 2
             if density(x, y) > (BAYER[j % 8][i % 8] + .5) / 64:
-                band = round((x + y) / 512 * (BANDS - 1))
-                bands.setdefault(band, []).append(f"M{i * CELL} {j * CELL}h{CELL}v{CELL}h-{CELL}Z")
+                band = min(BANDS - 1, round((x + y) / span * (BANDS - 1)))
+                bands.setdefault(band, []).append(f"M{i * cell} {j * cell}h{cell}v{cell}h-{cell}Z")
     return "".join(f'<path fill="{colour(b / (BANDS - 1))}" d="{"".join(d)}"/>' for b, d in sorted(bands.items()))
 
 
@@ -141,13 +143,16 @@ def words(font, text, x, y, size, spacing=0.0):
 MAC = 824 / 1024
 
 
+def raster(out, view, wide, high, body, *how):
+    """The part `view` of the SVG drawn `wide` by `high`, written as magick's `how` and the file name say."""
+    page = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{view}" width="{wide}" height="{high}">{body}</svg>'
+    subprocess.run(["magick", "-background", "none", "svg:-", "-strip", *how, str(out)], input=page.encode(), check=True)
+
+
 def png(path, size, body, fill=1.0):
     """The SVG drawn at the size it is shown, the art filling `fill` of it, see-through around it."""
     side = 256 / fill
-    view = f"{(256 - side) / 2:.3f} {(256 - side) / 2:.3f} {side:.3f} {side:.3f}"
-    page = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{view}" width="{size}" height="{size}">{body}</svg>'
-    subprocess.run(["magick", "-background", "none", "svg:-", "-strip", f"png32:{path}"], input=page.encode(),
-                   check=True)
+    raster(f"png32:{path}", f"{(256 - side) / 2:.3f} {(256 - side) / 2:.3f} {side:.3f} {side:.3f}", size, size, body)
 
 
 def main():
@@ -184,6 +189,123 @@ def main():
     for f in mac.values():
         f.unlink()
     (ROOT / f"packaging/{NAME}.icns").write_bytes(b"icns" + struct.pack(">I", 8 + len(parts)) + parts)
+    installers()
+
+
+def luminance(hexed):
+    channel = lambda v: v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4
+    return sum(k * channel(int(hexed[i:i + 2], 16) / 255) for k, i in ((.2126, 1), (.7152, 3), (.0722, 5)))
+
+
+def both_ways(hexed):
+    """The colour, darkened until black and white text both read on it at 4.5:1 or better: Finder writes an icon's name
+    in black in a light Mac and in white in a dark one, and a picture can't know which."""
+    parts = [int(hexed[i:i + 2], 16) for i in (1, 3, 5)]
+    return next(c for c in ("#" + "".join(f"{round(p * k / 255):02X}" for p in parts) for k in range(255, 0, -1))
+                if luminance(c) <= .183)
+
+
+def ground(wide, high, density, span):
+    """Night with the backdrop's field on it, in cells that land on whole pixels at every quarter of a scale."""
+    f = TABLE["field"]
+    return (f'<rect width="{wide}" height="{high}" fill="{NIGHT}"/>'
+            f'<g opacity="{f["opacity"]}">{dither(density, wide, high, f["cell"], span)}</g>')
+
+
+def placed(x, y, size, body):
+    return f'<svg x="{x}" y="{y}" width="{size}" height="{size}" viewBox="0 0 256 256">{body}</svg>'
+
+
+def dmg_picture():
+    """The dmg window's ground: the field, thin where the icons are, a plate under each name, and the arrow."""
+    d = TABLE["dmg"]
+    (wide, high), (w, h) = d["picture"], d["window"]
+    label, arrow = d["label"], d["arrow"]
+    away = lambda x, y: min(1.0, max(0.0, math.hypot((x - w / 2) / (w * .52), (y - arrow["y"]) / (h * .5)) - .72))
+    body = ground(wide, high, lambda x, y: .85 * cloud(x * .8, y * .8) * away(x, y), w + h)
+    lw, lh = label["size"]
+    for x, y in (d["icons"][name] for name in label["names"]):
+        body += (f'<rect x="{x - lw / 2}" y="{y + label["drop"] - lh / 2}" width="{lw}" height="{lh}" rx="{lh / 2}"'
+                 f' fill="{both_ways(colour(x / w))}"/>')
+    a, b, y, head = arrow["from"], arrow["to"], arrow["y"], arrow["head"]
+    return body + (f'<path d="M{a} {y}H{b}M{b - head} {y - head}L{b} {y}L{b - head} {y + head}" fill="none"'
+                   f' stroke="{PALE}" stroke-width="{arrow["stroke"]}"/>')
+
+
+def side(wide, high, mark_at):
+    """The band beside the setup's and the msi's words: the bare mark on the same cells as the field around it."""
+    x0, y0, size = mark_at
+    k = size / 256
+    clear = lambda x, y: all(near(((x - x0) / k, (y - y0) / k), a, b) > r + GAP * 2 for a, b, r in PLATES)
+    field = lambda x, y: cloud(x, y) * clear(x, y) * min(1.0, abs(y - high / 2) / (high / 2)) * (1 - x / wide)
+    return ground(wide, high, field, wide + high) + placed(x0, y0, size, mark(256, frame=False))
+
+
+def msi_picture(part):
+    """Paper where the msi writes its black words, and our band beside them."""
+    m = TABLE["msi"]
+    (wide, high), band = m[part]["size"], m[part]["side"]
+    drawn = {"dialog": lambda: side(band, high, m[part]["mark"]),
+             "banner": lambda: f'<rect x="{wide - band}" width="{band}" height="{high}" fill="{NIGHT}"/>'
+                               + placed(*m[part]["mark"], mark(64, frame=False))}[part]()
+    return f'<rect width="{wide}" height="{high}" fill="{m["paper"]}"/>{drawn}'
+
+
+def installers():
+    mac, windows = ROOT / "packaging/mac", ROOT / "packaging/windows"
+    for d in (mac, windows):
+        d.mkdir(parents=True, exist_ok=True)
+    # One TIFF with a picture per scale, each saying its density: what Finder takes the sharp one from.
+    d = TABLE["dmg"]
+    wide, high = d["picture"]
+    pages = []
+    for s in d["scales"]:
+        pages.append(mac / f".background-{s}.tiff")
+        raster(pages[-1], f"0 0 {wide} {high}", wide * s, high * s, dmg_picture(), "-alpha", "off", "-units",
+               "PixelsPerInch", "-density", str(72 * s))
+    subprocess.run(["magick", *map(str, pages), "-compress", "LZW", str(mac / "background.tiff")], check=True)
+    for p in pages:
+        p.unlink()
+    bmp = ("-alpha", "off", "-colors", "256", "+dither", "-type", "palette", "-compress", "none")
+    s = TABLE["setup"]
+    wide, high = s["side"]
+    for scale in s["scales"]:
+        raster(f"BMP3:{windows}/side-{round(scale * 100)}.bmp", f"0 0 {wide} {high}", round(wide * scale),
+               round(high * scale), side(wide, high, s["mark"]), *bmp)
+    m = TABLE["msi"]
+    for part in ("dialog", "banner"):
+        wide, high = m[part]["size"]
+        raster(f"BMP3:{windows}/{m[part]['file']}", f"0 0 {wide} {high}", wide * m["scale"], high * m["scale"],
+               msi_picture(part), "-alpha", "off", "-type", "truecolor")
+    # A byte order mark, so makensis reads the words as UTF-8.
+    (windows / "setup.nsh").write_text(setup_words(s), encoding="utf-8-sig", newline="\n")
+
+
+def setup_words(s):
+    """The setup's half of packaging/installers.json as NSIS: a define per word and colour, a macro per place."""
+    said = lambda text: text.replace("{version}", "${VERSION}")
+    out = ["; Written by scripts/brand.py from packaging/installers.json; change it there.",
+           '!define ART "${__FILEDIR__}"']
+    out += [f'!define COLOUR_{k.upper()} "{v[1:]}"' for k, v in TABLE["colours"].items()]
+    out += [f'!define WORD_{k.upper()} "{said(v)}"' for k, v in s["words"].items()]
+    out += [f"!define WINDOW_{k} {v}" for k, v in zip(("WIDE", "HIGH"), s["window"])]
+    for k, (family, points, name) in s["fonts"].items():
+        out += [f'!define FONT_{k.upper()} "{family}"', f"!define FONT_{k.upper()}_POINTS {points}",
+                f'!define FONT_{k.upper()}_FILE "{name}"']
+    for k, at in s["places"].items():
+        out += [f"!macro At_{k} window", f"  !insertmacro Place ${{window}} {' '.join(map(str, at))}", "!macroend"]
+    out += ["; What the first page says and does, by how this version compares with the one here (* when none is).",
+            "!macro StartWords found title go", "  ${Select} ${found}"]
+    for k, (title, go) in sorted(s["start"].items(), reverse=True):
+        out += [f'    ${{Case}} "{k}"' if k != "*" else "    ${CaseElse}", f'      StrCpy ${{title}} "{said(title)}"',
+                f'      StrCpy ${{go}} "{go}"']
+    out += ["  ${EndSelect}", "!macroend", "; The side picture drawn for this display's scale, or the next one below.",
+            "!macro SidePicture"]
+    for i, scale in enumerate(sorted(s["scales"], reverse=True)):
+        last = i == len(s["scales"]) - 1
+        out += ["  ${Else}" if last else f"  ${{{'ElseIf' if i else 'If'}}} $Dpi >= {round(96 * scale)}",
+                f'    File "/oname=$PLUGINSDIR\\side.bmp" "${{ART}}\\side-{round(scale * 100)}.bmp"']
+    return "\n".join(out + ["  ${EndIf}", "!macroend"]) + "\n"
 
 
 def two_way():
@@ -227,6 +349,7 @@ def two_way():
         f'<path fill="#F4F8FF" d="{line}"/>{body}{scene}'))
 
 
+TABLE = json.loads((ROOT / "packaging/installers.json").read_text())
 TEXT, MONO = "GeistPlus-SemiBold.ttf", "GeistMono-Regular.ttf"
 if __name__ == "__main__":
     main()
