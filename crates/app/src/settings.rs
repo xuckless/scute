@@ -1987,6 +1987,10 @@ fn add_key(s: &mut Settings, cx: &mut Context<Settings>, path: &str) {
             if *ev != FieldEvent::Submit || key.is_empty() {
                 return;
             }
+            if live::value(cx, &join(&at, key)).0.is_some() {
+                s.notes.insert(at.clone(), "Already there".into());
+                return cx.notify();
+            }
             // A new key starts as its siblings do: a copy of the first one, or an empty object.
             let like = match live::value(cx, &at).0 {
                 Some(Value::Object(m)) => m.values().next().cloned().unwrap_or(json!({})),
