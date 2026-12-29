@@ -50,6 +50,14 @@ const SESSION: &str = "scute";
 /// A session on one server: its socket and its id, as two servers number theirs alike.
 type RexSession = (PathBuf, String);
 
+/// How far a Rex session opened whole is followed.
+enum Followed {
+    /// After a restart, until Rex says how it is now: the panes opened for it at the start, by the block each was on.
+    Asked(HashMap<EntityId, String>),
+    /// Its windows, as last shown.
+    Shown(Vec<RexWindow>),
+}
+
 /// The session a remote pane is in.
 fn session_of(r: &Remote) -> RexSession {
     (r.link.socket().to_owned(), r.at.session.clone())
@@ -210,7 +218,7 @@ struct Tab {
 /// Tabs leaving one window for another, with the sessions followed through them and the one to show.
 struct Moved {
     tabs: Vec<Tab>,
-    followed: HashMap<RexSession, Vec<RexWindow>>,
+    followed: HashMap<RexSession, Followed>,
     show: u64,
 }
 
@@ -360,8 +368,8 @@ pub struct Scute {
     host_sessions: HashMap<String, Option<(PathBuf, Vec<SessionRow>)>>,
     /// A folder or program to start with (the command line's, or a file for skink), until the next tab takes it.
     launch: Option<crate::args::Launch>,
-    /// The windows of each Rex session opened whole, as last shown, to follow changes made elsewhere.
-    followed: HashMap<RexSession, Vec<RexWindow>>,
+    /// Each Rex session opened whole, to follow changes made elsewhere.
+    followed: HashMap<RexSession, Followed>,
     /// The frame's material, once registered, and the source it was registered from (`Look::frame_shader`);
     /// `None` draws the frame colour.
     frame_shader: Option<ShaderId>,

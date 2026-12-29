@@ -1,13 +1,15 @@
 //! The window and Rex: serving Rex our actions and its questions, sessions opened whole and followed, the sessions
 //! menu's field, and the client's pacing.
 
-use super::{ACTIONS, Ask, Axis, Over, Pick, RexSession, Scute, Split, Tab, on_block, session_of};
+use super::{
+    ACTIONS, Ask, Axis, Followed, Over, Pick, RexSession, Scute, Split, Tab, on_block, session_of,
+};
 use crate::field::{Field, FieldEvent};
 use crate::live;
 use crate::pane::{Reach, TermPane};
 use parallax::gpui::{
-    AnyWindowHandle, App, AppContext, AsyncApp, AsyncWindowContext, Context, Entity, WeakEntity,
-    Window,
+    AnyWindowHandle, App, AppContext, AsyncApp, AsyncWindowContext, Context, Entity, EntityId,
+    WeakEntity, Window,
 };
 use parallax::widgets::Root;
 use scute_session::{
@@ -334,7 +336,7 @@ impl Scute {
                     .unwrap_or_default();
                 let first = s.tabs.len();
                 s.followed
-                    .insert((socket.clone(), id.clone()), wins.clone());
+                    .insert((socket.clone(), id.clone()), Followed::Shown(wins.clone()));
                 let tabs = s.tabs_of(&socket, &id, wins, &mut HashMap::new(), window, cx);
                 s.tabs.extend(tabs);
                 match s.tabs.len() > first {
@@ -398,78 +400,29 @@ impl Scute {
     ) {
         let wins = windows(view);
         let key = (socket.to_owned(), session.to_owned());
-        if self.followed.get(&key).is_none_or(|w| *w == wins) {
-            return;
-        }
-        let of_session = |t: &&Tab| {
+        let made = match self.followed.get(&key) {
+            None => return,
+            Some(Followed::Shown(was)) if *was == wins => return,
+            Some(Followed::Shown(_)) => HashMap::new(),
+            // Nothing in it to show: it is as good as gone.
+            Some(Followed::Asked(_)) if wins.iter().all(|w| w.layout.is_none()) => return,
+            Some(Followed::Asked(made)) => made.clone(),
+        };
+        self.followed.insert(key, Followed::Shown(wins.clone()));
+        // A shell started in place of a block that is gone has no place in the session.
+        let there = blocks(view);
+        let stray = |p: &Entity<TermPane>| {
+            (made.get(&p.entity_id())).is_some_and(|block| !there.contains(block))
+        };
+        let ours = |t: &Tab, cx: &App| {
             (t.root.panes().iter()).all(|p| {
-                on_block(p, cx).is_some_and(|(s, _)| s == session)
-                    && (p.read(cx).remote()).is_none_or(|r| r.link.socket() == socket)
+                stray(p)
+                    || on_block(p, cx).is_some_and(|(s, _)| s == session)
+                        && (p.read(cx).remote()).is_none_or(|r| r.link.socket() == socket)
             })
         };
-        let ours: Vec<u64> = (self.tabs.iter().filter(of_session))
-            .map(|t| t.id)
-            .collect();
-        self.lay_out(key, wins, &ours, window, cx)
-    }
-
-    /// After a restart: attaches to `session`, opened whole before, and lays its `tabs` out as Rex has it now. With the
-    /// session gone they stay as any restored tab.
-    pub(super) fn follow_again(
-        &mut self,
-        session: String,
-        tabs: Vec<u64>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(socket) = default_socket() else {
-            return;
-        };
-        let tuning = self.tuning();
-        cx.spawn_in(window, async move |this, cx| {
-            let key = (socket.clone(), session.clone());
-            let view = cx
-                .background_executor()
-                .spawn(async move { Link::get(&socket, &tuning)?.attach(&session).await })
-                .await;
-            let _ = this.update_in(cx, |s, window, cx| {
-                let view = match view {
-                    Ok(view) => view,
-                    Err(e) => return log::info!("Rex: {e}"),
-                };
-                let wins = windows(&view);
-                if wins.iter().all(|w| w.layout.is_none()) {
-                    return;
-                }
-                // A shell started in place of a block that is gone, though its session isn't, has no place in it.
-                let there = blocks(&view);
-                let strays: Vec<_> = (s.tabs.iter().filter(|t| tabs.contains(&t.id)))
-                    .flat_map(|t| t.root.panes())
-                    .filter(|p| {
-                        !on_block(p, cx).is_some_and(|(of, b)| of == key.1 && there.contains(&b))
-                    })
-                    .collect();
-                s.lay_out(key, wins, &tabs, window, cx);
-                s.end(&strays, cx);
-                s.save(window, cx)
-            });
-        })
-        .detach();
-    }
-
-    /// Lays `ours`, the tabs of a session opened whole, out again as its windows `wins`.
-    fn lay_out(
-        &mut self,
-        key: RexSession,
-        wins: Vec<RexWindow>,
-        ours: &[u64],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.followed.insert(key.clone(), wins.clone());
-        let (socket, session) = &key;
         let slots: Vec<usize> = (self.tabs.iter().enumerate())
-            .filter(|(_, t)| ours.contains(&t.id))
+            .filter(|(_, t)| ours(t, cx))
             .map(|(i, _)| i)
             .collect();
         if slots.is_empty() {
@@ -478,8 +431,12 @@ impl Scute {
         let shown = self.tabs.get(self.active).map(|t| t.focused.clone());
         let (mut old, rest): (Vec<Tab>, Vec<Tab>) = std::mem::take(&mut self.tabs)
             .into_iter()
-            .partition(|t| ours.contains(&t.id));
+            .partition(|t| ours(t, cx));
         self.tabs = rest;
+        let strays: Vec<_> = (old.iter())
+            .flat_map(|t| t.root.panes())
+            .filter(stray)
+            .collect();
         let mut keep: HashMap<String, Entity<TermPane>> = (old.iter())
             .flat_map(|t| t.root.panes())
             .filter_map(|p| Some((on_block(&p, cx)?.1, p.clone())))
@@ -517,10 +474,44 @@ impl Scute {
             }
             window.focus(&t.focused.read(cx).hears(), cx)
         }
+        self.end(&strays, cx);
         // A window closed elsewhere takes what was open about its tab.
         self.forget_tabs();
         self.quiet_unseen(cx);
         cx.notify();
+    }
+
+    /// After a restart: asks Rex how `session`, opened whole before, is now, and follows it from there; `made` are the
+    /// panes opened for it meanwhile, by the block each was on. With the session gone they stay as any restored pane.
+    pub(super) fn follow_again(
+        &mut self,
+        session: String,
+        made: HashMap<EntityId, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(socket) = default_socket() else {
+            return;
+        };
+        let (key, tuning) = ((socket.clone(), session.clone()), self.tuning());
+        self.followed.insert(key.clone(), Followed::Asked(made));
+        cx.spawn_in(window, async move |this, cx| {
+            let view = cx
+                .background_executor()
+                .spawn(async move { Link::get(&socket, &tuning)?.attach(&session).await })
+                .await;
+            let _ = this.update_in(cx, |s, window, cx| {
+                match view {
+                    Ok(view) => s.follow(&key.0, &key.1, &view, window, cx),
+                    Err(e) => log::info!("Rex: {e}"),
+                }
+                if matches!(s.followed.get(&key), Some(Followed::Asked(_))) {
+                    s.followed.remove(&key);
+                }
+                s.save(window, cx)
+            });
+        })
+        .detach();
     }
 
     /// Shows the tab of a block this window asked Rex for, laid out from the session's view that came with it.

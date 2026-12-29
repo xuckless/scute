@@ -1,7 +1,7 @@
 //! What the window was like when it closed (its size, the rail, the tabs with their folders, names and splits), kept
 //! in a state file of its own in the state folder, apart from the settings.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -48,6 +48,7 @@ pub struct State {
     #[serde(default = "yes")]
     pub greet: bool,
     pub rail: Option<f32>,
+    #[serde(deserialize_with = "tabs")]
     pub tabs: Vec<SavedTab>,
     pub active: usize,
     /// Folders lately worked in, newest first.
@@ -56,6 +57,13 @@ pub struct State {
 
 fn yes() -> bool {
     true
+}
+
+/// The tabs that read: one of a kind this version doesn't know (a newer Scute's) is left out alone.
+fn tabs<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<SavedTab>, D::Error> {
+    let all = Vec::<serde_json::Value>::deserialize(from)?;
+    let read = |t| serde_json::from_value(t).inspect_err(|e| log::warn!("a saved tab: {e}"));
+    Ok(all.into_iter().filter_map(|t| read(t).ok()).collect())
 }
 
 /// `state.json` in the state folder.
@@ -114,5 +122,38 @@ pub fn real(folder: &str) -> PathBuf {
             PathBuf::from(home)
         }
         None => PathBuf::from(folder),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Saved, State};
+    use serde_json::json;
+
+    #[test]
+    fn a_state_file_reads_and_writes_by_its_tabs() {
+        let shell = json!({"shell": ["~", "session:1", "block:1"]});
+        let plain = json!({"name": "a", "panes": {"across": [[1.0, shell], [2.0, {"pane": "~"}]]}});
+        let whole = json!({"name": null, "panes": {"whole": ["session:1", shell]}});
+        let newer = json!({"name": null, "panes": {"hologram": ["~", 3]}});
+        // what, the file's tabs, those that read and are written again
+        let rows = [
+            ("today's", vec![plain.clone()], vec![plain.clone()]),
+            ("a whole session", vec![whole.clone()], vec![whole.clone()]),
+            (
+                "a kind unknown here",
+                vec![plain.clone(), newer, whole.clone()],
+                vec![plain, whole],
+            ),
+        ];
+        for (what, tabs, kept) in rows {
+            let file = json!({"greet": false, "tabs": tabs, "active": 1, "folders": ["~"]});
+            let state: State = serde_json::from_value(file).expect(what);
+            assert_eq!((state.greet, state.active), (false, 1), "{what}");
+            let written = serde_json::to_value(&state).expect(what);
+            assert_eq!(written["tabs"], json!(kept), "{what}");
+        }
+        let whole = Saved::Whole("session:1".into(), Saved::Pane("~".into()).into());
+        assert_eq!(whole.anew(), Saved::Pane("~".into()));
     }
 }
