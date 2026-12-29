@@ -1,11 +1,11 @@
 //! Closed tabs, and what `reopenTab` brings back: for a while (`tabs.keepClosed`) their programs run on, so the tab
 //! comes back as it was; after that, or when programs don't end with their tab, its folders and splits.
 
-use super::{Scute, Tab};
+use super::{Scute, Tab, session_of};
 use crate::pane::{Life, TermPane};
 use crate::restore::SavedTab;
 use parallax::gpui::{App, Context, Entity, Task, Window};
-use scute_session::Link;
+use scute_session::{Change, Link};
 use std::time::Duration;
 
 pub(super) enum Closed {
@@ -43,6 +43,12 @@ impl Scute {
             Closed::Ended(saved)
         } else if let Some((rex, close)) = self.closes(&tab, cx) {
             rex.change(&close);
+            // Off the list now, so its coming back is news even when its leaving was never heard of.
+            if let Change::Close(gone) = &close
+                && let Some(wins) = self.followed.get_mut(&session_of(&rex))
+            {
+                wins.retain(|w| w.id != *gone);
+            }
             Closed::Rex(rex.link.clone(), saved)
         } else {
             for p in tab.root.panes() {
