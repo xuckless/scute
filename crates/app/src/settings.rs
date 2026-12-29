@@ -585,8 +585,22 @@ impl Settings {
     /// The design again, sized for `screen`.
     fn relook(&mut self, screen: Screen, cx: &mut Context<Self>) {
         self.look = Look::new(live::design(cx), screen);
-        let look = self.look.clone();
-        self.search.update(cx, |f, cx| f.set_look(look, cx));
+        let typed = match &self.mode {
+            Mode::Edit { typing, .. }
+            | Mode::AddKey { typing, .. }
+            | Mode::Colour { typing, .. }
+            | Mode::Import(typing) => Some(&typing.field),
+            Mode::Idle
+            | Mode::Choice(_)
+            | Mode::Bezier(_)
+            | Mode::Scrub { .. }
+            | Mode::Record { .. }
+            | Mode::FindKey => None,
+        };
+        for field in [&self.search].into_iter().chain(typed) {
+            let look = self.look.clone();
+            field.update(cx, |f, cx| f.set_look(look, cx));
+        }
         cx.notify()
     }
 
