@@ -89,12 +89,15 @@ const SIDE_CAP: usize = 256;
 /// How long a silent connection waits for a sign of life when the setting is off (0), and at most.
 const SILENCE_MAX: Duration = Duration::from_secs(86_400);
 
+/// The least silence that says anything: the server pings only every 120 s.
+const SILENCE_MIN: Duration = Duration::from_secs(150);
+
 /// The silence after which a connection counts as dropped, from the setting: 0 is off (a day stands in for never),
-/// and never less than `STABLE`, or an idle stream would burn the retry budget by being quiet.
+/// and never less than `SILENCE_MIN`, or a healthy idle connection would be dropped again and again.
 pub(crate) fn silence_window(ms: u64) -> Duration {
     match ms {
         0 => SILENCE_MAX,
-        ms => Duration::from_millis(ms).clamp(STABLE, SILENCE_MAX),
+        ms => Duration::from_millis(ms).clamp(SILENCE_MIN, SILENCE_MAX),
     }
 }
 
