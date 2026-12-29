@@ -12,10 +12,10 @@
 // params
 //   0  top colour, a unit (device px per block)        1  bottom colour, a 1 / field size (cycles per logical px)
 //   2  x light, y vignette, z time steps per second, w drift (logical px per second)
-//   3  dot tone rgb, a strength                         4  glyph tone rgb, a strength (0: dots only, the sheet)
+//   3  dot tone rgb, a strength                         4  glyph tone rgb, a strength
 //   5  x dots from, y glyphs from (field density), z the sheet's corner radius, w shadow strength
-//   6  frame: the sheet (x, y, w, h, logical px, in this element)     sheet: x, y where this element sits in the frame
-//   7  frame: the tab pill (x, y, w, h)                                 sheet: unused
+//   6  the sheet (x, y, w, h, logical px, in this element)
+//   7  the tab pill (x, y, w, h)
 
 // The constants (the glyph ramp, the cell, the light, the field's shape) are written above this file from
 // `ui.json` `backdrop` (look.rs `frame_shader`): GLYPHS, CELL, GLYPH_PIXEL, SHEET_HEIGHT, PILL_HEIGHT, PILL_RADIUS,
@@ -115,11 +115,8 @@ fn lit(p: vec2<f32>, sheet: vec4<f32>, sheet_radius: f32, pill: vec4<f32>) -> ve
 
 fn material(i: MaterialInput) -> vec4<f32> {
     let unit = max(i.params[0].a, 1.0);
-    let frame = i.params[4].a > 0.0;
-    let origin = select(i.params[6].xy, vec2<f32>(0.0), frame);
-    let at = i.local + origin;
     // Blocks of `unit` device pixels, counted from the window's corner.
-    let block = floor(at * i.scale / unit);
+    let block = floor(i.local * i.scale / unit);
     let to_logical = unit / i.scale;
     let fps = i.params[2].z;
     let t = floor(i.time * fps) / max(fps, 1.0);
@@ -133,9 +130,7 @@ fn material(i: MaterialInput) -> vec4<f32> {
     colour += i.params[2].x * (1.0 - uv.y) * (1.0 - 0.6 * uv.x);
     let centred = uv * 2.0 - 1.0;
     colour *= 1.0 - i.params[2].y * smoothstep(0.5, 1.6, dot(centred, centred));
-    if (frame) {
-        colour = ground(i.local, colour);
-    }
+    colour = ground(i.local, colour);
 
     // ASCII where the field is dense, one glyph per cell, read at the cell's centre.
     let glyph_block = floor(block / GLYPH_PIXEL);
@@ -144,8 +139,7 @@ fn material(i: MaterialInput) -> vec4<f32> {
     let cell_density = cloud((cell + 0.5) * CELL * GLYPH_PIXEL * to_logical, zoom, t, drift);
     let dots_from = i.params[5].x;
     let ascii_from = i.params[5].y;
-    let ascii = frame && cell_density > ascii_from;
-    if (ascii) {
+    if (cell_density > ascii_from) {
         if (in_cell.x < 5.0 && in_cell.y < 6.0) {
             let level = clamp((cell_density - ascii_from) / (1.0 - ascii_from) * GLYPH_GAIN, 0.0, 1.0);
             let glyph = GLYPHS[u32(clamp(1.0 + level * 9.0, 1.0, 9.0))];
@@ -159,19 +153,17 @@ fn material(i: MaterialInput) -> vec4<f32> {
         let density = cloud((block + 0.5) * to_logical, zoom, t, drift);
         let coverage = clamp((density - dots_from) / max(ascii_from - dots_from, 0.001), 0.0, 1.0) * COVERAGE;
         if (coverage > bayer(vec2<u32>(block) & vec2<u32>(7u))) {
-            colour = mix(colour, i.params[3].rgb, select(1.0, FIELD, frame) * i.params[3].a);
+            colour = mix(colour, i.params[3].rgb, FIELD * i.params[3].a);
         }
     }
 
-    if (frame) {
-        let light = lit(i.local, sheet, i.params[5].z, i.params[7]);
-        // Mostly the key light: the sky's occlusion alone darkens every narrow gap into a stripe.
-        let shade = 1.0 - i.params[5].w * (1.0 - (SHARES.x * light.x + SHARES.y * light.y));
-        // Under a see-through sheet the field shows as it is: the sheet's shadow falls only beside it.
-        let half = sheet.zw * 0.5;
-        let under = SHEET_CLEAR * step(sd_rounded_rect(i.local - sheet.xy - half, half, i.params[5].z), 0.0);
-        colour *= mix(shade, 1.0, under);
-    }
+    let light = lit(i.local, sheet, i.params[5].z, i.params[7]);
+    // Mostly the key light: the sky's occlusion alone darkens every narrow gap into a stripe.
+    let shade = 1.0 - i.params[5].w * (1.0 - (SHARES.x * light.x + SHARES.y * light.y));
+    // Under a see-through sheet the field shows as it is: the sheet's shadow falls only beside it.
+    let half = sheet.zw * 0.5;
+    let under = SHEET_CLEAR * step(sd_rounded_rect(i.local - sheet.xy - half, half, i.params[5].z), 0.0);
+    colour *= mix(shade, 1.0, under);
     // The colour is worked out in float and shown in 8 bits a channel: a smooth ramp there steps into bands. An
     // ordered dither of half a step per device pixel spreads each step over its neighbours, so no band shows.
     let pixel = vec2<u32>(floor(i.local * i.scale)) & vec2<u32>(7u);
