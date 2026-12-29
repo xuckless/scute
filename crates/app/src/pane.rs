@@ -170,6 +170,8 @@ enum Popup {
         at: Point<Pixels>,
         paths: Vec<PathBuf>,
         typed: usize,
+        /// How much had gone to the program by then: after anything more, the letters are no longer the last ones.
+        sent: u64,
         into: PathBuf,
     },
     /// A paste that could run commands, waiting for a yes (`primary`: from the primary selection).
@@ -226,6 +228,8 @@ pub struct TermPane {
     hand_keys: Option<FocusHandle>,
     mouse: Mouse,
     popup: Popup,
+    /// How many times bytes have gone to the program.
+    sent: std::cell::Cell<u64>,
     /// When output last came: the caret doesn't glide while it streams.
     streamed: Instant,
     /// A resize waiting to settle, and the scrollback squeeze waiting for output to rest.
@@ -445,6 +449,7 @@ impl TermPane {
             hand_keys: None,
             mouse: Mouse::Idle(None),
             popup: Popup::None,
+            sent: Default::default(),
             streamed: Instant::now(),
             _settle: None,
             _idle: None,
@@ -1031,6 +1036,9 @@ impl TermPane {
                 held: (hold, _), ..
             } => hold,
         };
+        if matches!(input, Input::Bytes(_)) {
+            self.sent.set(self.sent.get() + 1);
+        }
         match to.try_send(input) {
             Ok(()) => {}
             Err(async_channel::TrySendError::Full(_)) => crate::toast::say(cx, "typingLost"),
@@ -1312,6 +1320,7 @@ impl TermPane {
         if !self.look.ui.mouse.drop_menu {
             return;
         }
+        let sent = self.sent.get();
         let (at, paths) = (window.mouse_position(), paths.paths().to_vec());
         let (host, folder) = self.whereabouts();
         let folder = (cx.background_executor())
@@ -1323,6 +1332,7 @@ impl TermPane {
                         at,
                         paths,
                         typed,
+                        sent,
                         into,
                     };
                     cx.notify()
@@ -1335,12 +1345,18 @@ impl TermPane {
     /// Copies or moves the files just dropped into the pane's folder; their paths leave the prompt.
     fn put_dropped(&mut self, how: Put, cx: &mut Context<Self>) {
         let Popup::Dropped {
-            paths, typed, into, ..
+            paths,
+            typed,
+            sent,
+            into,
+            ..
         } = std::mem::replace(&mut self.popup, Popup::None)
         else {
             return;
         };
-        self.send(cx, Input::Bytes(vec![0x7f; typed]));
+        if sent == self.sent.get() {
+            self.send(cx, Input::Bytes(vec![0x7f; typed]));
+        }
         let done =
             (cx.background_executor()).spawn(async move { crate::drop::put(how, &paths, &into) });
         cx.spawn(async move |_, cx| {
