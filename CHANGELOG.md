@@ -3,7 +3,7 @@
 All notable changes are here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.1.2] - 2026-12-29
 
 ### Changed
 
@@ -42,7 +42,6 @@ and the project follows [Semantic Versioning](https://semver.org/).
 - An idle window woke 24 times a second for a film that wasn't playing, and drew itself anew every 0.7 s.
 - The background missed a step now and then, and ran a little slower than `backdrop.fps`.
 - Over a hundred bugs found in a review of the whole app. The ones that lost something or acted in the wrong place:
-  - A failed AppImage download deleted the folder the app was in.
   - A second window's tabs replaced the first one's in the saved state. Every window's tabs are kept now, and come back
     together in one window.
   - Closing a pane could leave its background programs running.
@@ -50,12 +49,7 @@ and the project follows [Semantic Versioning](https://semver.org/).
     longer act on another one.
   - A trust rule could be passed by with another spelling of the host's name.
   - Two saves of the settings at once could spoil the file, and an edit made by hand was written over.
-- The scrollback kept only a few hundred rows, whatever `scroll.scrollback` said. It now keeps about that many (10,000
-  as shipped); `scroll.scrollbackBytes` at 0 is no limit in bytes.
 - On a Mac, Scute never found Rex, and ran every shell without it; nor did it when started from a Rex pane.
-- Closing one pane of a Rex session on this machine quit Scute.
-- A new tab in a Rex session opened whole was made but not shown, and typing went on in the old one.
-- A program that could not be ended was not always reported.
 - After a restart, a Rex session opened whole no longer followed changes made elsewhere.
 - On a Mac, Option's accents (Option+E, then E) came out as two characters.
 - A double click on the bar's empty room did nothing; it fills the window, or what your Mac is set to do.
@@ -70,8 +64,8 @@ and the project follows [Semantic Versioning](https://semver.org/).
 - Films stop when their pane leaves the screen.
 - `scee` handles `?`, `#`, `--` and pipes in file names, and no longer prints a file name's control characters.
 - AltGr types its character instead of a Ctrl+Alt shortcut.
-- macOS and Windows get their own shortcuts where the system keeps the usual one, and Windows can check for updates.
-  Neither has been tried on a real machine yet.
+- macOS and Windows get their own shortcuts where the system keeps the usual one, and Windows can check for updates. The
+  Windows ones have not been tried on a real machine yet.
 - The pane header flickered with the program's top row: when two colours shared it about evenly, when a program cleared
   and repainted slowly, and when coloured output scrolled by. It now follows only a colour that clearly leads, and rests
   while the row keeps changing. It also took a new colour late, as it waited for something else to draw.
@@ -80,6 +74,18 @@ and the project follows [Semantic Versioning](https://semver.org/).
 - A block in a Rex session that isn't a terminal (its file copies and tunnels, a plugin's block) had an unrelated local
   shell shown in its place. It shows its terminal if it has one, or says that Scute can't show it yet, and is left
   running in Rex.
+
+## [1.1.1] - 2026-12-28
+
+### Fixed
+
+- The scrollback kept only a few hundred rows, whatever `scroll.scrollback` said. It now keeps about that many (10,000
+  as shipped); `scroll.scrollbackBytes` at 0 is no limit in bytes.
+- A failed AppImage update deleted the folder the AppImage was in, with everything else in it.
+- Closing one pane of a Rex session on this machine quit Scute on a Mac, and did nothing on Linux.
+- A new tab in a Rex session opened whole was made but not shown, and typing went on in the old one.
+- A program that could not be ended was not always reported.
+- `install.sh` could be published with Windows line endings, which no shell reads.
 
 ## [1.1.0] - 2026-12-21
 
