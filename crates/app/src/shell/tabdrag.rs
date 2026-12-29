@@ -307,7 +307,7 @@ impl Scute {
                 };
                 let mut by = [0.; 2];
                 by[along] = landing(d.from, to, moved, &d.rests, along);
-                self.reorder(d.from, to, cx);
+                self.reorder(d.from, to, window, cx);
                 // One frame where it stands where it was let go, then it eases into its place.
                 self.drag = Some(Drag::Landing { tab: d.tab, by });
                 cx.on_next_frame(window, |s, _, cx| {

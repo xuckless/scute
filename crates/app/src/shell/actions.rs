@@ -24,11 +24,11 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
     ("newBlock", "New Rex block", "split-right", |s, w, cx| {
         s.new_block(w, cx)
     }),
-    ("moveTabLeft", "Move tab left", "", |s, _, cx| {
-        s.reorder(s.active, s.active.saturating_sub(1), cx)
+    ("moveTabLeft", "Move tab left", "", |s, w, cx| {
+        s.reorder(s.active, s.active.saturating_sub(1), w, cx)
     }),
-    ("moveTabRight", "Move tab right", "", |s, _, cx| {
-        s.reorder(s.active, s.active + 1, cx)
+    ("moveTabRight", "Move tab right", "", |s, w, cx| {
+        s.reorder(s.active, s.active + 1, w, cx)
     }),
     ("muteTab", "Mute tab", "", |s, _, cx| {
         if let Some(t) = s.tabs.get_mut(s.active) {
