@@ -188,6 +188,16 @@ impl Pane {
     }
 }
 
+/// A local shell ends with its pane, everything in it too; its own threads can't do that while one is stuck writing to
+/// it. A Rex block runs on: only `kill` closes one.
+impl Drop for Pane {
+    fn drop(&mut self) {
+        if self.remote.is_none() && self.pid.is_some() {
+            drop(self.kill());
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("I/O: {0}")]
