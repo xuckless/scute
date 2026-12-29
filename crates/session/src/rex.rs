@@ -33,7 +33,8 @@ use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, http::H
 const TERMINAL: &str = "com.superlogical.terminal";
 const SHELL_FLAVOR: &str = "com.superlogical.terminal.shell";
 
-/// Where a personal Rex server listens on this machine.
+/// Where a personal Rex server listens on this machine: a Mac has no runtime folder, so Rex keeps its socket with its
+/// own files there.
 pub fn default_socket() -> Option<PathBuf> {
     if cfg!(not(unix)) {
         return None;
@@ -41,7 +42,12 @@ pub fn default_socket() -> Option<PathBuf> {
     if let Ok(s) = std::env::var("REX_SERVER") {
         return Some(PathBuf::from(s.trim_start_matches("unix://")));
     }
-    Some(runtime_dir()?.join("rex/server.sock"))
+    let base = if cfg!(target_os = "macos") {
+        scute_config::store::home_dir()?.join("Library/Application Support")
+    } else {
+        runtime_dir()?
+    };
+    Some(base.join("rex/server.sock"))
 }
 
 /// `$XDG_RUNTIME_DIR`; set but empty counts as unset, or paths under it would be relative to where we were started.
