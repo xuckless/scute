@@ -22,8 +22,8 @@ pub(super) enum Closed {
 }
 
 impl Closed {
-    /// The panes whose programs end when it is let go.
-    fn panes(&self) -> Vec<Entity<TermPane>> {
+    /// The panes it holds out of sight, whose programs end when it is let go.
+    pub(super) fn panes(&self) -> Vec<Entity<TermPane>> {
         match self {
             Closed::Held { tab, .. } => tab.root.panes(),
             Closed::Rex(..) | Closed::Ended(_) => Vec::new(),
@@ -131,7 +131,9 @@ impl Scute {
                     tab.focused = first.clone();
                 }
                 self.tabs.push(tab);
-                self.select(self.tabs.len() - 1, window, cx)
+                self.select(self.tabs.len() - 1, window, cx);
+                // A pane that opened while it was out of sight was not heard: its server is served now.
+                self.serve_rex(window, cx, None)
             }
             Some(Closed::Rex(link, saved)) => cx
                 .spawn_in(window, async move |this, cx| {
