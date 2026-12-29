@@ -9,6 +9,7 @@ use parallax::icons::icon;
 use parallax::motion::chain::AnimateExt as _;
 use parallax::prelude::*;
 use parallax_style::aliases::{LoopExt as _, PING};
+use scute_config::store::{config_dir, data_dir};
 use scute_config::{Programs, Rgb, State, contrast, legible};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -125,14 +126,6 @@ pub const APP_ICONS: &[(&str, &[u8])] =
 /// A program's own icon, the way a dock finds it: the person's own file first (`~/.config/scute/apps/<name>.svg`
 /// or `.png`), then one we ship, then the one its desktop entry names in the icon theme. `None`: it wears our glyph.
 pub fn app_icon(name: &str) -> Option<Arc<Image>> {
-    let home = PathBuf::from(std::env::var_os("HOME")?);
-    let xdg = |var: &str, fallback: &str| {
-        std::env::var_os(var).map_or_else(|| home.join(fallback), PathBuf::from)
-    };
-    let (config, data) = (
-        xdg("XDG_CONFIG_HOME", ".config"),
-        xdg("XDG_DATA_HOME", ".local/share"),
-    );
     let load = |path: &Path| {
         let format = match path.extension()?.to_str()? {
             "svg" => ImageFormat::SVG,
@@ -144,9 +137,11 @@ pub fn app_icon(name: &str) -> Option<Arc<Image>> {
             std::fs::read(path).ok()?,
         )))
     };
-    let own = ["svg", "png"]
-        .iter()
-        .find_map(|ext| load(&config.join(format!("scute/apps/{name}.{ext}"))));
+    let own = config_dir().and_then(|config| {
+        ["svg", "png"]
+            .iter()
+            .find_map(|ext| load(&config.join(format!("apps/{name}.{ext}"))))
+    });
     let shipped = || {
         APP_ICONS
             .iter()
@@ -154,12 +149,12 @@ pub fn app_icon(name: &str) -> Option<Arc<Image>> {
             .map(|(_, bytes)| Arc::new(Image::from_bytes(ImageFormat::SVG, bytes.to_vec())))
     };
     // The desktop entry whose `Exec` runs this program names its icon; the theme (hicolor, then pixmaps) has the file.
-    let shares = [
-        data.clone(),
-        data.join("flatpak/exports/share"),
-        "/var/lib/flatpak/exports/share".into(),
-        "/usr/share".into(),
-    ];
+    // The person's share folder is the one our data folder is in.
+    let data = data_dir().and_then(|d| d.parent().map(Path::to_owned));
+    let shares: Vec<PathBuf> = (data.iter())
+        .flat_map(|d| [d.clone(), d.join("flatpak/exports/share")])
+        .chain(["/var/lib/flatpak/exports/share", "/usr/share"].map(PathBuf::from))
+        .collect();
     let themed = || {
         let icon = shares.iter().find_map(|share| {
             std::fs::read_dir(share.join("applications"))
