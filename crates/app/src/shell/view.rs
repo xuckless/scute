@@ -685,8 +685,18 @@ impl Scute {
                     d
                 }
             })
-            // The rest keep one place, at the right end, however many tabs there are.
-            .child(div().flex_1())
+            // The rest keep one place, at the right end, however many tabs there are. The room before them is the
+            // window's title bar: Parallax leaves a double click on anything put in the bar to what was put there.
+            .child(div().id("bar-room").flex_1().h_full().on_click(
+                |ev: &parallax::gpui::ClickEvent, window, _| match (
+                    ev.click_count(),
+                    std::env::consts::OS,
+                ) {
+                    (2, "macos") => window.titlebar_double_click(),
+                    (2, "linux") => window.zoom_window(),
+                    _ => {}
+                },
+            ))
             .children(after)
     }
 
