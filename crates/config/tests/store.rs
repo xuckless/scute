@@ -355,6 +355,24 @@ fn a_file_we_could_not_take_is_never_overwritten() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn an_edit_on_disk_wins_over_a_change_waiting_to_be_written() {
+    let dir = scratch("edited");
+    let (mut s, _) = Store::load(Some(dir.clone())).unwrap();
+    s.set("ui/type/size", json!(15)).unwrap();
+    s.set("trust/local_files", json!("never")).unwrap();
+    std::fs::write(dir.join("ui.json"), r#"{"type": {"size": 20}}"#).unwrap();
+    assert!(s.stale());
+    s.flush().unwrap();
+    assert!(s.read().is_empty());
+    assert_eq!(s.get("ui/type/size"), Some(&json!(20)));
+    assert_eq!(s.get("trust/local_files"), Some(&json!("never")));
+    assert!(!s.stale());
+    let disk = std::fs::read_to_string(dir.join("ui.json")).unwrap();
+    assert!(disk.contains("20"), "{disk}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_failed_save_is_kept_and_retried() {

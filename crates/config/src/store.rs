@@ -398,11 +398,23 @@ impl Store {
         Some(self.dir.as_ref()?.join(format!("{}.json", FILES[i].0)))
     }
 
-    /// Reads every file again; the list names the ones left out, and each of those becomes `Unread` until it is fixed.
+    /// Whether file `i` changed on disk since we last read or wrote it. With a change of ours waiting, only a file
+    /// someone wrote counts: nothing there, or a folder in the way, is for the write to make or to report.
+    fn changed(&self, i: usize) -> bool {
+        self.file(i).is_some_and(|p| {
+            stamp(&p) != self.files[i].stamp() && (!self.files[i].pending() || p.is_file())
+        })
+    }
+
+    /// Reads again every file that changed on disk, over a change of ours to it still waiting to be written; the list names the ones left out, and each of those becomes `Unread` until it is fixed.
     pub fn read(&mut self) -> Vec<String> {
         let mut bad = Vec::new();
         for i in 0..FILES.len() {
             let Some(path) = self.file(i) else { break };
+            // Only what changed: another file's change still waiting to be written stays.
+            if !self.changed(i) {
+                continue;
+            }
             let stamp = stamp(&path);
             self.held[i] = Map::new();
             // Why the whole file can't be taken; a bad section is only held, not this.
@@ -487,14 +499,9 @@ impl Store {
         bad
     }
 
-    /// Whether a file changed on disk since we last read or wrote it (then `read` again). Never while a change of ours
-    /// waits to be written.
+    /// Whether a file changed on disk since we last read or wrote it (then `read` again).
     pub fn stale(&self) -> bool {
-        !self.files.iter().any(File::pending)
-            && (0..FILES.len()).any(|i| {
-                self.file(i)
-                    .is_some_and(|p| stamp(&p) != self.files[i].stamp())
-            })
+        (0..FILES.len()).any(|i| self.changed(i))
     }
 
     /// Why the last write of a changed file failed, `None` when nothing is waiting on a failed write. Show it in
@@ -615,7 +622,8 @@ impl Store {
     pub fn flush(&mut self) -> Result<(), String> {
         let mut first = Ok(());
         for i in 0..FILES.len() {
-            if !self.files[i].pending() {
+            // A file edited since we read it is never written over: the next `read` takes the edit.
+            if !self.files[i].pending() || self.changed(i) {
                 continue;
             }
             let stamp = self.files[i].stamp();
