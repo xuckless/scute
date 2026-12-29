@@ -175,8 +175,11 @@ impl Remote {
             && let Some(pid) = p["child"]["pid"]
                 .as_i64()
                 .and_then(|p| i32::try_from(p).ok())
+            && let Ok(ours) = crate::rex::runtime()
         {
-            let _ = tokio::task::spawn_blocking(move || crate::kill::kill_tree(pid)).await;
+            let _ = ours
+                .spawn_blocking(move || crate::kill::kill_tree(pid))
+                .await;
         }
         // A block whose program is dead may have closed by itself already.
         let at = json!({"session_id": self.at.session, "block_id": self.at.block});
