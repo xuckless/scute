@@ -380,20 +380,46 @@ pub struct Ui {
     pub rex: RexUi,
 }
 
-/// One action's key bindings in `ui.json`: a spec or a list of them.
+/// One action's key bindings in `ui.json`: a spec, a list of them, or a spec per system where one system keeps a chord
+/// for itself.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Keys {
     One(String),
     Many(Vec<String>),
+    PerSystem {
+        #[serde(rename = "else")]
+        other: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mac: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        windows: Option<String>,
+    },
 }
 
 impl Keys {
     /// The specs in order, empty ones (unbound) left out.
     pub fn specs(&self) -> Vec<&str> {
+        self.specs_on(std::env::consts::OS)
+    }
+
+    /// `specs` as `system` (`std::env::consts::OS`'s words) reads them.
+    pub fn specs_on(&self, system: &str) -> Vec<&str> {
         match self {
             Keys::One(s) => vec![s.as_str()],
             Keys::Many(v) => v.iter().map(String::as_str).collect(),
+            Keys::PerSystem {
+                other,
+                mac,
+                windows,
+            } => {
+                let own = match system {
+                    "macos" => mac,
+                    "windows" => windows,
+                    _ => &None,
+                };
+                vec![own.as_ref().unwrap_or(other).as_str()]
+            }
         }
         .into_iter()
         .filter(|s| !s.is_empty())
@@ -2053,9 +2079,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn each_system_has_its_own_chords() {
+        let ui = Design::defaults().unwrap().ui;
+        // (action, Linux, macOS, Windows)
+        let rows = [
+            ("nextTab", "mod+tab", "ctrl+tab", "mod+tab"),
+            (
+                "prevTab",
+                "mod+shift+tab",
+                "ctrl+shift+tab",
+                "ctrl+shift+pageup",
+            ),
+            ("fullscreen", "f11", "ctrl+cmd+f", "f11"),
+            (
+                "releaseKeys",
+                "ctrl+shift+escape",
+                "ctrl+shift+escape",
+                "ctrl+alt+escape",
+            ),
+            ("copy", "mod+c", "mod+c", "mod+c"),
+        ];
+        for (action, linux, mac, windows) in rows {
+            let on = |system| ui.keys[action].specs_on(system);
+            assert_eq!(
+                (on("linux"), on("macos"), on("windows")),
+                (vec![linux], vec![mac], vec![windows]),
+                "{action}"
+            );
+        }
+        // No two actions share a chord on any system.
+        for (system, platform) in [
+            ("linux", Platform::Other),
+            ("macos", Platform::Mac),
+            ("windows", Platform::Other),
+        ] {
+            let mut taken: Vec<(Chord, &str)> = Vec::new();
+            for (action, keys) in &ui.keys {
+                for spec in keys.specs_on(system) {
+                    let chord = Chord::parse(spec, platform).unwrap();
+                    let other = taken.iter().find(|(c, _)| *c == chord).map(|(_, a)| *a);
+                    let palette = [action.as_str(), other.unwrap_or_default()]
+                        .iter()
+                        .any(|a| {
+                            (a.starts_with("palette") && *a != "palette")
+                                || *a == "menuClose"
+                                || *a == "fieldErase"
+                        });
+                    assert!(
+                        other.is_none() || palette,
+                        "{system}: {spec} is {action} and {other:?}"
+                    );
+                    taken.push((chord, action));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn specs_round_trip() {
         let design = Design::defaults().unwrap();
-        let bundled = design.ui.keys.values().flat_map(Keys::specs);
+        let bundled = (design.ui.keys.values())
+            .flat_map(|k| ["linux", "macos", "windows"].map(|system| k.specs_on(system)))
+            .flatten();
         let extra = [
             "ctrl+c",
             "alt+x",

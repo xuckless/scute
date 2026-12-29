@@ -11,6 +11,9 @@ START, END = "<!-- keys:start -->", "<!-- keys:end -->"
 rows = ["| Key | Does |", "|---|---|"]
 for action, keys in ui["keys"].items():
     label = ui["actions"].get(action, {}).get("label") or action
+    # A binding per system shows the one Linux and Windows read (`else`).
+    if isinstance(keys, dict):
+        keys = keys["else"]
     keys = [keys] if isinstance(keys, str) else keys
     rows.append(f"| {', '.join(keys)} | {label} |")
 table = "\n".join(rows)
