@@ -17,8 +17,9 @@ if set -q SCUTE_XDG_DIR
     set -e SCUTE_XDG_DIR
 end
 
-status is-interactive; or exit 0
-set -q _scute_marks; and exit 0
+# `return`: `exit` would end the shell, and `scee --init fish` sources this file a second time.
+status is-interactive; or return 0
+set -q _scute_marks; and return 0
 set -g _scute_marks 1
 set -g _scute_ran 0
 # Scute's shell folder, and the chosen prompt (`shell.json` `preset`): from Scute, else from the file the app keeps.
