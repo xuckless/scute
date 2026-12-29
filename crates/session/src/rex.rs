@@ -220,10 +220,7 @@ struct Shared {
     declared: Mutex<Option<Value>>,
     /// Held from reading the sessions to making one, so two tabs opened at once never pick the same free label.
     naming: tokio::sync::Mutex<()>,
-    notices: (
-        async_channel::Sender<Notice>,
-        async_channel::Receiver<Notice>,
-    ),
+    notices: Mutex<Notices>,
     state: watch::Sender<LinkState>,
 }
 
@@ -235,6 +232,53 @@ pub struct Notice {
     pub name: String,
     pub session: Option<String>,
     pub payload: Value,
+}
+
+/// The notices that want an answer: each goes to one subscriber, so nothing is done or answered twice.
+const ASKS: [&str; 2] = ["client_prompt_requested", "client_perform_requested"];
+
+/// Who hears Rex's notices.
+enum Notices {
+    /// Nobody has asked yet: kept for the first who does.
+    Held(Vec<Notice>),
+    /// A queue for each subscriber, the newest last.
+    Told(Vec<async_channel::Sender<Notice>>),
+    /// The link is given up: every queue has ended, and new ones are born ended.
+    Closed,
+}
+
+impl Notices {
+    fn subscribe(&mut self) -> async_channel::Receiver<Notice> {
+        let (to, from) = async_channel::unbounded();
+        match self {
+            Notices::Held(held) => {
+                for n in held.drain(..) {
+                    let _ = to.try_send(n);
+                }
+                *self = Notices::Told(vec![to]);
+            }
+            Notices::Told(all) => all.push(to),
+            Notices::Closed => {}
+        }
+        from
+    }
+
+    fn tell(&mut self, notice: Notice) {
+        match self {
+            Notices::Held(held) => held.push(notice),
+            Notices::Told(all) => {
+                all.retain(|to| !to.is_closed());
+                let skip = match ASKS.contains(&notice.name.as_str()) {
+                    true => all.len().saturating_sub(1),
+                    false => 0,
+                };
+                for to in all.iter().skip(skip) {
+                    let _ = to.try_send(notice.clone());
+                }
+            }
+            Notices::Closed => {}
+        }
+    }
 }
 
 /// The control connection to one Rex server, shared by every pane on it.
@@ -296,7 +340,7 @@ impl Link {
             revisions: Mutex::default(),
             declared: Mutex::default(),
             naming: tokio::sync::Mutex::default(),
-            notices: async_channel::unbounded(),
+            notices: Mutex::new(Notices::Held(Vec::new())),
             state: watch::channel(LinkState::Reconnecting { attempt: 0 }).0,
         }));
         runtime()?.spawn(link.clone().keep());
@@ -308,9 +352,10 @@ impl Link {
         &self.0.socket
     }
 
-    /// The app's end of Rex's notices. Every clone shares one queue.
+    /// A new subscription to Rex's notices, for each caller its own. Every subscriber gets every notice, save the
+    /// ones that want an answer (`ASKS`), which only the newest gets. It ends when the link is given up.
     pub fn notices(&self) -> async_channel::Receiver<Notice> {
-        self.0.notices.1.clone()
+        lock(&self.0.notices).subscribe()
     }
 
     /// The link's state now, and a way to watch it change.
@@ -440,6 +485,10 @@ impl Link {
 
     fn set(&self, s: LinkState) {
         self.0.state.send_replace(s.clone());
+        match s {
+            LinkState::Gone(_) => *lock(&self.0.notices) = Notices::Closed,
+            LinkState::Connected | LinkState::Reconnecting { .. } => {}
+        }
         let panes: Vec<_> = lock(&self.0.blocks)
             .values()
             .map(|r| r.side.clone())
@@ -626,7 +675,7 @@ impl Link {
                     Read::Attach => &v["view"],
                 };
                 if self.hold(session, view) {
-                    let _ = self.0.notices.0.try_send(Notice {
+                    lock(&self.0.notices).tell(Notice {
                         name: "session_view".into(),
                         session: Some(session.to_owned()),
                         payload: view.clone(),
@@ -692,7 +741,7 @@ impl Link {
                 session,
                 payload,
             } => {
-                let _ = self.0.notices.0.try_send(Notice {
+                lock(&self.0.notices).tell(Notice {
                     name,
                     session,
                     payload,
