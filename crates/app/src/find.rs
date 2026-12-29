@@ -5,7 +5,7 @@
 use crate::field::Field;
 use crate::look::{Look, hsla};
 use parallax::gpui::{
-    AnyElement, App, CornerShape, Entity, InteractiveElement, IntoElement, ParentElement, Role,
+    AnyElement, App, CornerShape, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, Role,
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use parallax::icons::icon;
@@ -72,6 +72,8 @@ pub fn bar(
     div()
         .id("find")
         .occlude()
+        // A press on the bar is the bar's: the pane under it would take the keys back to the grid.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .absolute()
         .top(g(m.margin))
         .right(g(m.margin))
