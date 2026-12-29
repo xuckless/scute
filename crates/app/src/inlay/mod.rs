@@ -928,11 +928,19 @@ impl Job {
             (true, true, _) | (false, _, true) => {}
         }
         let text = || -> Result<String, String> {
-            let mut text = String::new();
+            let mut bytes = Vec::new();
             std::fs::File::open(&self.src)
-                .and_then(|f| f.take(self.max_bytes).read_to_string(&mut text))
+                .and_then(|f| f.take(self.max_bytes).read_to_end(&mut bytes))
                 .map_err(|e| e.to_string())?;
-            Ok(text)
+            // The cap may fall inside a character: what is before it is the text.
+            String::from_utf8(bytes).or_else(|e| match e.utf8_error() {
+                cut if cut.error_len().is_none() => {
+                    let mut bytes = e.into_bytes();
+                    bytes.truncate(cut.valid_up_to());
+                    String::from_utf8(bytes).map_err(|e| e.to_string())
+                }
+                _ => Err(e.to_string()),
+            })
         };
         match self.kind {
             Kind::Files => table::files(
