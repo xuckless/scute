@@ -310,7 +310,9 @@ impl Field {
                     .and_then(|c| c.text())
                 {
                     self.typing = false;
-                    self.put(self.sel.clone(), &t.replace(['\n', '\r'], " "), window, cx)
+                    self.put(self.sel.clone(), &t.replace(['\n', '\r'], " "), window, cx);
+                    // `put` takes a pasted word for typing, which the next letter would join.
+                    self.typing = false;
                 }
             }
             Do::Undo => self.swap(true, window, cx),
