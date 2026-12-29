@@ -1033,9 +1033,9 @@ pub struct Host {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Scroll {
-    /// Most rows kept above the screen.
+    /// Most rows kept above the screen; past it libghostty drops a few hundred at a time.
     pub scrollback: usize,
-    /// Most bytes the scrollback may take; 0 leaves it to libghostty.
+    /// Most bytes the scrollback may take; 0 is no limit, so the rows alone count.
     pub scrollback_bytes: usize,
     /// Rows the view moves per wheel row.
     pub speed: f32,
