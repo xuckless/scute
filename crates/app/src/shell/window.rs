@@ -16,7 +16,7 @@ use parallax::widgets::Root;
 use scute_config::{Chord, Platform};
 use scute_session::install_zsh;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// The type Scute is drawn in, bundled so it looks the same everywhere: Geist Plus for the interface, Geist Mono for
@@ -283,7 +283,7 @@ impl Scute {
             _bounds: None,
             _design: cx.observe_global_in::<Live>(window, Self::wear),
             settings: None,
-            served_rex: HashSet::new(),
+            served_rex: HashMap::new(),
             toast: crate::toast::Toast::Quiet,
         };
         this.watch(window, cx);

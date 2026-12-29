@@ -37,7 +37,7 @@ use scute_session::{
     Backend, Flavor, Link, New, On, Remote, SessionRow, Window as RexWindow, default_socket,
 };
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -372,8 +372,8 @@ pub struct Scute {
     _design: Subscription,
     /// The settings pane, shown in place of the sheets while open.
     settings: Option<(Entity<crate::settings::Settings>, Subscription)>,
-    /// The Rex servers this window already serves (`serve_rex`): one serving loop per socket.
-    served_rex: HashSet<PathBuf>,
+    /// The Rex servers this window serves (`serve_rex`): one serving loop per socket.
+    served_rex: HashMap<PathBuf, Task<()>>,
     /// The short word in the corner (`toast.rs`).
     toast: crate::toast::Toast<Task<()>>,
 }

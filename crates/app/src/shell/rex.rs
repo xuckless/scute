@@ -5,14 +5,17 @@ use super::{ACTIONS, Ask, Axis, Over, Pick, RexSession, Scute, Split, Tab, on_bl
 use crate::field::{Field, FieldEvent};
 use crate::live;
 use crate::pane::TermPane;
-use parallax::gpui::{App, AppContext, AsyncWindowContext, Context, Entity, WeakEntity, Window};
+use parallax::gpui::{
+    AnyWindowHandle, App, AppContext, AsyncApp, AsyncWindowContext, Context, Entity, WeakEntity,
+    Window,
+};
+use parallax::widgets::Root;
 use scute_session::{
     Layout, Link, SessionRow, Tuning, Window as RexWindow, default_socket, host_of, reach, windows,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
 /// The least and most a Rex split's first side may weigh, and what a number that is no share (NaN) becomes.
 const SPLIT_SHARE: (f32, f32, f32) = (0.05, 0.95, 0.5);
@@ -29,8 +32,18 @@ fn split_share(ratio: f32) -> f32 {
 /// Counts the files Rex has asked to open, for a folder of each.
 static OPENED: AtomicU64 = AtomicU64::new(0);
 
-/// Waits before declaring our actions to a Rex server again after its notices ended, ms; then the socket is let go.
-const REDECLARE_MS: [u64; 4] = [500, 2000, 8000, 30000];
+/// The window whose tabs show `block` of the server at `socket`.
+fn holding(socket: &Path, block: &str, cx: &App) -> Option<(AnyWindowHandle, WeakEntity<Scute>)> {
+    cx.windows().into_iter().find_map(|window| {
+        let root = window.downcast::<Root>()?.read(cx).ok()?;
+        let scute = root.view().clone().downcast::<Scute>().ok()?;
+        let shows = (scute.read(cx).tabs.iter().flat_map(|t| t.root.panes())).any(|p| {
+            (p.read(cx).remote())
+                .is_some_and(|r| r.link.socket() == socket && r.at.block == block)
+        });
+        shows.then(|| (window, scute.downgrade()))
+    })
+}
 
 /// `client.url.open` (`p`, the notice's payload): a web page opens in the browser; a file on the machine of the
 /// terminal that asked comes over through its block first.
@@ -156,98 +169,95 @@ impl Scute {
                 add(&r.link);
             }
         }
-        for link in links
-            .into_iter()
-            .filter(|l| self.served_rex.insert(l.socket().to_owned()))
-        {
+        for link in links {
             let socket = link.socket().to_owned();
-            cx.spawn_in(window, async move |this, cx| {
+            if self.served_rex.contains_key(&socket) {
+                continue;
+            }
+            let gone = socket.clone();
+            // Kept by the window, so a closed one leaves the queue of asks to another at once.
+            let serving = cx.spawn_in(window, async move |this, cx| {
                 let names: Vec<(String, &str)> = (ACTIONS.iter())
                     .map(|(n, l, ..)| (format!("scute.{n}"), *l))
                     .chain([(OPEN.to_owned(), "Open")])
                     .collect();
                 let declared: Vec<(&str, &str)> =
                     names.iter().map(|(n, l)| (n.as_str(), *l)).collect();
-                // The server going away ends its notices; declaring again waits out `REDECLARE_MS` (a
-                // declaration that works starts the table over). Past the table the socket is let go, so
-                // the next pane wired to it serves it afresh.
-                let mut waits = REDECLARE_MS.iter();
-                'serve: loop {
-                    match link.declare(&declared).await {
-                        Ok(_) => waits = REDECLARE_MS.iter(),
-                        Err(e) => log::warn!("Rex actions: {e}"),
-                    }
-                    let notices = link.notices();
-                    while let Ok(n) = notices.recv().await {
-                        let p = &n.payload;
-                        let call = p["call_id"].as_str().unwrap_or_default().to_owned();
-                        let asked = p["action"].as_str().unwrap_or_default();
-                        let ours = (asked.strip_prefix("scute."))
-                            .and_then(|a| ACTIONS.iter().find(|(name, ..)| *name == a));
-                        let answer = match (n.name.as_str(), ours) {
-                            ("client_perform_requested", Some((name, ..))) => {
-                                let done =
-                                    this.update_in(cx, |s, window, cx| s.act(name, window, cx));
-                                if done.is_err() {
-                                    break 'serve;
+                if let Err(e) = link.declare(&declared).await {
+                    log::warn!("Rex actions: {e}");
+                }
+                let notices = link.notices();
+                while let Ok(n) = notices.recv().await {
+                    let p = &n.payload;
+                    let call = p["call_id"].as_str().unwrap_or_default().to_owned();
+                    let asked = p["action"].as_str().unwrap_or_default();
+                    let ours = (asked.strip_prefix("scute."))
+                        .and_then(|a| ACTIONS.iter().find(|(name, ..)| *name == a));
+                    // What asks for an answer reaches one window: it goes on to the one showing its block.
+                    let block = p["block_id"].as_str().unwrap_or_default();
+                    let own = (cx.window_handle(), this.clone());
+                    let app: &mut AsyncApp = cx;
+                    let (at, there) = app
+                        .update(|cx| holding(link.socket(), block, cx))
+                        .unwrap_or(own);
+                    let answer = match (n.name.as_str(), ours) {
+                        ("client_perform_requested", Some((name, ..))) => {
+                            let done = cx.update_window(at, |_, window, cx| {
+                                there.update(cx, |s, cx| s.act(name, window, cx))
+                            });
+                            match done {
+                                Ok(Ok(())) => Ok(serde_json::Value::Null),
+                                Ok(Err(_)) | Err(_) => Err(("internal", "Scute's window is gone")),
+                            }
+                        }
+                        ("client_perform_requested", None) if asked == OPEN => {
+                            open_for_rex(&there, cx, p).await
+                        }
+                        ("client_perform_requested", None) => {
+                            Err(("not_supported", "Scute has no such action"))
+                        }
+                        // A pick of one item shows as a menu, answered when picked or closed; a line of text in a field
+                        // on the same menu, answered with Enter; the rest we can't show yet.
+                        ("client_prompt_requested", _)
+                            if (p["prompt"]["kind"] == "pick"
+                                && p["prompt"]["multiple"] != true)
+                                || p["prompt"]["kind"] == "input" =>
+                        {
+                            let (link, asks) = (link.clone(), p["prompt"].clone());
+                            let _ = cx.update_window(at, |_, window, cx| {
+                                there.update(cx, |s, cx| s.prompted(link, call, asks, window, cx))
+                            });
+                            continue;
+                        }
+                        ("session_view", _) => {
+                            let session = n.session.clone().unwrap_or_default();
+                            let _ = this.update_in(cx, |s, window, cx| {
+                                s.follow(link.socket(), &session, p, window, cx)
+                            });
+                            continue;
+                        }
+                        ("client_prompt_ended", _) => {
+                            let _ = this.update_in(cx, |s, window, cx| {
+                                if matches!(&s.over, Over::Prompt { call: c, .. } if *c == call) {
+                                    s.open(Over::None, window, cx)
                                 }
-                                Ok(serde_json::Value::Null)
-                            }
-                            ("client_perform_requested", None) if asked == OPEN => {
-                                open_for_rex(&this, cx, p).await
-                            }
-                            ("client_perform_requested", None) => {
-                                Err(("not_supported", "Scute has no such action"))
-                            }
-                            // A pick of one item shows as a menu, answered when picked or closed; a line of text in a field
-                            // on the same menu, answered with Enter; the rest we can't show yet.
-                            ("client_prompt_requested", _)
-                                if (p["prompt"]["kind"] == "pick"
-                                    && p["prompt"]["multiple"] != true)
-                                    || p["prompt"]["kind"] == "input" =>
-                            {
-                                let (link, asks) = (link.clone(), p["prompt"].clone());
-                                let _ = this.update_in(cx, |s, window, cx| {
-                                    s.prompted(link, call, asks, window, cx)
-                                });
-                                continue;
-                            }
-                            ("session_view", _) => {
-                                let session = n.session.clone().unwrap_or_default();
-                                let _ = this.update_in(cx, |s, window, cx| {
-                                    s.follow(link.socket(), &session, p, window, cx)
-                                });
-                                continue;
-                            }
-                            ("client_prompt_ended", _) => {
-                                let _ = this.update_in(cx, |s, window, cx| {
-                                    if matches!(&s.over, Over::Prompt { call: c, .. } if *c == call)
-                                    {
-                                        s.open(Over::None, window, cx)
-                                    }
-                                });
-                                continue;
-                            }
-                            ("client_prompt_requested", _) => {
-                                Err(("not_supported", "Scute shows only pick prompts"))
-                            }
-                            _ => continue,
-                        };
-                        if let Err(e) = link.reply(&call, answer).await {
-                            log::warn!("Rex reply: {e}");
+                            });
+                            continue;
                         }
-                    }
-                    match waits.next() {
-                        Some(ms) => {
-                            let wait = Duration::from_millis(*ms);
-                            cx.background_executor().timer(wait).await
+                        ("client_prompt_requested", _) => {
+                            Err(("not_supported", "Scute shows only pick prompts"))
                         }
-                        None => break,
+                        _ => continue,
+                    };
+                    if let Err(e) = link.reply(&call, answer).await {
+                        log::warn!("Rex reply: {e}");
                     }
                 }
-                let _ = this.update(cx, |s, _| s.served_rex.remove(&socket));
-            })
-            .detach();
+                // The queue ends only when the link is given up: the socket is let go, so a pane on the link
+                // that replaces it serves that one.
+                let _ = this.update(cx, |s, _| s.served_rex.remove(&gone));
+            });
+            self.served_rex.insert(socket, serving);
         }
     }
 
