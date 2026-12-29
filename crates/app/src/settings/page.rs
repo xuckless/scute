@@ -642,12 +642,15 @@ impl Settings {
         out
     }
 
-    /// Your choices, each a switch after its name; what it means shows on hover.
+    /// Your choices, each a switch after its name; what it means shows on hover. One whose settings all have a row on a
+    /// card is not said twice.
     fn choice_cards(&self, cx: &mut Context<Self>) -> Vec<(String, Vec<AnyElement>)> {
         let (look, ui) = (&self.look, self.row_ui());
+        let carded = |path: &String| self.meta.place(path).is_some_and(|p| p.spot == Spot::Card);
         (self.meta.choices.iter())
             .map(|group| {
-                let rows = group.choices.iter().map(|c| {
+                let left = (group.choices.iter()).filter(|c| !c.set.keys().all(carded));
+                let rows = left.map(|c| {
                     let (is, whole) = (crate::choices::on(c, cx), c.clone());
                     let row =
                         controls::line(SharedString::from(format!("choice {}", c.name)), look, &ui)
@@ -668,8 +671,9 @@ impl Settings {
                             ));
                     self.tipped(row, c.about.clone()).into_any_element()
                 });
-                (group.name.clone(), rows.collect())
+                (group.name.clone(), rows.collect::<Vec<_>>())
             })
+            .filter(|(_, rows)| !rows.is_empty())
             .collect()
     }
 }

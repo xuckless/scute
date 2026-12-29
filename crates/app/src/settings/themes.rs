@@ -222,12 +222,18 @@ impl Settings {
         cols: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let gap = self.look.g(self.look.ui.settings.themes.gap);
+        let (look, ui) = (&self.look, &self.look.ui.settings.themes);
+        let gap = look.g(ui.gap);
         let mut row: Vec<AnyElement> = (cards)
             .map(|i| self.theme_card(i, &walked.themes[i], cx))
             .collect();
         row.resize_with(cols.max(row.len()), || {
-            div().flex_1().min_w_0().into_any_element()
+            // As wide as a card, whose padding counts in what it takes of the row.
+            div()
+                .flex_1()
+                .min_w_0()
+                .p(look.g(ui.pad))
+                .into_any_element()
         });
         div()
             .w_full()
