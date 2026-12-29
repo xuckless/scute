@@ -14,6 +14,8 @@ and the project follows [Semantic Versioning](https://semver.org/).
 - Groundwork for Rex 1.1's block plugins. New Rex block, in the command menu, lists what the server can make (a shell
   today; a newer Rex's file browser and your own blocks by themselves) and opens it beside the active pane. Not yet
   tried against a 1.1 server.
+- 42 more themes, among them Tokyo Night, Catppuccin, Dracula, Nord, Gruvbox and Solarized. `themes.json` in your config
+  folder now lays over the shipped list by name, so changing one theme no longer hides the new ones.
 
 ### Fixed
 

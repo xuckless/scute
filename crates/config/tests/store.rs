@@ -46,7 +46,8 @@ fn settings_change_save_and_reset() {
         ("ui/type/size", json!(15.5), true),
         ("ui/type/size", json!("big"), false),
         ("ui/type/size", json!(1e300), false),
-        ("themes", json!([]), false),
+        // Nothing of one's own: the shipped themes, all of them.
+        ("themes", json!([]), true),
         ("ui/grid", json!(0), false),
         ("ui/grid", json!(-4), false),
         ("ui/grid", json!(1e39), false),
@@ -112,6 +113,150 @@ fn settings_change_save_and_reset() {
     half.reset("ui/wallpaper").unwrap();
     half.flush().unwrap();
     assert!(disk(&dir).get("wallpaper").is_none(), "replaced");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn themes_lay_over_the_shipped_ones_by_name() {
+    let dir = scratch("themes");
+    let shipped = scute_config::Design::defaults().unwrap().themes;
+    let n = shipped.len();
+    let value = |d: &scute_config::Theme| serde_json::to_value(d).unwrap();
+    let with = |name: &str, accent: &str| {
+        let mut t = value(&shipped[1]);
+        t["name"] = json!(name);
+        t["accent"] = json!(accent);
+        t
+    };
+    let changed = with(&shipped[1].name, "#ff0000");
+    let mine = with("mine", "#00ff00");
+    let bare = with("bare", "1b2727");
+    let bad = with("bad", "red");
+    let all: Vec<Value> = shipped.iter().map(value).collect();
+    let full = [all.clone(), vec![mine.clone()]].concat();
+    // (name, on disk, themes after the shipped ones, second theme's accent, left out, what a save writes)
+    let rows = [
+        ("nothing", json!([]), vec![], "#8fc7f2", 0, json!([])),
+        (
+            "an empty object",
+            json!({}),
+            vec![],
+            "#8fc7f2",
+            0,
+            json!([]),
+        ),
+        (
+            "a changed one keeps its place",
+            json!([changed]),
+            vec![],
+            "#ff0000",
+            0,
+            json!([changed]),
+        ),
+        (
+            "a new one joins the end",
+            json!([mine]),
+            vec!["mine"],
+            "#8fc7f2",
+            0,
+            json!([mine]),
+        ),
+        (
+            "a full old list",
+            Value::Array(full),
+            vec!["mine"],
+            "#8fc7f2",
+            0,
+            json!([mine]),
+        ),
+        (
+            "no leading #",
+            json!([bare]),
+            vec!["bare"],
+            "#8fc7f2",
+            0,
+            json!([bare]),
+        ),
+        (
+            "one bad theme",
+            json!([bad, mine, 5]),
+            vec!["mine"],
+            "#8fc7f2",
+            2,
+            json!([mine, bad, 5]),
+        ),
+        (
+            "two of one new name",
+            json!([mine, mine]),
+            vec!["mine", "mine"],
+            "#8fc7f2",
+            0,
+            json!([mine, mine]),
+        ),
+    ];
+    let file = dir.join("themes.json");
+    let disk = || -> Value { serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap() };
+    for (name, on_disk, added, accent, left_out, saved) in rows {
+        std::fs::write(&file, on_disk.to_string()).unwrap();
+        let (mut s, errors) = Store::load(Some(dir.clone())).unwrap();
+        assert_eq!(errors.len(), left_out, "{name}: {errors:?}");
+        let got = &s.design.themes;
+        assert!(
+            got[..n]
+                .iter()
+                .map(|t| &t.name)
+                .eq(shipped.iter().map(|t| &t.name)),
+            "{name}"
+        );
+        assert!(got[n..].iter().map(|t| t.name.as_str()).eq(added), "{name}");
+        assert_eq!(got[1].accent.hex(), accent, "{name}");
+        s.set(
+            "themes/0/accent",
+            s.default("themes/0/accent").unwrap().clone(),
+        )
+        .unwrap();
+        s.flush().unwrap();
+        assert_eq!(disk(), saved, "{name}");
+    }
+    std::fs::write(&file, "[]").unwrap();
+    let (mut s, _) = Store::load(Some(dir.clone())).unwrap();
+    let own = format!("themes/{n}");
+    // (name, path, value, taken?, themes after)
+    let rows = [
+        (
+            "a shipped one can't be deleted",
+            "themes/1",
+            Value::Null,
+            false,
+            n,
+        ),
+        ("nor renamed", "themes/1/name", json!("other"), false, n),
+        ("nor moved", "themes", json!(null), false, n),
+        ("changed", "themes/1/accent", json!("ff0000"), true, n),
+        ("added", own.as_str(), mine.clone(), true, n + 1),
+        (
+            "not under a shipped name",
+            "themes/0/name",
+            json!("mine"),
+            false,
+            n + 1,
+        ),
+        ("one's own is deleted", own.as_str(), Value::Null, true, n),
+    ];
+    for (name, path, value, taken, len) in rows {
+        assert_eq!(s.set(path, value).is_ok(), taken, "{name}");
+        assert_eq!(s.design.themes.len(), len, "{name}");
+    }
+    s.reset("themes/1").unwrap();
+    s.flush().unwrap();
+    assert_eq!(disk(), json!([]), "reset leaves nothing to save");
+    // A change to a theme replaces what was held for it.
+    std::fs::write(&file, json!([with(&shipped[1].name, "red")]).to_string()).unwrap();
+    let (mut s, errors) = Store::load(Some(dir.clone())).unwrap();
+    assert_eq!(errors.len(), 1);
+    s.reset("themes/1").unwrap();
+    s.flush().unwrap();
+    assert_eq!(disk(), json!([]), "the held one is replaced");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -129,7 +129,11 @@ changes go in the same file names in the config folder:
 
 A file there holds only what you want to change, as a JSON merge patch over the default (RFC 7386): objects merge,
 `null` removes a key, and an array replaces the whole array. A new version's defaults still reach you for everything
-you left alone. For example `~/.config/scute/ui.json`:
+you left alone.
+
+`themes.json` is the exception: it is a list laid over the shipped themes by name. A theme with a shipped name replaces
+that one, a new name is added after them, and the ones you don't mention stay, so new themes reach you. Shipped themes
+can be changed and reset, but not renamed or removed. For example `~/.config/scute/ui.json`:
 
 ```json
 { "theme": "walnut", "backdrop": { "fps": 6 } }

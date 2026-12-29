@@ -1,8 +1,8 @@
 //! The design on disk: each bundled file, with the person's own changes over it. A file in the config folder holds only
 //! what differs (a JSON merge patch, RFC 7386: `null` takes a key away, an array replaces the whole array), so a new
-//! version's defaults still arrive.
+//! version's defaults still arrive. `themes.json` alone is a list laid over the shipped one by name (`put`).
 
-use crate::Design;
+use crate::{Design, Theme};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -65,6 +65,19 @@ pub fn diff(base: &Value, want: &Value) -> Option<Value> {
     Some(Value::Object(gone.chain(changed).collect::<Map<_, _>>()))
 }
 
+/// The one file laid over its defaults by name instead of as a merge patch (`FILES[0]`).
+const THEMES: usize = 0;
+
+/// One theme of the person's over `list`: a shipped name takes that theme's place, any other joins at the end.
+fn put(list: &mut Vec<Value>, shipped: &Value, theme: Value) {
+    let named = |v: &Value| v.get("name") == theme.get("name");
+    let taken = shipped.as_array().is_some_and(|s| s.iter().any(named));
+    match list.iter().position(named).filter(|_| taken) {
+        Some(at) => list[at] = theme,
+        None => list.push(theme),
+    }
+}
+
 /// The design with the person's changes, and where they are kept.
 pub struct Store {
     /// The config folder; `None` keeps everything in memory (the twin, tests).
@@ -72,8 +85,8 @@ pub struct Store {
     defaults: [Value; FILES.len()],
     values: [Value; FILES.len()],
     files: [File; FILES.len()],
-    /// Sections on disk we could not take: written back as they were, so a save never drops what the person wrote,
-    /// until a change of theirs to that section replaces it.
+    /// Sections (for themes: single themes) on disk we could not take: written back as they were, so a save never
+    /// drops what the person wrote, until a change of theirs to that section or theme replaces it.
     held: [Map<String, Value>; FILES.len()],
     pub design: Design,
 }
@@ -407,6 +420,28 @@ impl Store {
                     Ok(p) => p,
                     Err(e) => break 'one Some(format!("{}: {e}", path.display())),
                 };
+                if i == THEMES {
+                    // Theme by theme, so one that can't be costs only itself. `{}` is an empty file.
+                    let themes = match patch {
+                        Value::Array(themes) => themes,
+                        Value::Object(o) if o.is_empty() => Vec::new(),
+                        _ => break 'one Some(format!("{}: not a list of themes", path.display())),
+                    };
+                    let mut list = self.defaults[i].as_array().cloned().unwrap_or_default();
+                    let _ = self.take(i, Value::Array(list.clone()));
+                    for (n, theme) in themes.into_iter().enumerate() {
+                        let mut next = list.clone();
+                        put(&mut next, &self.defaults[i], theme.clone());
+                        match self.take(i, Value::Array(next.clone())) {
+                            Ok(()) => list = next,
+                            Err(e) => {
+                                bad.push(format!("{} theme {}: {e}", path.display(), n + 1));
+                                self.held[i].insert(n.to_string(), theme);
+                            }
+                        }
+                    }
+                    break 'one None;
+                }
                 let Value::Object(sections) = patch else {
                     break 'one self
                         .take(i, patch)
@@ -524,16 +559,41 @@ impl Store {
                 }
             }
         }
-        self.take(i, whole)?;
-        // The person's change to a held section replaces what was held there (all of them, for the whole file).
-        match rest
+        // A whole list of themes is laid over the shipped ones; a change inside it must leave them where they are.
+        if i == THEMES
+            && let Value::Array(themes) = &whole
+        {
+            let mut laid = self.defaults[i].as_array().cloned().unwrap_or_default();
+            for theme in themes {
+                put(&mut laid, &self.defaults[i], theme.clone());
+            }
+            let laid = Value::Array(laid);
+            if rest.is_empty() {
+                whole = laid;
+            } else if laid != whole {
+                return Err(
+                    "shipped themes keep their names and places; duplicate one to make your own"
+                        .into(),
+                );
+            }
+        }
+        let section = rest
             .trim_start_matches('/')
             .split('/')
             .next()
             .filter(|s| !s.is_empty())
-        {
+            .map(|s| s.replace("~1", "/").replace("~0", "~"));
+        // Held themes are found by name, which the change may take away: ask before it.
+        let theme = section
+            .as_ref()
+            .filter(|_| i == THEMES)
+            .and_then(|n| self.values[i].pointer(&format!("/{n}/name")).cloned());
+        self.take(i, whole)?;
+        // The person's change to a held section replaces what was held there (all of them, for the whole file).
+        match section {
+            Some(_) if i == THEMES => self.held[i].retain(|_, t| t.get("name") != theme.as_ref()),
             Some(section) => {
-                self.held[i].remove(&section.replace("~1", "/").replace("~0", "~"));
+                self.held[i].remove(&section);
             }
             None => self.held[i].clear(),
         }
@@ -574,10 +634,32 @@ impl Store {
         let Some(path) = self.file(i) else {
             return Ok(None);
         };
-        let mut patch =
-            diff(&self.defaults[i], &self.values[i]).unwrap_or(Value::Object(Map::new()));
-        if let Value::Object(sections) = &mut patch {
-            sections.extend(self.held[i].clone());
+        let mut patch = if i == THEMES {
+            // Compared as themes, not as text: `#FFF000` and `fff000` are one colour.
+            let shipped: Vec<Theme> = serde_json::from_value(self.defaults[i].clone())
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            let values = self.values[i].as_array().into_iter().flatten();
+            Value::Array(
+                values
+                    .zip(&self.design.themes)
+                    .filter(|(_, t)| !shipped.contains(t))
+                    .map(|(v, _)| v.clone())
+                    .collect(),
+            )
+        } else {
+            diff(&self.defaults[i], &self.values[i]).unwrap_or(Value::Object(Map::new()))
+        };
+        match &mut patch {
+            Value::Object(sections) => sections.extend(self.held[i].clone()),
+            Value::Array(themes) => {
+                let held: Vec<Value> = self.held[i]
+                    .values()
+                    .filter(|h| !themes.iter().any(|t| t.get("name") == h.get("name")))
+                    .cloned()
+                    .collect();
+                themes.extend(held);
+            }
+            _ => {}
         }
         write_atomic(&path, format!("{patch:#}\n").as_bytes())
             .map_err(|e| format!("{}: {e}", path.display()))?;

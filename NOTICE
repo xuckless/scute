@@ -12,6 +12,7 @@ Bundled third-party work:
 | Sprite glyphs (box drawing, blocks, sextants, braille, Powerline, corner triangles) and cell metrics rules, ported from Ghostty `src/font/sprite/draw/*.zig` and `src/font/Metrics.zig` | crates/app/src/sprites.rs, crates/app/src/metrics.rs | MIT, licenses/Ghostty-LICENSE.txt |
 | Scute Emoji (Noto Color Emoji 2.051, CBDT build, renamed; Google) | assets/fonts/ScuteEmoji.ttf | SIL OFL 1.1, assets/fonts/ScuteEmoji-OFL.txt |
 | Scute's colour roles (`derive.ts` of the scute web design, ported to `crates/config/src/lib.rs`, `design/roles.json`) | crates/config | Apache-2.0 (ours) |
+| Colour palettes of Tokyo Night (folke/tokyonight.nvim, Apache-2.0); Catppuccin, Dracula, Nord, Gruvbox (MIT/X11 by its README), Rosé Pine, One (atom/atom), Everforest, Kanagawa, Solarized, Ayu, GitHub (primer/github-vscode-theme), Night Owl, Palenight, Synthwave '84, Horizon, Iceberg, Nightfox, Oxocarbon, Flexoki, Vesper (all MIT); Monokai (Wimer Hazenberg's palette, no repository or licence of its own) | data/themes.json | as listed |
 | The skink icon (the owner's own work) | data/apps/skink.svg | Apache-2.0 (ours) |
 | The placeholder app icon: our `terminal` icon on the xuckless ground | packaging/linux/icons | Apache-2.0 (ours) |
 
