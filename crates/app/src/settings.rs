@@ -991,7 +991,7 @@ impl Settings {
                                     }
                                     if let Some(typed) = Rgb::parse(text) {
                                         s.go(Event::Hsv(rgb_hsv(typed.0)), cx);
-                                        s.apply(&at, json!(text), cx)
+                                        s.apply(&at, json!(typed.hex()), cx)
                                     }
                                 },
                                 cx,
