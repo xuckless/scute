@@ -3,6 +3,31 @@
 All notable changes are here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- The settings have a new layout. The pages are in three groups down the side: Everyday, Looks and Scute. Each page
+  shows what most people look for; everything else on it is in an Advanced fold, and the raw values have pages of their
+  own under Advanced.
+- A number has a slider with a mark at the value Scute comes with, and a field with minus and plus. Hold one of them to
+  keep going, press the value to type it, drag it sideways, or use the arrow keys (Shift for ten steps). Press the
+  slider twice to go back. The wheel changes a number only once you have moved the pointer onto it.
+- Themes are cards, each a small terminal in its own colours. Press one to wear it, or its pen to change its colours.
+- Your choices are now on the Privacy page, and Recommendations on Shell and Rex.
+- The settings work from the keyboard: Tab and the arrows go from control to control.
+
+### Added
+
+- Make your own: a copy of the theme you wear, with its colours open.
+- Reset all changes, at the foot of the settings' side. It asks once first.
+- A page's title has a reset for that page alone when something on it differs.
+- The search finds themes by name.
+
+### Fixed
+
+- Giving the theme you wear another name no longer takes it off.
+
 ## [1.1.2] - 2026-12-29
 
 ### Changed

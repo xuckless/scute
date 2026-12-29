@@ -127,7 +127,7 @@ no config of yours looks the same. A prompt you set up (your own Starship config
 Powerline symbols (Scute's own has them). Nushell and Windows PowerShell keep their own prompt, and a Rex session shows
 it once the line from `scee --init` is in your shell's startup file.
 
-"Recommendations" in the settings sets up [Starship](https://starship.rs) and
+"Shell and Rex" in the settings sets up [Starship](https://starship.rs) and
 [Sheldon](https://sheldon.cli.rs) in one click, each download pinned and checked: a faster stand-in for Oh My Zsh, with
 a prompt that can look like its agnoster theme. Fish and nushell get the prompt but no plugins yet; Windows has no
 shell integration yet.
@@ -283,7 +283,7 @@ Scute never asks "are you sure?" on its own. Closing a tab ends every program in
 and web pages that a program shows load at once. That also means any program you run, here or on a computer you are
 logged in to, can open a web address. What you last copied is the exception: programs can't read it until you turn off
 "Keep what you copied private". The first start shows every safety popup with a switch, all off; they and that switch
-stay in the settings under "Your choices".
+stay in the settings under "Privacy".
 
 The finer rules are data in `trust.json` and take `show`, `click` or `never`. You can change a rule for one host:
 
