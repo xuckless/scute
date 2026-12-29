@@ -556,8 +556,9 @@ impl TermPane {
             .follow_links
     }
 
-    /// Wears the look's colours, and gives them to Rex too (`ui.json` `rex.pushTheme`).
-    fn colour(term: &mut Term, look: &Look, remote: Option<&Remote>) {
+    /// Wears the look's colours, and gives them to Rex too (`ui.json` `rex.pushTheme`). Gives what a program that
+    /// asked to hear of light and dark (mode 2031) is owed: nothing before it has asked.
+    fn colour(term: &mut Term, look: &Look, remote: Option<&Remote>) -> Vec<u8> {
         let r = &look.roles;
         let ansi = look.ansi.map(to_vt);
         if let Err(e) = term.set_colors(to_vt(r.ink), to_vt(r.ground), to_vt(r.accent), ansi) {
@@ -575,6 +576,10 @@ impl TermPane {
                 scheme: if look.light { "light" } else { "dark" }.into(),
             });
         }
+        term.set_dark(!look.light).unwrap_or_else(|e| {
+            log::warn!("light or dark: {e:?}");
+            Vec::new()
+        })
     }
 
     /// Ends its shell and every program in it. One still opening is ended as soon as it is there.
@@ -641,7 +646,11 @@ impl TermPane {
         cx: &mut Context<Self>,
     ) {
         let remote = self.remote().cloned();
-        Self::colour(&mut self.term, &look, remote.as_ref());
+        let told = Self::colour(&mut self.term, &look, remote.as_ref());
+        // Rex answers its own programs.
+        if !told.is_empty() && self.answers() == Answers::Us {
+            self.send(cx, Input::Bytes(told));
+        }
         if look.ui.prompt.blink != self.look.ui.prompt.blink {
             self._blink = Self::blink(look.ui.prompt.blink, cx);
         }
