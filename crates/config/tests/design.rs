@@ -81,9 +81,19 @@ fn trust_overrides_per_host() {
         ("no override", "elsewhere", Allow::Click, Allow::Show),
         ("one rule", "lab", Allow::Show, Allow::Show),
         ("other rule", "prod", Allow::Click, Allow::Never),
-        ("typed by hand", "xn--mller-kva.de", Allow::Show, Allow::Show),
+        (
+            "typed by hand",
+            "xn--mller-kva.de",
+            Allow::Show,
+            Allow::Show,
+        ),
         ("as written", "Müller.DE", Allow::Show, Allow::Show),
-        ("a login is not its host", "evil.com", Allow::Click, Allow::Show),
+        (
+            "a login is not its host",
+            "evil.com",
+            Allow::Click,
+            Allow::Show,
+        ),
     ];
     for (name, host, web, local) in rows {
         let r = design.trust.rules_for(host);
@@ -412,6 +422,10 @@ fn the_program_a_command_line_runs() {
         ("sudo vim /etc/hosts", "vim"),
         ("sudo -E nvim", "nvim"),
         ("sudo -u root vim /etc/fstab", "vim"),
+        ("sudo -u git ./run.sh", "run.sh"),
+        ("sudo --user git -g docker vim", "vim"),
+        ("sudo --user=git vim", "vim"),
+        ("env -u PATH nice -n 5 htop", "htop"),
         ("doas pacman -Syu", "pacman"),
         ("sudo dnf upgrade", "dnf"),
         ("env RUST_LOG=debug cargo run", "cargo"),

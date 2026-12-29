@@ -731,6 +731,9 @@ pub struct Programs {
     pub marks: bool,
     /// Words that run the command after them and step aside (`sudo`, `env`, `nohup`).
     pub skip: Vec<String>,
+    /// Each wrapper's options that take the next word as their value (`sudo -u root`), by the wrapper's name.
+    #[serde(default)]
+    pub takes: BTreeMap<String, Vec<String>>,
     /// Programs that run another (`node`, `npx`, `uv`): the one they run shows when we know it, else they do.
     pub runners: Vec<String>,
     /// Words a runner takes before what it runs (`npm run`, `uv run`).
@@ -749,8 +752,8 @@ pub struct Programs {
 enum Reading {
     /// Nothing yet.
     Start,
-    /// Past a word that steps aside (`sudo`); the first word we didn't know, if any.
-    Skipped(Option<String>),
+    /// Past a word that steps aside (`sudo`): the last such word, and the first word we didn't know, if any.
+    Skipped { by: String, first: Option<String> },
     /// Inside a runner (`node`, `npx`).
     Runner(String),
 }
@@ -800,6 +803,12 @@ impl Programs {
         while let Some(w) = words.next() {
             let option = w.starts_with('-') || w.parse::<f64>().is_ok();
             let setting = w.split_once('=').is_some_and(|(k, _)| !k.contains('/'));
+            if let Reading::Skipped { by, .. } = &at
+                && self.takes.get(by).is_some_and(|t| t.iter().any(|o| o == w))
+            {
+                words.next();
+                continue;
+            }
             if option || (setting && !matches!(at, Reading::Runner(_))) {
                 continue;
             }
@@ -812,10 +821,13 @@ impl Programs {
                 continue;
             }
             if has(&self.skip) {
-                at = Reading::Skipped(match at {
-                    Reading::Skipped(first) => first,
-                    Reading::Start | Reading::Runner(_) => None,
-                });
+                at = Reading::Skipped {
+                    first: match at {
+                        Reading::Skipped { first, .. } => first,
+                        Reading::Start | Reading::Runner(_) => None,
+                    },
+                    by: word,
+                };
                 continue;
             }
             if has(&self.runners) {
@@ -825,8 +837,11 @@ impl Programs {
             if !self.knows(&word) {
                 match at {
                     Reading::Runner(runner) => return runner,
-                    Reading::Skipped(first) => {
-                        at = Reading::Skipped(first.or(Some(word)));
+                    Reading::Skipped { by, first } => {
+                        at = Reading::Skipped {
+                            by,
+                            first: first.or(Some(word)),
+                        };
                         continue;
                     }
                     Reading::Start => {}
@@ -839,7 +854,7 @@ impl Programs {
         }
         match at {
             Reading::Runner(runner) => runner,
-            Reading::Skipped(first) => first.unwrap_or_default(),
+            Reading::Skipped { first, .. } => first.unwrap_or_default(),
             Reading::Start => String::new(),
         }
     }
