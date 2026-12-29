@@ -31,17 +31,19 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // A number that isn't one (or isn't sane) is a usage error, never a silent default: the twin
     // exists to judge by screenshot, and a mistyped step must not pass as a good picture.
+    let number = |s: &str| -> anyhow::Result<f32> {
+        let v: f32 = s
+            .parse()
+            .map_err(|_| anyhow::anyhow!("{s} is not a number"))?;
+        anyhow::ensure!((0. ..=100_000.).contains(&v), "{s} is out of range");
+        Ok(v)
+    };
     let arg = |i: usize, d: f32| -> anyhow::Result<f32> {
         match args.get(i) {
             None => Ok(d),
             Some(s) => {
-                let v: f32 = s
-                    .parse()
-                    .map_err(|_| anyhow::anyhow!("{s} is not a number"))?;
-                anyhow::ensure!(
-                    v.is_finite() && v > 0. && v <= 100_000.,
-                    "{s} is out of range"
-                );
+                let v = number(s)?;
+                anyhow::ensure!(v > 0., "{s} is out of range");
                 Ok(v)
             }
         }
@@ -166,7 +168,7 @@ fn main() -> anyhow::Result<()> {
         let Some((x, y)) = at.split_once(',') else {
             anyhow::bail!("{at}: unknown step (steps are x,y | key:… | type:… | wait:n | inspect)");
         };
-        let position = point(px(x.parse()?), px(y.parse()?));
+        let position = point(px(number(x)?), px(number(y)?));
         let input = [
             PlatformInput::MouseMove(MouseMoveEvent {
                 position,
