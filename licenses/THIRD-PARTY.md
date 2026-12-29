@@ -4,7 +4,7 @@ Made by scripts/third-party.sh from the lockfile. Scute's own crates are left ou
 comes with its source on crates.io. Where a crate offers a choice (`A OR B`) we take the permissive one.
 Crates under MPL-2.0 are used unmodified, as they come from crates.io.
 
-## MIT OR Apache-2.0 (387)
+## MIT OR Apache-2.0 (394)
 
 - accesskit 0.25.2
 - accesskit_consumer 0.39.3
@@ -106,6 +106,7 @@ Crates under MPL-2.0 are used unmodified, as they come from crates.io.
 - hashbrown 0.14.5
 - hashbrown 0.16.1
 - hashbrown 0.17.2
+- hashlink 0.12.3
 - heapless 0.9.4
 - heck 0.5.0
 - heifer-isobmff 0.11.0
@@ -132,6 +133,7 @@ Crates under MPL-2.0 are used unmodified, as they come from crates.io.
 - libghostty-vt-sys 0.2.1
 - litrs 1.1.0
 - lock_api 0.4.14
+- lock_api 0.5.0
 - log 0.4.35
 - lyon_geom 1.0.20
 - lyon_path 1.0.19
@@ -158,11 +160,13 @@ Crates under MPL-2.0 are used unmodified, as they come from crates.io.
 - once_cell 1.21.4
 - once_cell_polyfill 1.70.2
 - ordered-stream 0.2.0
-- parallax-accesskit-atspi-common 0.21.2-parallax.gpui.0.3.1.0.gpui.20261214.3.gdbda355
-- parallax-accesskit-macos 0.27.3-parallax.gpui.0.3.1.0.gpui.20261214.3.gdbda355
-- parallax-accesskit-unix 0.24.2-parallax.gpui.0.3.1.0.gpui.20261214.3.gdbda355
-- parallax-accesskit-windows 0.35.3-parallax.gpui.0.3.1.0.gpui.20261214.3.gdbda355
+- parallax-accesskit-atspi-common 0.21.2-parallax.gpui.0.3.1.0.gpui.20261226.2.gdae5f99
+- parallax-accesskit-macos 0.27.3-parallax.gpui.0.3.1.0.gpui.20261226.2.gdae5f99
+- parallax-accesskit-unix 0.24.2-parallax.gpui.0.3.1.0.gpui.20261226.2.gdae5f99
+- parallax-accesskit-windows 0.35.3-parallax.gpui.0.3.1.0.gpui.20261226.2.gdae5f99
 - parking_lot 0.12.5
+- parking_lot 0.13.0
+- parking_lot_core 0.10.0
 - parking_lot_core 0.9.12
 - paste 1.0.15
 - pastey 0.2.3
@@ -243,8 +247,10 @@ Crates under MPL-2.0 are used unmodified, as they come from crates.io.
 - thiserror-impl 1.0.69
 - thiserror-impl 2.0.21
 - toml 0.8.23
+- toml 0.9.12+spec-1.1.0
 - toml 1.2.3+spec-1.1.0
 - toml_datetime 0.6.11
+- toml_datetime 0.7.5+spec-1.1.0
 - toml_datetime 1.1.3+spec-1.1.0
 - toml_edit 0.22.27
 - toml_edit 0.25.22+spec-1.1.0
@@ -296,9 +302,8 @@ Crates under MPL-2.0 are used unmodified, as they come from crates.io.
 - xattr 1.7.0
 - zed-font-kit 0.14.1-zed
 
-## MIT (162)
+## MIT (158)
 
-- ashpd 0.13.13
 - ashpd 0.14.3
 - av-data 0.4.4
 - base62 2.2.6
@@ -325,7 +330,6 @@ Crates under MPL-2.0 are used unmodified, as they come from crates.io.
 - float-cmp 0.9.0
 - fontconfig-parser 0.5.9
 - fontdb 0.23.0
-- fontdb 0.24.0
 - freetype-sys 0.20.1
 - generic-array 0.14.7
 - globwalk 0.8.1
@@ -369,7 +373,6 @@ Crates under MPL-2.0 are used unmodified, as they come from crates.io.
 - slab 0.4.12
 - souvlaki 0.9.3
 - spin 0.10.1
-- spin 0.9.9
 - strict-num 0.1.1
 - strum 0.27.2
 - strum 0.28.0
@@ -491,7 +494,7 @@ Crates under MPL-2.0 are used unmodified, as they come from crates.io.
 - zeroize 1.9.2
 - zeroize_derive 1.5.0
 
-## Unicode-3.0 (32)
+## Unicode-3.0 (31)
 
 - icu_collections 2.4.0
 - icu_locale_core 2.4.0
@@ -516,7 +519,7 @@ Crates under MPL-2.0 are used unmodified, as they come from crates.io.
 - zerovec 0.11.9
 - zerovec-derive 0.11.7
 
-## MIT/Apache-2.0 (30)
+## MIT/Apache-2.0 (29)
 
 - arraydeque 0.5.1
 - assert_matches 1.5.0
@@ -540,32 +543,32 @@ Crates under MPL-2.0 are used unmodified, as they come from crates.io.
 - rustc-demangle 0.1.28
 - rusty-fork 0.3.1
 - scoped-tls 1.0.1
-- serde_urlencoded 0.7.1
 - shell-words 1.1.1
 - unicode-vo 0.1.0
 - version_check 0.9.5
 - wait-timeout 0.2.1
 - winapi 0.3.9
 
-## Apache-2.0 (24)
+## Apache-2.0 (26)
 
 - codespan-reporting 0.13.1
 - gethostname 1.1.0
 - gl_generator 0.14.0
 - glutin_wgl_sys 0.6.1
 - khronos_api 3.1.0
-- parallax-charts 0.10.1
-- parallax-gpui-derive-refineable 0.3.1-parallax.0.gpui.20261214.3.gdbda355
-- parallax-gpui-http-client 0.3.1-parallax.0.gpui.20261214.3.gdbda355
-- parallax-gpui-macros 0.3.1-parallax.0.gpui.20261214.3.gdbda355
-- parallax-gpui-platform 0.3.1-parallax.0.gpui.20261214.3.gdbda355
-- parallax-gpui-refineable 0.3.1-parallax.0.gpui.20261214.3.gdbda355
-- parallax-gpui-scheduler 0.3.1-parallax.0.gpui.20261214.3.gdbda355
-- parallax-gpui-shared-string 0.3.1-parallax.0.gpui.20261214.3.gdbda355
-- parallax-gpui-sum-tree 0.3.1-parallax.0.gpui.20261214.3.gdbda355
-- parallax-gpui-util 0.3.1-parallax.0.gpui.20261214.3.gdbda355
-- parallax-gpui-wgpu 0.3.1-parallax.0.gpui.20261214.3.gdbda355
-- parallax-media-keys 0.10.1
+- parallax-charts 0.11.1
+- parallax-gpui-derive-refineable 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
+- parallax-gpui-http-client 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
+- parallax-gpui-macros 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
+- parallax-gpui-metal 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
+- parallax-gpui-platform 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
+- parallax-gpui-refineable 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
+- parallax-gpui-scheduler 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
+- parallax-gpui-shared-string 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
+- parallax-gpui-sum-tree 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
+- parallax-gpui-util 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
+- parallax-gpui-wgpu 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
+- parallax-media-keys 0.11.1
 - spirv 0.4.0+sdk-1.4.341.0
 - unicode-linebreak 0.1.5
 
@@ -599,32 +602,33 @@ Crates under MPL-2.0 are used unmodified, as they come from crates.io.
 - jiff-tzdb-platform 1.0.0
 - memchr 2.8.4
 
-## Apache-2.0 AND BSD-3-Clause (9)
+## Apache-2.0 AND BSD-3-Clause (10)
 
-- parallax-ext 0.10.1
-- parallax-gpui 0.3.1-parallax.0.gpui.20261214.3.gdbda355
-- parallax-gpui-linux 0.3.1-parallax.0.gpui.20261214.3.gdbda355
-- parallax-gpui-macos 0.3.1-parallax.0.gpui.20261214.3.gdbda355
-- parallax-gpui-windows 0.3.1-parallax.0.gpui.20261214.3.gdbda355
+- parallax-ext 0.11.1
+- parallax-gpui 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
+- parallax-gpui-linux 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
+- parallax-gpui-macos 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
+- parallax-gpui-windows 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
+- parallax-router 0.11.1
 
 ## Apache-2.0 AND BSD-3-Clause AND MIT (9)
 
-- parallax-android 0.10.1
-- parallax-gpui-apple 0.3.1-parallax.0.gpui.20261214.3.gdbda355
-- parallax-gpui-d3d11 0.3.1-parallax.0.gpui.20261214.3.gdbda355
-- parallax-looks 0.10.1
-- parallax-motion 0.10.1
-- parallax-platform 0.10.1
-- parallax-style 0.10.1
+- parallax-android 0.11.1
+- parallax-gpui-apple 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
+- parallax-gpui-d3d11 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
+- parallax-looks 0.11.1
+- parallax-motion 0.11.1
+- parallax-platform 0.11.1
+- parallax-style 0.11.1
 
 ## Apache-2.0 AND MIT (7)
 
-- parallax-inlay 0.10.1
-- parallax-inlay-pdf 0.10.1
-- parallax-inlay-video 0.10.1
-- parallax-inlay-web-view 0.10.1
-- parallax-notifications 0.10.1
-- parallax-permissions 0.10.1
+- parallax-inlay 0.11.1
+- parallax-inlay-pdf 0.11.0
+- parallax-inlay-video 0.11.0
+- parallax-inlay-web-view 0.11.0
+- parallax-notifications 0.11.0
+- parallax-permissions 0.11.1
 
 ## BSD-3-Clause (7)
 
@@ -644,13 +648,12 @@ Crates under MPL-2.0 are used unmodified, as they come from crates.io.
 - zune-inflate 0.2.55
 - zune-jpeg 0.5.17
 
-## Apache-2.0/MIT (5)
+## ISC (6)
 
-- atomic 0.5.3
-- flume 0.12.0
-- pollster 0.2.5
-- rustc-hash 1.1.0
-- shared_library 0.1.9
+- libloading 0.8.9
+- libloading 0.9.1
+- rustls-webpki 0.103.17
+- untrusted 0.9.0
 
 ## BSD-2-Clause OR Apache-2.0 OR MIT (5)
 
@@ -659,12 +662,12 @@ Crates under MPL-2.0 are used unmodified, as they come from crates.io.
 - zerocopy-derive 0.7.35
 - zerocopy-derive 0.8.66
 
-## ISC (5)
+## Apache-2.0/MIT (4)
 
-- libloading 0.8.9
-- libloading 0.9.1
-- rustls-webpki 0.103.17
-- untrusted 0.9.0
+- atomic 0.5.3
+- pollster 0.2.5
+- rustc-hash 1.1.0
+- shared_library 0.1.9
 
 ## MIT OR Zlib OR Apache-2.0 (4)
 
@@ -688,11 +691,11 @@ Crates under MPL-2.0 are used unmodified, as they come from crates.io.
 
 ## Apache-2.0 AND ISC AND MIT (2)
 
-- parallax-icons 0.10.1
+- parallax-icons 0.11.1
 
 ## Apache-2.0 AND OFL-1.1 (2)
 
-- parallax 0.10.1
+- parallax 0.11.1
 
 ## Apache-2.0 OR MIT OR Zlib (2)
 
@@ -718,6 +721,11 @@ Crates under MPL-2.0 are used unmodified, as they come from crates.io.
 
 - aws-lc-rs 1.20.0
 
+## MPL-2.0 (2)
+
+- cbindgen 0.29.4
+- option-ext 0.2.0
+
 ##  (1)
 
 - 
@@ -728,15 +736,15 @@ Crates under MPL-2.0 are used unmodified, as they come from crates.io.
 
 ## Apache-2.0 AND BSD-3-Clause AND ISC AND MIT (1)
 
-- parallax-widgets 0.10.1
+- parallax-widgets 0.11.1
+
+## Apache-2.0 AND MIT AND BSD-3-Clause (1)
+
+- parallax-system 0.11.1
 
 ## Apache-2.0 / MIT (1)
 
 - fnv 1.0.7
-
-## Apache-2.0 OR BSL-1.0 (1)
-
-- ryu 1.0.23
 
 ## Apache-2.0 OR GPL-2.0-only (1)
 
@@ -770,6 +778,10 @@ Crates under MPL-2.0 are used unmodified, as they come from crates.io.
 
 - aws-lc-sys 0.48.0
 
+## MIT AND BSD-3-Clause (1)
+
+- matchit 0.9.2
+
 ## MIT / Apache-2.0 (1)
 
 - float-ord 0.3.2
@@ -777,8 +789,4 @@ Crates under MPL-2.0 are used unmodified, as they come from crates.io.
 ## (MIT OR Apache-2.0) AND Unicode-3.0 (1)
 
 - unicode-ident 1.0.27
-
-## MPL-2.0 (1)
-
-- option-ext 0.2.0
 

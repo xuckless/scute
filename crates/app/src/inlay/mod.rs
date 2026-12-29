@@ -394,13 +394,13 @@ pub enum Effect {
 
 /// Picture formats the clipboard takes, by ending.
 const FORMATS: &[(&str, ImageFormat)] = &[
-    ("png", ImageFormat::Png),
-    ("jpg", ImageFormat::Jpeg),
-    ("jpeg", ImageFormat::Jpeg),
-    ("webp", ImageFormat::Webp),
-    ("gif", ImageFormat::Gif),
-    ("svg", ImageFormat::Svg),
-    ("bmp", ImageFormat::Bmp),
+    ("png", ImageFormat::PNG),
+    ("jpg", ImageFormat::JPEG),
+    ("jpeg", ImageFormat::JPEG),
+    ("webp", ImageFormat::WEBP),
+    ("gif", ImageFormat::GIF),
+    ("svg", ImageFormat::SVG),
+    ("bmp", ImageFormat::BMP),
 ];
 
 /// The only URL schemes a shown thing comes from over the network. Everything a program writes is untrusted: any
@@ -787,7 +787,10 @@ impl Shown {
                     .and_then(|e| e.to_str())
                     .unwrap_or_default()
                     .to_lowercase();
-                let format = FORMATS.iter().find(|(e, _)| *e == ext).map(|(_, f)| *f);
+                let format = FORMATS
+                    .iter()
+                    .find(|(e, _)| *e == ext)
+                    .map(|(_, f)| f.clone());
                 // A clipboard picture is read whole, here, now: refuse what would hang the window.
                 let read = match std::fs::metadata(&path) {
                     Ok(m) if m.len() <= 64 << 20 => std::fs::read(&path),

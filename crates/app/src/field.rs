@@ -4,12 +4,12 @@
 
 use crate::look::{Look, hsla};
 use parallax::gpui::{
-    App, Bounds, ClipboardItem, Context, CornerShape, CursorStyle, Element, ElementId,
-    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, KeyDownEvent, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, ShapedLine,
-    SharedString, Style, Styled, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, div,
-    fill, point, px, relative, size,
+    App, Bounds, ClipboardItem, ClipboardKind, Context, CornerShape, CursorStyle, Element,
+    ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
+    Focusable, GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, KeyDownEvent,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render,
+    ShapedLine, SharedString, Style, Styled, TextAlign, TextRun, UTF16Selection, UnderlineStyle,
+    Window, div, fill, point, px, relative, size,
 };
 use std::ops::Range;
 
@@ -302,7 +302,10 @@ impl Field {
                 self.put(self.sel.clone(), "", window, cx)
             }
             Do::Paste => {
-                if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                if let Some(t) = cx
+                    .read_clipboard(ClipboardKind::Standard)
+                    .and_then(|c| c.text())
+                {
                     self.typing = false;
                     self.put(self.sel.clone(), &t.replace(['\n', '\r'], " "), window, cx)
                 }

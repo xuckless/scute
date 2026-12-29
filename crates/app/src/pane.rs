@@ -13,11 +13,11 @@ use crate::restore::Saved;
 use crate::shell::Axis;
 use base64::Engine as _;
 use parallax::gpui::{
-    AppContext as _, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler,
-    EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle, HitboxBehavior, Hsla,
-    IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollEvent, Size, Styled,
-    Task, UTF16Selection, WeakEntity, Window, canvas, div, px,
+    AppContext as _, Bounds, ClipboardItem, ClipboardKind, Context, CursorStyle,
+    ElementInputHandler, EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle,
+    HitboxBehavior, Hsla, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
+    ScrollEvent, Size, Styled, Task, UTF16Selection, WeakEntity, Window, canvas, div, px,
 };
 use parallax::motion::{Curves, Timing};
 use parallax::prelude::*;
@@ -991,7 +991,9 @@ impl TermPane {
     }
 
     pub fn paste(&mut self, cx: &mut Context<Self>) {
-        let text = cx.read_from_clipboard().and_then(|c| c.text());
+        let text = cx
+            .read_clipboard(ClipboardKind::Standard)
+            .and_then(|c| c.text());
         self.paste_text(text, false, false, cx);
     }
 
@@ -1468,7 +1470,9 @@ impl TermPane {
                 self.mouse = self.mouse.after(what).0;
                 // Only X11 and Wayland have a primary selection; elsewhere a middle press has nothing to paste.
                 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-                let text = cx.read_from_primary().and_then(|c| c.text());
+                let text = cx
+                    .read_clipboard(ClipboardKind::Primary)
+                    .and_then(|c| c.text());
                 #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
                 let text = None::<String>;
                 return self.paste_text(text, true, false, cx);
@@ -1518,7 +1522,10 @@ impl TermPane {
             && let Ok(Some(text)) = self.term.selected_text()
         {
             if self.look.ui.mouse.copy_on_select {
-                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                cx.write_clipboard(
+                    ClipboardKind::Standard,
+                    ClipboardItem::new_string(text.clone()),
+                );
             }
             to_primary(cx, text);
         }
@@ -1576,8 +1583,9 @@ impl TermPane {
         }
     }
 
-    fn wheel(&mut self, ev: &ScrollEvent, line: Pixels, cx: &mut Context<Self>) {
-        let moved = f32::from(ev.delta.pixel_delta(line).y) * self.look.ui.scroll.speed;
+    fn wheel(&mut self, ev: &ScrollEvent, line: Pixels, window: &Window, cx: &mut Context<Self>) {
+        let moved = f32::from(ev.delta.pixel_delta(line, window.viewport_size()).y)
+            * self.look.ui.scroll.speed;
         if self.look.ui.scroll.smooth && self.term.wheel_is_ours() {
             self.glide(moved, cx);
             return;
@@ -2193,7 +2201,9 @@ impl Render for TermPane {
             .on_drop(
                 cx.listener(|p, paths: &ExternalPaths, window, cx| p.dropped(paths, window, cx)),
             )
-            .on_scroll(cx.listener(move |p, ev: &ScrollEvent, _, cx| p.wheel(ev, line, cx)))
+            .on_scroll(
+                cx.listener(move |p, ev: &ScrollEvent, window, cx| p.wheel(ev, line, window, cx)),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|p, _, window, cx| window.focus(&p.focus, cx)),
@@ -2471,7 +2481,7 @@ impl EntityInputHandler for TermPane {
 /// Makes `text` the primary selection, which only X11 and Wayland have: elsewhere there is none to write.
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 fn to_primary(cx: &mut parallax::gpui::App, text: String) {
-    cx.write_to_primary(ClipboardItem::new_string(text))
+    cx.write_clipboard(ClipboardKind::Primary, ClipboardItem::new_string(text))
 }
 #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
 fn to_primary(_: &mut parallax::gpui::App, _: String) {}

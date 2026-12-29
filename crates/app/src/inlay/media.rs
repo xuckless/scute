@@ -161,10 +161,10 @@ impl Media {
             .seconds_between_time_updates(ui.tick);
         *self = match NativeObject::new(props, window, cx) {
             Ok(player) => {
-                let (pane, weak) = (pane.clone(), player.downgrade());
+                let pane = pane.clone();
                 // Ready once: go to `--at` (or the start), which shows the first frame and the length before play.
                 let sought = Rc::new(Cell::new(false));
-                player.on_event(move |e, cx| {
+                player.on_event(move |player, e, cx| {
                     let what = match e {
                         VideoPlayerEvent::PlaybackTimeUpdated(t) => {
                             Act::Time(t.position_seconds, t.duration_seconds)
@@ -174,9 +174,7 @@ impl Media {
                             if !sought.get() =>
                         {
                             sought.set(true);
-                            if let Some(p) = weak.upgrade() {
-                                p.send_command(VideoPlayerCommand::SeekToSeconds(start), cx);
-                            }
+                            player.send_command(VideoPlayerCommand::SeekToSeconds(start), cx);
                             return;
                         }
                         VideoPlayerEvent::PlaybackStatusChanged(PlaybackStatus::Ended) => {

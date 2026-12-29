@@ -43,7 +43,7 @@ pub fn draw(
                 Some(i) => i,
                 None => {
                     let (w, h, rgba) = term.picture_rgba(p.id, p.crop)?;
-                    Arc::new(Image::from_bytes(ImageFormat::Bmp, bmp(w, h, &rgba)))
+                    Arc::new(Image::from_bytes(ImageFormat::BMP, bmp(w, h, &rgba)))
                 }
             };
             kept.insert(key, image.clone());

@@ -5,9 +5,9 @@
 //! `SCUTE_MARKS=<theme>`: instead of the window, every program's tile and menu sign on that theme (a contact sheet).
 
 use parallax::gpui::{
-    AppContext as _, Context, HeadlessAppContext, IntoElement, Keystroke, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PlatformInput, Render, Styled,
-    Window, div, point, px, size,
+    AppContext as _, Context, IntoElement, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, PlatformInput, Render, Styled, TestAppContext, Window, div, point,
+    px, size,
 };
 use parallax::widgets::Root;
 use scute::look::{Look, hsla};
@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 
 /// Most `wait:n` steps one run takes (n x 20 frames each): a typo like `wait:99999999` is refused, not hung on.
 const MAX_WAIT: u32 = 1000;
+
+const FRAME: Duration = Duration::from_millis(16);
 
 fn main() -> anyhow::Result<()> {
     // The twin draws a local shell, never the owner's Rex sessions: attaching would take their terminal over at the
@@ -63,15 +65,14 @@ fn main() -> anyhow::Result<()> {
     let (w, h, scale, secs) = (arg(1, 1180.)?, arg(2, 760.)?, arg(3, 1.25)?, arg(4, 1.5)?);
 
     let text = Arc::new(gpui_wgpu::CosmicTextSystem::new("Geist Plus"));
-    let mut cx = HeadlessAppContext::with_platform(
-        text,
-        Arc::new(()),
-        gpui_platform::current_headless_renderer,
-    );
+    let mut cx = TestAppContext::builder()
+        .with_text_system(text)
+        .with_renderer_factory(gpui_platform::current_headless_renderer)
+        .build();
     cx.update(fonts);
     cx.update(|cx| scute::live::install(None, cx))?;
     let sheet = std::env::var("SCUTE_MARKS").ok();
-    let window = cx.open_window(size(px(w), px(h)), move |window, cx| {
+    let window = cx.open_headless_window(size(px(w), px(h)), move |window, cx| {
         let app = cx.new(|cx| Scute::new(window, cx));
         match sheet {
             Some(theme) => {
@@ -85,18 +86,25 @@ fn main() -> anyhow::Result<()> {
             None => cx.new(|cx| Root::new(app, window, cx)),
         }
     })?;
-    cx.simulate_window_scale_factor_change(window.into(), scale);
+    cx.platform()
+        .window(window.into())
+        .ok_or_else(|| anyhow::anyhow!("no window"))?
+        .simulate_scale_factor_change(scale);
+    // A headless app's clock and display are its own: each frame moves both by hand.
+    let frame = |cx: &mut TestAppContext| -> anyhow::Result<()> {
+        cx.run_until_parked_with_frame();
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))?;
+        cx.advance_clock(FRAME);
+        std::thread::sleep(FRAME);
+        Ok(())
+    };
     let began = Instant::now();
     while began.elapsed().as_secs_f32() < secs {
-        cx.run_until_parked();
-        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))?;
-        std::thread::sleep(Duration::from_millis(16));
+        frame(&mut cx)?;
     }
-    let frames = |cx: &mut HeadlessAppContext| -> anyhow::Result<()> {
+    let frames = |cx: &mut TestAppContext| -> anyhow::Result<()> {
         for _ in 0..20 {
-            cx.run_until_parked();
-            cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))?;
-            std::thread::sleep(Duration::from_millis(16));
+            frame(cx)?;
         }
         Ok(())
     };
@@ -185,7 +193,16 @@ fn main() -> anyhow::Result<()> {
         }
     }
     cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))?;
-    cx.capture_screenshot(window.into())?.save(&out)?;
+    // Straight-alpha BGRA, as GPUI's renderers read back; PNG wants RGBA.
+    let shot = cx.capture_screenshot(window.into())?;
+    let size = shot.size();
+    let mut pixels = shot.into_bytes();
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    image::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, pixels)
+        .ok_or_else(|| anyhow::anyhow!("the screenshot's size and pixels disagree"))?
+        .save(&out)?;
     println!("{out}");
     Ok(())
 }

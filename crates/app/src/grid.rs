@@ -134,7 +134,7 @@ pub fn paint(
         let high = cell.top() < bounds.top() + top;
         match side && (low || high) {
             true => {
-                let mask = ContentMask { bounds: cell };
+                let mask = ContentMask::rect(cell);
                 window.with_content_mask(Some(mask), |window| window.paint_quad(sheet));
             }
             false => window.paint_quad(fill(cell, colour)),

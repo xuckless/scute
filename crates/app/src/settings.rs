@@ -1461,7 +1461,10 @@ impl Settings {
             )
             .on_scroll(
                 cx.listener(move |s, ev: &parallax::gpui::ScrollEvent, window, cx| {
-                    let d = ev.delta.pixel_delta(window.line_height()).y;
+                    let d = ev
+                        .delta
+                        .pixel_delta(window.line_height(), window.viewport_size())
+                        .y;
                     if d == px(0.) {
                         return;
                     }

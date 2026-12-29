@@ -135,8 +135,8 @@ pub fn app_icon(name: &str) -> Option<Arc<Image>> {
     );
     let load = |path: &Path| {
         let format = match path.extension()?.to_str()? {
-            "svg" => ImageFormat::Svg,
-            "png" => ImageFormat::Png,
+            "svg" => ImageFormat::SVG,
+            "png" => ImageFormat::PNG,
             _ => return None,
         };
         Some(Arc::new(Image::from_bytes(
@@ -151,7 +151,7 @@ pub fn app_icon(name: &str) -> Option<Arc<Image>> {
         APP_ICONS
             .iter()
             .find(|(n, _)| *n == name)
-            .map(|(_, bytes)| Arc::new(Image::from_bytes(ImageFormat::Svg, bytes.to_vec())))
+            .map(|(_, bytes)| Arc::new(Image::from_bytes(ImageFormat::SVG, bytes.to_vec())))
     };
     // The desktop entry whose `Exec` runs this program names its icon; the theme (hicolor, then pixmaps) has the file.
     let shares = [

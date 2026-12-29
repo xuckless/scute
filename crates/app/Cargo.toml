@@ -10,7 +10,7 @@ name = "scute"
 path = "src/main.rs"
 
 [dependencies]
-parallax = { version = "0.10", features = ["inspector"] }
+parallax = { version = "0.11", features = ["inspector"] }
 scute-config = { path = "../config" }
 scute-session = { path = "../session" }
 scute-kit = { path = "../kit" }
@@ -20,17 +20,17 @@ env_logger = "0.11"
 gethostname = "1.1"
 log = "0.4"
 base64 = "0.23.1"
-parallax-looks = "0.10"
-parallax-style = "0.10"
+parallax-looks = "0.11"
+parallax-style = "0.11"
 serde_json = "1.0.157"
 serde = { version = "1.0.230", features = ["derive"] }
-parallax-inlay = "0.10"
-parallax-inlay-video = "0.10"
-parallax-inlay-web-view = "0.10"
-parallax-inlay-pdf = "0.10"
-parallax-charts = "0.10"
-parallax-notifications = "0.10"
-parallax-system = "0.10"
+parallax-inlay = "0.11"
+parallax-inlay-video = "0.11"
+parallax-inlay-web-view = "0.11"
+parallax-inlay-pdf = "0.11"
+parallax-charts = "0.11"
+parallax-notifications = "0.11"
+parallax-system = "0.11"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 
 [lints]

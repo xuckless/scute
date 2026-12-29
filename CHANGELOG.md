@@ -5,6 +5,10 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Built on Parallax 0.11.
+
 ### Added
 
 - Groundwork for Rex 1.1's block plugins. New Rex block, in the command menu, lists what the server can make (a shell

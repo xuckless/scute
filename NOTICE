@@ -42,7 +42,7 @@ Linked in, from source:
 |---|---|---|
 | libghostty-vt (Ghostty's terminal core, built by Zig; the build fetches Ghostty's source) | crates/vt, through libghostty-rs | MIT, licenses/Ghostty-LICENSE.txt |
 | libghostty-rs (Rust bindings, git rev pinned in crates/vt/Cargo.toml) | crates/vt | MIT, licenses/libghostty-rs-LICENSE.txt |
-| Parallax 0.10 and its plugins, including its fork of GPUI (Zed Industries) | crates/app | Apache-2.0, https://parallaxrs.dev, https://github.com/zed-industries/zed |
+| Parallax 0.11 and its plugins, including its fork of GPUI (Zed Industries) | crates/app | Apache-2.0, https://parallaxrs.dev, https://github.com/zed-industries/zed |
 | Every other Rust crate, with its licence | Cargo.lock | licenses/THIRD-PARTY.md (made by scripts/third-party.sh) |
 
 Crates under MPL-2.0 (`option-ext`, `dwrote`) are used as they come from crates.io, unmodified. A crate offering a

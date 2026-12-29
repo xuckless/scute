@@ -3,7 +3,8 @@
 
 use crate::look::{Look, hsla};
 use parallax::gpui::{
-    AnyElement, App, ClipboardItem, CornerShape, Global, Role, SharedString, Window, deferred, div,
+    AnyElement, App, ClipboardItem, ClipboardKind, CornerShape, Global, Role, SharedString, Window,
+    deferred, div,
 };
 use parallax::icons::icon;
 use parallax::prelude::*;
@@ -63,7 +64,7 @@ pub fn say(cx: &mut App, word: &str) {
 
 /// Puts `item` on the clipboard and says so.
 pub fn copy(cx: &mut App, item: ClipboardItem) {
-    cx.write_to_clipboard(item);
+    cx.write_clipboard(ClipboardKind::Standard, item);
     say(cx, "copied");
 }
 

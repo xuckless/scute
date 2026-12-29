@@ -741,7 +741,11 @@ impl Scute {
                 let top = window.viewport_size().height * self.look.ui.palette.top;
                 // The wheel moves the lit row through every match.
                 let wheel = cx.listener(|s, ev: &parallax::gpui::ScrollEvent, window, cx| {
-                    let dy = f32::from(ev.delta.pixel_delta(window.line_height()).y);
+                    let dy = f32::from(
+                        ev.delta
+                            .pixel_delta(window.line_height(), window.viewport_size())
+                            .y,
+                    );
                     if dy != 0. {
                         cx.stop_propagation();
                         s.move_lit(if dy < 0. { 1 } else { -1 }, cx);

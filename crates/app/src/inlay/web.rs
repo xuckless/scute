@@ -121,7 +121,7 @@ pub fn draw(
         *page = match NativeObject::new(WebSession::new(url), window, cx) {
             Ok(s) => {
                 let pane = pane.clone();
-                s.on_event(move |e, cx| {
+                s.on_event(move |_, e, cx| {
                     let what = match e {
                         WebSessionEvent::LoadingFailed(why) => Do::Fail(why.to_string()),
                         // A load ended: the first one opens the page, later ones are followed links.
