@@ -2564,16 +2564,23 @@ impl EntityInputHandler for TermPane {
         cx.notify()
     }
 
+    /// Only while the terminal has the keys: the panel beside it lends it its text input, and an input method that is
+    /// asked first there would take the panel's own keys.
+    fn accepts_text_input(&self, window: &mut Window, _: &mut Context<Self>) -> bool {
+        self.focus.is_focused(window)
+    }
+
     /// Text the input method committed: typed, as the program hears typing.
     fn replace_text_in_range(
         &mut self,
         _: Option<std::ops::Range<usize>>,
         text: &str,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.preedit = None;
         if !text.is_empty() {
+            self.typed_in_panel(window, cx);
             let _ = self.term.scroll_to_bottom();
             let _ = self.term.clear_selection();
             self.send(cx, Input::Bytes(text.as_bytes().to_vec()));
