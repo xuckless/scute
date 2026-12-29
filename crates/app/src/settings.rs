@@ -1930,7 +1930,7 @@ fn add_item(s: &mut Settings, cx: &mut Context<Settings>, path: &str) {
     let Some(Value::Array(items)) = live::value(cx, path).0.cloned() else {
         return;
     };
-    let new = items.last().cloned().map_or(json!(""), renamed);
+    let new = (items.last().cloned()).map_or(json!(""), |v| renamed(v, &items));
     s.change(path, &join(path, &items.len().to_string()), new, cx)
 }
 
@@ -1944,14 +1944,17 @@ fn duplicate(s: &mut Settings, cx: &mut Context<Settings>, path: &str) {
     let Some(item) = i.parse::<usize>().ok().and_then(|i| items.get(i).cloned()) else {
         return;
     };
-    items.push(renamed(item));
+    items.push(renamed(item, &items));
     s.change(parent, parent, Value::Array(items), cx)
 }
 
-/// A copy of an item, its `name` (if it has one) marked as a copy.
-fn renamed(mut v: Value) -> Value {
+/// A copy of an item, its `name` (if it has one) marked as a copy no other item has: themes are told apart by name.
+fn renamed(mut v: Value, items: &[Value]) -> Value {
     if let Some(Value::String(n)) = v.get_mut("name") {
         n.push_str(" copy");
+        while items.iter().any(|t| t["name"] == n.as_str()) {
+            n.push_str(" copy");
+        }
     }
     v
 }
