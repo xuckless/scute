@@ -77,10 +77,20 @@ pub fn panel<T: Clone + 'static>(
     pick: impl Fn(T, &mut Window, &mut App) + 'static,
     close: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let m = &look.ui.menu;
-    let g = |n: f32| look.g(n);
     let body = list(id, look, rows, Rc::new(pick));
-    let hang = anchored().snap_to_window_with_margin(g(m.margin));
+    float(id, look, body, place, close)
+}
+
+/// Anything that floats over the window until it is answered or pressed away from: a menu's panel, a question. `close`
+/// runs on a press outside it.
+pub fn float(
+    id: &'static str,
+    look: &Look,
+    body: AnyElement,
+    place: Place,
+    close: impl Fn(&mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let hang = anchored().snap_to_window_with_margin(look.g(look.ui.menu.margin));
     let hang = match place {
         Place::Hang(corner) => hang.anchor(corner),
         Place::At(at) => hang.position(at),

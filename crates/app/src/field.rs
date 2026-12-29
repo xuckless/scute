@@ -3,6 +3,7 @@
 //! input handler. The editing follows GPUI's own input example; the drawing is ours.
 
 use crate::look::{Look, hsla};
+use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
     App, Bounds, ClipboardItem, ClipboardKind, Context, CornerShape, CursorStyle, Element,
     ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
@@ -77,12 +78,24 @@ const KEYS: &[(&str, bool, Option<bool>, Do)] = &[
     ("escape", false, Some(false), Do::Cancel),
 ];
 
+/// What a field is drawn on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Ground {
+    /// A well of its own.
+    Well,
+    /// Whatever holds it, which is a well already.
+    Bare,
+    /// The same, with its words in the middle, as a number sits in its well.
+    Middle,
+}
+
 /// A one-line text field.
 pub struct Field {
     pub focus: FocusHandle,
     text: String,
     placeholder: SharedString,
     look: Look,
+    pub ground: Ground,
     /// The selection in bytes; the caret is its end, or its start when `reversed`.
     sel: Range<usize>,
     reversed: bool,
@@ -116,6 +129,7 @@ impl Field {
             text: text.to_owned(),
             placeholder: placeholder.to_owned().into(),
             look,
+            ground: Ground::Well,
             sel: text.len()..text.len(),
             reversed: false,
             marked: None,
@@ -144,6 +158,13 @@ impl Field {
         self.undo.clear();
         self.redo.clear();
         self.typing = false;
+        cx.notify()
+    }
+
+    /// Every word picked, so the first letter typed takes their place.
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.sel = 0..self.text.len();
+        self.reversed = false;
         cx.notify()
     }
 
@@ -601,6 +622,10 @@ impl Element for Words {
             .min(caret)
             .min((line.width() - room + f.look.px(2.)).max(px(0.)))
             .max(px(0.));
+        let scroll = match f.ground {
+            Ground::Middle if line.width() < room => (line.width() - room) / 2.,
+            Ground::Well | Ground::Bare | Ground::Middle => scroll,
+        };
         self.0.update(cx, |f, _| f.scroll = scroll);
         Some(line)
     }
@@ -648,7 +673,7 @@ impl Element for Words {
             log::warn!("field: {e:?}");
         }
         if focused && sel.is_empty() {
-            let at = if empty { bounds.left() } else { x(caret) };
+            let at = if empty { origin.x } else { x(caret) };
             window.paint_quad(fill(
                 Bounds::new(point(at, bounds.top()), size(unit, bounds.size.height)),
                 hsla(r.accent),
@@ -671,13 +696,17 @@ impl Render for Field {
             .key_context("Field")
             .track_focus(&self.focus)
             .h(g(7.))
-            .px(g(2.))
             .flex()
             .items_center()
             .overflow_hidden()
-            .rounded(g(2.))
-            .corner_shape(CornerShape::Continuous)
-            .bg(hsla(r.well))
+            .map(|d| match self.ground {
+                Ground::Well => d
+                    .px(g(2.))
+                    .rounded(g(2.))
+                    .corner_shape(CornerShape::Continuous)
+                    .bg(hsla(r.well)),
+                Ground::Bare | Ground::Middle => d,
+            })
             .font_family(SharedString::from(look.ui.kind.text.clone()))
             .text_size(look.text())
             .text_color(hsla(r.ink))
