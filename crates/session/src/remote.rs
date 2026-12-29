@@ -145,15 +145,17 @@ impl Remote {
             .ok_or_else(|| Error::Protocol("the split has no block".into()))
     }
 
-    /// A new Rex window (our tab) with one shell in this block's session.
-    pub async fn new_window(&self, cwd: Option<&Path>) -> Result<(), Error> {
-        self.link
+    /// A new Rex window (our tab) with one shell in this block's session: the session, the shell's block, and the
+    /// session's view with it.
+    pub async fn new_window(&self, cwd: Option<&Path>) -> Result<(String, String, Value), Error> {
+        let of = json!(self.at.session);
+        let made = (self.link)
             .call(
                 "session.new_window",
-                json!({"session_id": self.at.session, "layout": shell(cwd)}),
+                json!({"session_id": of, "layout": shell(cwd)}),
             )
-            .await
-            .map(drop)
+            .await?;
+        self.link.with_view(&of, &made["block_ids"][0]).await
     }
 
     /// Ends the block's shell and everything in it: killed outright on this machine, closed by Rex on another (its

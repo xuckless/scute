@@ -130,17 +130,7 @@ impl Scute {
                 .spawn_in(window, async move |this, cx| {
                     let back = link.undo_close().await;
                     let _ = this.update_in(cx, |s, window, cx| match back {
-                        Ok((session, block, view)) => {
-                            s.follow(link.socket(), &session, &view, window, cx);
-                            let on = |p: &Entity<TermPane>| {
-                                p.read(cx).at() == Some((session.as_str(), block.as_str()))
-                            };
-                            if let Some(i) =
-                                (s.tabs.iter()).position(|t| t.root.panes().iter().any(on))
-                            {
-                                s.select(i, window, cx)
-                            }
-                        }
+                        Ok(back) => s.go_to_block(&link, back, window, cx),
                         // Rex let it go already.
                         Err(e) => {
                             log::info!("Rex: {e}");

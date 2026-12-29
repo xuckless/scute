@@ -306,10 +306,18 @@ impl Link {
     /// the block to show, and the session's view with it. An error when there is none any more.
     pub async fn undo_close(&self) -> Result<(String, String, Value), Error> {
         let back = self.call("client.undo_close", json!({})).await?;
-        let word = |k: &str| back[k].as_str().unwrap_or_default().to_owned();
-        let session = word("session_id");
+        self.with_view(&back["session_id"], &back["block_id"]).await
+    }
+
+    /// A block Rex just named, with its session and the session's view.
+    pub(crate) async fn with_view(
+        &self,
+        session: &Value,
+        block: &Value,
+    ) -> Result<(String, String, Value), Error> {
+        let word = |v: &Value| v.as_str().unwrap_or_default().to_owned();
         let view = (self.call("session.view", json!({"session_id": session}))).await?;
-        Ok((session, word("block_id"), view))
+        Ok((word(session), word(block), view))
     }
 
     /// Makes a call nobody waits for, in the order asked; a failure is logged.

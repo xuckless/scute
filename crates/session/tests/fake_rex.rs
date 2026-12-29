@@ -4,7 +4,9 @@
 #![cfg(unix)]
 
 use futures_util::{SinkExt, StreamExt};
-use scute_session::{Backend, Input, Link, LinkState, On, Output, Tuning, open, open_first};
+use scute_session::{
+    Backend, Input, Killed, Link, LinkState, On, Output, Tuning, open, open_first,
+};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -59,6 +61,8 @@ struct Fake {
     fresh: bool,
     /// How long a later connection's welcome waits.
     slow_welcome: Duration,
+    /// The process id of its block's shell.
+    shell: Option<u32>,
 }
 
 /// A fake Rex at `socket`.
@@ -145,8 +149,16 @@ async fn control(
         ),
         ("session.view", json!({"revision": 3, "windows": []})),
         (
+            "session.new_window",
+            json!({"window_id": "w2", "block_ids": ["block:2"], "revision": 3}),
+        ),
+        (
             "data.connect",
             json!({"ticket": "AAECAwQFBgcICQoLDA0ODw", "expires_in_ms": 60000}),
+        ),
+        (
+            "com.superlogical.terminal.process",
+            json!({"child": {"pid": fake.shell}}),
         ),
     ];
     while let Some(Ok(Message::Text(t))) = ws.next().await {
@@ -520,4 +532,62 @@ fn a_fresh_shell_starts_in_its_folder() {
         );
         let _ = std::fs::remove_file(path);
     }
+}
+
+/// A pane's shell is ended from an executor that isn't Tokio's, as the window's is.
+#[test]
+fn a_shell_ends_from_any_executor() {
+    let mut shell = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .expect("sleep");
+    let path = socket("kill");
+    let fake = Fake {
+        shell: Some(shell.id()),
+        ..Fake::default()
+    };
+    serve(path.clone(), fake);
+    // SAFETY: only `std::env` reads the environment in this program, and it locks against this.
+    unsafe { std::env::set_var("REX_SERVER", &path) };
+    let backend = Backend::Rex {
+        socket: path.clone(),
+        label: "lane-rex-fake".into(),
+        on: On::Focused,
+        tuning: tuning(),
+    };
+    let pane = open(&backend, 80, 24).expect("open");
+    let remote = pane.remote.clone().expect("a Rex pane");
+    let mut ending = std::pin::pin!(remote.kill());
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    let killed = loop {
+        match ending.as_mut().poll(&mut cx) {
+            std::task::Poll::Ready(killed) => break killed,
+            std::task::Poll::Pending => std::thread::sleep(Duration::from_millis(5)),
+        }
+    };
+    assert_eq!(killed, Killed::Closed);
+    assert!(!shell.wait().expect("wait").success(), "it was killed");
+    let _ = std::fs::remove_file(path);
+}
+
+/// A new window's answer names the block to show, and carries the view it is laid out from.
+#[test]
+fn a_new_window_says_what_to_show() {
+    let path = socket("window");
+    serve(path.clone(), Fake::default());
+    let backend = Backend::Rex {
+        socket: path.clone(),
+        label: "lane-rex-fake".into(),
+        on: On::Focused,
+        tuning: tuning(),
+    };
+    let pane = open(&backend, 80, 24).expect("open");
+    let remote = pane.remote.clone().expect("a Rex pane");
+    let (session, block, view) = tokio::runtime::Runtime::new()
+        .expect("runtime")
+        .block_on(remote.new_window(None))
+        .expect("made");
+    assert_eq!((session, block), (remote.at.session, "block:2".into()));
+    assert_eq!(view["revision"], 3);
+    let _ = std::fs::remove_file(path);
 }

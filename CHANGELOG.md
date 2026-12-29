@@ -3,6 +3,18 @@
 All notable changes are here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [1.1.1] - 2026-12-28
+
+### Fixed
+
+- The scrollback kept only a few hundred rows, whatever `scroll.scrollback` said. It now keeps about that many (10,000
+  as shipped); `scroll.scrollbackBytes` at 0 is no limit in bytes.
+- A failed AppImage update deleted the folder the AppImage was in, with everything else in it.
+- Closing one pane of a Rex session on this machine quit Scute on a Mac, and did nothing on Linux.
+- A new tab in a Rex session opened whole was made but not shown, and typing went on in the old one.
+- A program that could not be ended was not always reported.
+- `install.sh` could be published with Windows line endings, which no shell reads.
+
 ## [1.1.0] - 2026-12-21
 
 ### Added
