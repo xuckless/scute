@@ -202,9 +202,19 @@ fn agents_set_up_and_come_out_in_a_scratch_home() {
         !home.join(".claude/skills/scute").exists()
             && !data.join("agents/claude-status.sh").exists()
     );
+    // Settings that can't be cleaned keep the hook they point at: nothing of ours is deleted under them.
+    setup_agents(&home, &data).expect("setup");
+    std::fs::write(&settings, "{ nope").expect("broken");
+    assert!(remove_agents(&home, &data).is_err());
+    assert!(
+        home.join(".claude/skills/scute").exists() && data.join("agents/claude-status.sh").exists()
+    );
+    std::fs::write(&settings, "{}").expect("mended");
+    remove_agents(&home, &data).expect("remove");
     // Settings we can't safely change stay byte for byte, and no hook is left behind.
     // (name, what is on disk)
-    let rows: [(&str, &[u8]); 5] = [
+    let rows: [(&str, &[u8]); 6] = [
+        ("not an object", b"[1]"),
         ("hooks is a string", br#"{"hooks": "mine"}"#),
         ("an event is not a list", br#"{"hooks": {"Stop": {}}}"#),
         ("not json", b"{ nope"),

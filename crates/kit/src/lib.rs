@@ -898,7 +898,8 @@ pub fn remove_agents(home: &Path, data: &Path) -> std::io::Result<()> {
     }
     let hook = data.join(HOOK_FILE);
     let command = hook_command(data);
-    let edited = edit_settings(home, |s| without_hooks(s, &command));
+    // Out of their settings first: a hook they still name must not lose its script.
+    edit_settings(home, |s| without_hooks(s, &command))?;
     for gone in [hook, home.join(CLAUDE_SKILL)] {
         match (gone.is_dir(), gone.exists()) {
             (true, _) => std::fs::remove_dir_all(gone)?,
@@ -906,7 +907,7 @@ pub fn remove_agents(home: &Path, data: &Path) -> std::io::Result<()> {
             _ => {}
         }
     }
-    edited
+    Ok(())
 }
 
 /// Reads Claude's settings (empty when missing), changes them, and writes them back only if they changed. A file that
