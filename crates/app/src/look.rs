@@ -186,7 +186,15 @@ impl Look {
             .theme(&design.ui.theme)
             .or(design.themes.first())
             .unwrap_or(&floor);
-        let Sizing { ui, grow, text } = sized(&design.ui, screen);
+        let Sizing { mut ui, grow, text } = sized(&design.ui, screen);
+        // `auto` is the system's own command key.
+        if ui.links.open == "auto" {
+            ui.links.open = if cfg!(target_os = "macos") {
+                "super".into()
+            } else {
+                "ctrl".into()
+            };
+        }
         Look {
             roles: t.roles(&design.ui.derive),
             light: t.is_light(&design.ui.derive),

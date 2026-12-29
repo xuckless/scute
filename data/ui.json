@@ -13,7 +13,7 @@
   "rex": {"backoffMs": [100, 250, 500, 1000, 2000, 5000], "attempts": 60, "resizeBatchMs": 25, "pingMs": 120000, "silenceMs": 400000, "connectMs": 3000, "pushTheme": false, "hosts": [], "words": {"filter": "Filter or create", "addHost": "Host, like user@host", "rename": "New name", "newHere": "New session", "start": "Start the Rex server", "missing": "Rex isn't installed, so sessions run here", "reaching": "Reaching", "renameRow": "Rename", "remove": "Remove", "end": "Delete"}},
   "scroll": {"scrollback": 10000, "scrollbackBytes": 0, "speed": 1, "smooth": true, "bar": true, "grab": 12, "settle": 25, "idle": 2000},
   "mouse": {"copyOnSelect": true, "middlePaste": true, "dropMenu": true, "takeBack": "shift", "wordBreaks": " \t'\"│`|:;,()[]{}<>$", "click": 500, "autoscroll": 15},
-  "links": {"open": "ctrl", "hover": "held", "schemes": ["https://", "http://", "file://", "ftp://", "ssh://", "mailto:"]},
+  "links": {"open": "auto", "hover": "held", "schemes": ["https://", "http://", "file://", "ftp://", "ssh://", "mailto:"]},
   "find": {"width": 280, "highlight": 0.3},
   "paste": {"askUnsafe": false},
   "pictures": {"memory": 320},
