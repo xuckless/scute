@@ -10,8 +10,6 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
-/// Width in cells when neither the command line nor `commands.json` says.
-const FALLBACK_COLS: u16 = 56;
 /// Width over height of a film or page whose command names no `aspect`.
 const FALLBACK_ASPECT: f32 = 16.0 / 9.0;
 /// The most bytes read from a file to list or print: a huge file, or one long line, never swells `scee`.
@@ -317,7 +315,10 @@ fn main() {
         emit(&mut out, plain.as_bytes());
         return;
     }
-    let cols = number(cmd, &argv, "cols").map_or(FALLBACK_COLS, |c| c as u16);
+    // Without `--cols` the app draws it `ui.json` `inlay.cols` wide, so the rows are counted for that width.
+    let cols = flag_in(&argv, "cols")
+        .and_then(|_| number(cmd, &argv, "cols"))
+        .map_or(store.design.ui.inlay.cols, |c| c as u16);
     let aspect = match cmd.aspect > 0.0 {
         true => cmd.aspect,
         false => FALLBACK_ASPECT,
