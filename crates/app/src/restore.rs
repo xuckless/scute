@@ -111,7 +111,13 @@ impl State {
 /// A folder as shown (`~/src`) to one a shell can start in.
 pub fn real(folder: &str) -> PathBuf {
     match folder.strip_prefix('~') {
-        Some(tail) => PathBuf::from(std::env::var("HOME").unwrap_or_default() + tail),
+        Some(tail) => {
+            let mut home = scute_config::store::home_dir()
+                .unwrap_or_default()
+                .into_os_string();
+            home.push(tail);
+            PathBuf::from(home)
+        }
         None => PathBuf::from(folder),
     }
 }

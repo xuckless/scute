@@ -317,6 +317,26 @@ const MENU: &[(&str, &str, &str)] = &[
     ("Next theme", "theme", "contrast"),
 ];
 
+/// `%XX` back to the byte it stands for; a `%` that starts none stays as it is.
+fn unescape(path: &str) -> String {
+    let mut parts = path.split('%');
+    let mut out = parts.next().unwrap_or_default().as_bytes().to_vec();
+    for part in parts {
+        let byte = part.get(..2).and_then(|h| u8::from_str_radix(h, 16).ok());
+        match byte {
+            Some(b) => {
+                out.push(b);
+                out.extend_from_slice(&part.as_bytes()[2..]);
+            }
+            None => {
+                out.push(b'%');
+                out.extend_from_slice(part.as_bytes());
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// A file an editor can show: no NUL in its first bytes.
 fn is_text(path: &std::path::Path) -> bool {
     let mut head = [0; 1024];
@@ -648,10 +668,22 @@ impl TermPane {
             .map_or((String::new(), rest.to_owned()), |(h, p)| {
                 (h.to_owned(), format!("/{p}"))
             });
-        let path = path.replace("%20", " ");
-        let home = std::env::var("HOME").unwrap_or_default();
-        let path = match path.strip_prefix(&home) {
-            Some(tail) if !home.is_empty() => format!("~{tail}"),
+        // A file address percent-encodes every byte a path may hold that an address may not.
+        let path = match url.starts_with("file://") {
+            true => unescape(&path),
+            false => path,
+        };
+        // A Windows drive comes as `/C:/...`; the slash before it is the address's, not the path's.
+        let path = match path.as_bytes() {
+            [b'/', _, b':', ..] if cfg!(windows) => path[1..].to_owned(),
+            _ => path,
+        };
+        // `~` stands for home itself and what is in it, never a neighbour whose name only starts alike.
+        let home = scute_config::store::home_dir().unwrap_or_default();
+        let path = match path.strip_prefix(&*home.to_string_lossy()) {
+            Some(tail) if !home.as_os_str().is_empty() && (tail.is_empty() || tail.starts_with('/')) => {
+                format!("~{tail}")
+            }
             _ => path,
         };
         (host, path)
@@ -1187,12 +1219,9 @@ impl TermPane {
         if link.contains("://") && !link.starts_with("file://") || self.via() == "rex" {
             return None;
         }
-        let home = std::env::var("HOME").unwrap_or_default();
-        let (_, pwd) = self.whereabouts();
-        let pwd = pwd.replacen('~', &home, 1);
-        Some(match path.strip_prefix("~/") {
-            Some(rest) => std::path::Path::new(&home).join(rest),
-            None => std::path::Path::new(&pwd).join(path),
+        Some(match path.starts_with("~/") {
+            true => crate::restore::real(path),
+            false => crate::restore::real(&self.whereabouts().1).join(path),
         })
     }
 
