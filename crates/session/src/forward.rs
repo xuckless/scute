@@ -2,6 +2,7 @@
 //! The forwards are owned here, so none is orphaned, zombied or left behind when the app ends.
 
 use crate::Error;
+use crate::rex::socket_path;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -137,8 +138,8 @@ fn private_dir() -> Result<PathBuf, Error> {
 /// the system ssh, which forwards a socket of ours (in `private_dir`) to the host's own server
 /// socket for as long as the app runs. Tailscale and TCP endpoints aren't reached yet.
 pub fn reach(endpoint: &str, wait_ms: u64) -> Result<PathBuf, Error> {
-    if let Some(path) = endpoint.strip_prefix("unix://") {
-        return Ok(PathBuf::from(path));
+    if endpoint.starts_with("unix://") {
+        return Ok(socket_path(endpoint));
     }
     let Some(host) = endpoint.strip_prefix("ssh://") else {
         return Err(Error::Unreachable(format!("can't reach {endpoint} yet")));
@@ -157,10 +158,10 @@ pub fn reach(endpoint: &str, wait_ms: u64) -> Result<PathBuf, Error> {
             .unwrap_or("ssh failed");
         return Err(Error::Unreachable(why.trim().to_owned()));
     }
-    let remote = String::from_utf8_lossy(&remote.stdout)
-        .trim_start_matches("unix://")
-        .to_owned();
-    if remote.is_empty() || !remote.starts_with('/') {
+    let remote = socket_path(&String::from_utf8_lossy(&remote.stdout))
+        .to_string_lossy()
+        .into_owned();
+    if !remote.starts_with('/') {
         return Err(Error::Unreachable(format!("no Rex found on {host}")));
     }
     let dir = private_dir()?;

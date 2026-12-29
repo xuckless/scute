@@ -40,7 +40,7 @@ pub fn default_socket() -> Option<PathBuf> {
         return None;
     }
     if let Ok(s) = std::env::var("REX_SERVER") {
-        return Some(PathBuf::from(s.trim_start_matches("unix://")));
+        return Some(socket_path(&s));
     }
     let base = if cfg!(target_os = "macos") {
         scute_config::store::home_dir()?.join("Library/Application Support")
@@ -48,6 +48,19 @@ pub fn default_socket() -> Option<PathBuf> {
         runtime_dir()?
     };
     Some(base.join("rex/server.sock"))
+}
+
+/// The path in a server's address. `unix://` addresses are percent-encoded: on a Mac, Rex's own `REX_SERVER` spells
+/// "Application Support" with `%20`. A path without the scheme is taken as it is.
+pub(crate) fn socket_path(address: &str) -> PathBuf {
+    let Some(path) = address.strip_prefix("unix://") else {
+        return PathBuf::from(address);
+    };
+    PathBuf::from(
+        percent_encoding::percent_decode_str(path)
+            .decode_utf8_lossy()
+            .into_owned(),
+    )
 }
 
 /// `$XDG_RUNTIME_DIR`; set but empty counts as unset, or paths under it would be relative to where we were started.
