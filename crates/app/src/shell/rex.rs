@@ -4,7 +4,7 @@
 use super::{ACTIONS, Ask, Axis, Over, Pick, RexSession, Scute, Split, Tab, on_block, session_of};
 use crate::field::{Field, FieldEvent};
 use crate::live;
-use crate::pane::TermPane;
+use crate::pane::{Reach, TermPane};
 use parallax::gpui::{
     AnyWindowHandle, App, AppContext, AsyncApp, AsyncWindowContext, Context, Entity, WeakEntity,
     Window,
@@ -449,9 +449,12 @@ impl Scute {
         }
         // Rex says which pane has the focus: the keys go there with it, when they were in this tab.
         if let Some(t) = self.tabs.get(self.active)
-            && (t.root.panes().iter()).any(|p| p.read(cx).focus.is_focused(window))
+            && (t.root.panes().iter()).any(|p| p.read(cx).has_focus(window, cx))
         {
-            window.focus(&t.focused.read(cx).focus.clone(), cx)
+            for p in t.root.panes().iter().filter(|p| **p != t.focused) {
+                p.update(cx, |p, cx| p.reach(Reach::Elsewhere, cx));
+            }
+            window.focus(&t.focused.read(cx).hears(), cx)
         }
         // A window closed elsewhere takes what was open about its tab.
         self.forget_tabs();

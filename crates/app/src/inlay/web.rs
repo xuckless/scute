@@ -1,12 +1,13 @@
 //! Web pages (WPE WebKit here) and PDF documents (PDFium), each a native view behind its click. A missing engine
 //! leaves the placeholder saying what to install, with a way out: the browser, or the system's own viewer.
-//! The page has the keys once clicked; Ctrl+Shift+Esc (the pane's) gives them back.
+//! The page has the keys while it has the focus; `keys.releaseKeys` gives them back.
 
-use super::{Do, Source, button, source, tell};
+use super::{Do, Source, button, rounded, source, tell};
 use crate::look::{Look, hsla};
 use crate::pane::TermPane;
 use parallax::gpui::{
-    AnyElement, App, IntoElement, ParentElement, SharedString, Styled, WeakEntity, Window, div, px,
+    AnyElement, App, CornerShape, Corners, IntoElement, ParentElement, Pixels, SharedString,
+    Styled, WeakEntity, Window, div, px,
 };
 use parallax_inlay::{Inlay, NativeObject};
 use parallax_inlay_pdf::{PdfView, PdfViewEvent};
@@ -28,8 +29,29 @@ pub enum Web {
 
 /// A document: shown by its native view (made by the draw itself), or failed and why.
 pub enum Pdf {
-    Showing,
+    /// How many pages it has, once it said.
+    Showing(Option<u32>),
     Failed(String),
+}
+
+/// Which page to turn to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Turn {
+    By(i32),
+    First,
+    Last,
+}
+
+impl Turn {
+    /// The page after it, from 1; in a document of `pages`, once that is known.
+    pub fn from(self, page: u32, pages: Option<u32>) -> u32 {
+        match self {
+            Turn::By(by) => page.saturating_add_signed(by),
+            Turn::First => 1,
+            Turn::Last => pages.unwrap_or(page),
+        }
+        .clamp(1, pages.unwrap_or(u32::MAX).max(1))
+    }
 }
 
 /// What an engine says when it isn't there at all, lowercased: such a failure reads as the install hint instead.
@@ -103,10 +125,12 @@ fn way_out(show: &Show, id: u64, look: &Look) -> Option<AnyElement> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn draw(
     page: &mut Web,
     show: &Show,
     id: u64,
+    corners: Corners<Pixels>,
     look: &Look,
     pane: &WeakEntity<TermPane>,
     window: &mut Window,
@@ -147,7 +171,8 @@ pub fn draw(
                 out,
             ))
             .background_color(hsla(look.roles.well))
-            .corner_radii(px(look.ui.inlay.radius))
+            .corner_radii(corners)
+            .corner_shape(CornerShape::Continuous)
             .size_full()
             .into_any_element(),
         Web::Failed(failed) => stand_in(failed, look, out),
@@ -160,6 +185,7 @@ pub fn pdf(
     page: &Pdf,
     show: &Show,
     id: u64,
+    corners: Corners<Pixels>,
     look: &Look,
     pane: &WeakEntity<TermPane>,
 ) -> AnyElement {
@@ -172,13 +198,13 @@ pub fn pdf(
             glyph,
             "Turn the page",
             look,
-            tell(pane, id, Do::Page(by)),
+            tell(pane, id, Do::Page(Turn::By(by))),
         )
     };
     let r = &look.roles;
     let view = match page {
         Pdf::Failed(why) => stand_in(why, look, way_out(show, id, look)),
-        Pdf::Showing => {
+        Pdf::Showing(_) => {
             let pane = pane.clone();
             Inlay::new(
                 ("pdf", id),
@@ -191,10 +217,14 @@ pub fn pdf(
             ))
             .background_color(hsla(r.well))
             .on_event(move |e, _, cx| {
-                if let PdfViewEvent::LoadingFailed(why) = e {
-                    let why = Do::Fail(why.to_string());
-                    let _ = pane.update(cx, |p, cx| p.inlay(id, why, cx));
-                }
+                let what = match e {
+                    PdfViewEvent::LoadingFailed(why) => Do::Fail(why.to_string()),
+                    PdfViewEvent::DocumentOpened(pages) => {
+                        Do::Pages(u32::try_from(*pages).unwrap_or(0))
+                    }
+                    _ => return,
+                };
+                let _ = pane.update(cx, |p, cx| p.inlay(id, what, cx));
             })
             .size_full()
             .into_any_element()
@@ -206,26 +236,57 @@ pub fn pdf(
         .flex_col()
         .child(div().flex_1().min_h_0().child(view))
         .child(
-            div()
-                .h(px(look.ui.inlay.bar))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(look.ui.inlay.gap))
-                .backdrop(look.milk(look.ui.inlay.frost))
-                .text_size(px(look.ui.kind.size - 1.))
-                .text_color(hsla(r.ink2))
-                .child(turn(-1, "chevron-left"))
-                .child(SharedString::from(shown.to_string()))
-                .child(turn(1, "chevron-right")),
+            rounded(
+                div(),
+                Corners {
+                    top_left: px(0.),
+                    top_right: px(0.),
+                    ..corners
+                },
+            )
+            .h(px(look.ui.inlay.bar))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(look.ui.inlay.gap))
+            .backdrop(look.milk(look.ui.inlay.frost))
+            .text_size(px(look.ui.kind.size - 1.))
+            .text_color(hsla(r.ink2))
+            .child(turn(-1, "chevron-left"))
+            .child(SharedString::from(shown.to_string()))
+            .child(turn(1, "chevron-right")),
         )
         .into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::file_url;
+    use super::{Turn, file_url};
+
+    #[test]
+    fn a_page_turns_within_its_document() {
+        // what is asked, the page, how many there are, the page after it
+        let rows = [
+            (Turn::By(1), 1, Some(5), 2),
+            (Turn::By(-1), 3, Some(5), 2),
+            (Turn::By(1), 5, Some(5), 5),
+            (Turn::By(-1), 1, Some(5), 1),
+            (Turn::By(1), 5, None, 6),
+            (Turn::First, 4, Some(5), 1),
+            (Turn::First, 4, None, 1),
+            (Turn::Last, 2, Some(5), 5),
+            (Turn::Last, 2, None, 2),
+            (Turn::By(1), 1, Some(0), 1),
+        ];
+        for (turn, page, pages, want) in rows {
+            assert_eq!(
+                turn.from(page, pages),
+                want,
+                "{turn:?} from {page} of {pages:?}"
+            );
+        }
+    }
 
     #[test]
     fn a_local_page_is_a_url_by_its_table() {

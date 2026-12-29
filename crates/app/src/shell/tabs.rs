@@ -11,7 +11,7 @@ use crate::look::{caps, pressed};
 use crate::menu::{Place, Row};
 use crate::notify::{choices, tell};
 use crate::palette::{Step, rank, type_into};
-use crate::pane::{Opening, PaneEvent, TermPane};
+use crate::pane::{Keys, Opening, PaneEvent, TermPane};
 use crate::programs::glyph;
 use crate::restore::{Saved, SavedTab, State, real};
 use parallax::gpui::WindowBounds;
@@ -664,26 +664,22 @@ impl Scute {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(at) = self.focused(window, cx) else {
+        let Some(at) = self.stop(window, cx) else {
             return;
         };
         let spots = self.spots.borrow();
-        let centre = |p: &Entity<TermPane>| {
-            spots
-                .get(&Spot::Pane(p.entity_id()))
-                .map(|[x, y, w, h]| (x + w / 2., y + h / 2.))
+        let centre = |(p, keys): &(Entity<TermPane>, Keys)| {
+            let spot = match keys {
+                Keys::Terminal => Spot::Pane(p.entity_id()),
+                Keys::Panel => Spot::Panel(p.entity_id()),
+            };
+            (spots.get(&spot)).map(|[x, y, w, h]| (x + w / 2., y + h / 2.))
         };
         let Some((cx0, cy0)) = centre(&at) else {
             return;
         };
-        let panes = self
-            .tabs
-            .get(self.active)
-            .map(|t| t.root.panes())
-            .unwrap_or_default();
-        let best = panes
-            .into_iter()
-            .filter(|p| *p != at)
+        let best = (self.stops(cx).into_iter())
+            .filter(|s| *s != at)
             .filter_map(|p| {
                 let (x, y) = centre(&p)?;
                 let (ax, ay) = (x - cx0, y - cy0);
@@ -693,8 +689,8 @@ impl Scute {
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, p)| p);
         drop(spots);
-        if let Some(p) = best {
-            self.focus_pane(p, window, cx);
+        if let Some((pane, keys)) = best {
+            self.give(pane, keys, window, cx);
         }
     }
 

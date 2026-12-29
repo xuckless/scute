@@ -1,10 +1,10 @@
 //! A picture: png, jpg, webp, gif (moving), svg, bmp and whatever else GPUI's decoders read. `--light`, `--warmth`
 //! and `--colour` grade it with washes over it, so the file is never touched.
 
-use crate::look::{Look, hsla};
+use crate::look::hsla;
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
-    AnyElement, IntoElement, ObjectFit, ParentElement, Styled, StyledImage, div, img,
+    AnyElement, IntoElement, ObjectFit, ParentElement, Styled, StyledImage, div, img, relative,
 };
 use scute_config::scee::Show;
 use std::path::PathBuf;
@@ -17,7 +17,54 @@ const GRADES: &[(&str, f32, Wash, Wash)] = &[
     ("warmth", 50., |r| r.yellow, |r| r.blue),
 ];
 
-pub fn draw(show: &Show, look: &Look) -> AnyElement {
+/// How a picture is looked at: how many times the size that fits, and the share of what hangs over that is off to the
+/// left and the top (0..1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    zoom: f32,
+    at: [f32; 2],
+}
+
+/// The size that fits, in the middle.
+pub const FITS: View = View {
+    zoom: 1.,
+    at: [0.5; 2],
+};
+
+/// What a key does to the `View`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Look {
+    /// This many times closer.
+    Zoom(f32),
+    Fit,
+    /// By this share of the frame, right and down.
+    Pan(f32, f32),
+}
+
+impl View {
+    /// The view after `look`, never closer than `most` times the size that fits nor smaller than it. A picture that
+    /// fits has nowhere to pan.
+    pub fn after(self, look: Look, most: f32) -> View {
+        match look {
+            Look::Fit => FITS,
+            Look::Zoom(by) => View {
+                zoom: (self.zoom * by).clamp(1., most.max(1.)),
+                ..self
+            },
+            Look::Pan(..) if self.zoom <= 1. => FITS,
+            Look::Pan(x, y) => View {
+                at: [
+                    self.at[0] + x / (self.zoom - 1.),
+                    self.at[1] + y / (self.zoom - 1.),
+                ]
+                .map(|a| a.clamp(0., 1.)),
+                ..self
+            },
+        }
+    }
+}
+
+pub fn draw(show: &Show, view: View, look: &crate::look::Look) -> AnyElement {
     let source = match show.src.contains("://") {
         true => img(show.src.clone()),
         false => img(PathBuf::from(&show.src)),
@@ -49,11 +96,57 @@ pub fn draw(show: &Show, look: &Look) -> AnyElement {
             // Out of the flow: in it, the picture's own shape would set its height, past a split's.
             source
                 .absolute()
-                .inset_0()
-                .size_full()
+                .left(relative(view.at[0] * (1. - view.zoom)))
+                .top(relative(view.at[1] * (1. - view.zoom)))
+                .size(relative(view.zoom))
                 .object_fit(ObjectFit::Contain)
                 .when(amount("colour") <= -100., |i| i.grayscale(true)),
         )
         .children(washes)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_is_looked_at_by_its_table() {
+        let view = |zoom, x, y| View { zoom, at: [x, y] };
+        // name, the view, what is done, the view after it
+        let rows = [
+            ("closer", FITS, Look::Zoom(2.), view(2., 0.5, 0.5)),
+            (
+                "closest",
+                view(6., 0.5, 0.5),
+                Look::Zoom(2.),
+                view(8., 0.5, 0.5),
+            ),
+            ("wider", view(4., 0., 1.), Look::Zoom(0.5), view(2., 0., 1.)),
+            ("widest", FITS, Look::Zoom(0.5), FITS),
+            ("fit", view(4., 0., 1.), Look::Fit, FITS),
+            (
+                "pan right",
+                view(2., 0.5, 0.5),
+                Look::Pan(0.25, 0.),
+                view(2., 0.75, 0.5),
+            ),
+            (
+                "pan up",
+                view(3., 0.5, 0.5),
+                Look::Pan(0., -0.5),
+                view(3., 0.5, 0.25),
+            ),
+            (
+                "pan to the edge",
+                view(2., 0.9, 0.5),
+                Look::Pan(0.25, 0.),
+                view(2., 1., 0.5),
+            ),
+            ("nowhere to pan", FITS, Look::Pan(0.25, 0.25), FITS),
+        ];
+        for (name, from, look, want) in rows {
+            assert_eq!(from.after(look, 8.), want, "{name}");
+        }
+    }
 }

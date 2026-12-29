@@ -508,7 +508,7 @@ pub struct Settings {
 impl EventEmitter<SettingsEvent> for Settings {}
 
 /// Key names that are only modifiers: held, not a chord yet.
-const MODIFIERS: &[&str] = &[
+pub(crate) const MODIFIERS: &[&str] = &[
     "shift", "control", "ctrl", "alt", "platform", "super", "cmd", "function", "fn",
 ];
 
@@ -873,10 +873,24 @@ impl Settings {
                 let chord = crate::look::pressed(k);
                 let platform = Platform::current();
                 let (chords, _) = live::design(cx).ui.chords(platform);
+                // Of the actions with this chord, those that work where the one being bound does.
+                let bound = match &self.mode {
+                    Mode::Record { action, .. } => Some(action),
+                    Mode::Idle
+                    | Mode::Edit { .. }
+                    | Mode::AddKey { .. }
+                    | Mode::Import(_)
+                    | Mode::Choice(_)
+                    | Mode::Colour { .. }
+                    | Mode::Bezier(_)
+                    | Mode::Scrub { .. }
+                    | Mode::FindKey => None,
+                };
                 let owners = chords
                     .into_iter()
                     .filter(|(_, c)| *c == chord)
                     .map(|(name, _)| name)
+                    .filter(|name| bound.is_none_or(|b| crate::shell::clash(b, name)))
                     .collect();
                 Event::Chord {
                     spec: chord.spec(platform),

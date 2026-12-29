@@ -110,6 +110,9 @@ A picture or film is shown by its extension; any other web address is a page. `s
 sequence (and with `--in line` blank rows for it to sit in), so it is safe to run anywhere. It is small and has no
 window code, so it also runs on the hosts you log in to.
 
+Click the split and it takes the keyboard: space plays a film, the arrows skip, a page gets all you type. Escape gives
+the keys back to the terminal (in a page, `releaseKeys`). [Keys](#keys) has them all.
+
 ## Your shell
 
 Scute marks prompts (OSC 133) for zsh, bash, fish and nushell through its own startup files, and never edits your
@@ -232,6 +235,44 @@ table below is made by `scripts/keys-table.py` from that file.
 | mod+shift+pageup | Move tab left |
 | mod+shift+pagedown | Move tab right |
 | mod+shift+u | Mark as unread |
+| escape | Panel: give the keys back to the terminal |
+| space, k | Film and sound: play or pause |
+| left, j | Film and sound: skip back |
+| right, l | Film and sound: skip ahead |
+| shift+left | Film and sound: skip back a little |
+| shift+right | Film and sound: skip ahead a little |
+| up | Film and sound: louder |
+| down | Film and sound: quieter |
+| m | Film and sound: sound off or on |
+| home | Film and sound: to the start |
+| end | Film and sound: to the end |
+| 0 | Film and sound: to 0 % |
+| 1 | Film and sound: to 10 % |
+| 2 | Film and sound: to 20 % |
+| 3 | Film and sound: to 30 % |
+| 4 | Film and sound: to 40 % |
+| 5 | Film and sound: to 50 % |
+| 6 | Film and sound: to 60 % |
+| 7 | Film and sound: to 70 % |
+| 8 | Film and sound: to 80 % |
+| 9 | Film and sound: to 90 % |
+| =, shift+= | Picture: closer |
+| - | Picture: further away |
+| 0 | Picture: fit |
+| left | Picture: move left |
+| right | Picture: move right |
+| up | Picture: move up |
+| down | Picture: move down |
+| right, down, pagedown | Document: next page |
+| left, up, pageup | Document: previous page |
+| home | Document: first page |
+| end | Document: last page |
+| up | Table and text: scroll up |
+| down | Table and text: scroll down |
+| pageup | Table and text: page up |
+| pagedown | Table and text: page down |
+| home | Table and text: to the top |
+| end | Table and text: to the bottom |
 <!-- keys:end -->
 
 ## Trust

@@ -7,8 +7,8 @@ use crate::look::{Look, hsla};
 use crate::pane::TermPane;
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, WeakEntity, div, px, relative,
+    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, WeakEntity, div, px, relative,
 };
 use parallax::icons::icon;
 use parallax_charts::LineChart;
@@ -84,6 +84,7 @@ pub fn draw(
     t: &Table,
     show: &Show,
     id: u64,
+    scroll: &ScrollHandle,
     look: &Look,
     pane: &WeakEntity<TermPane>,
 ) -> AnyElement {
@@ -98,11 +99,18 @@ pub fn draw(
         | Kind::Web
         | Kind::Pdf
         | Kind::Page
-        | Kind::Diff => grid(t, show, id, look, pane),
+        | Kind::Diff => grid(t, show, id, scroll, look, pane),
     }
 }
 
-fn grid(t: &Table, show: &Show, id: u64, look: &Look, pane: &WeakEntity<TermPane>) -> AnyElement {
+fn grid(
+    t: &Table,
+    show: &Show,
+    id: u64,
+    scroll: &ScrollHandle,
+    look: &Look,
+    pane: &WeakEntity<TermPane>,
+) -> AnyElement {
     let r = &look.roles;
     let ui = &look.ui;
     let row_h = px(ui.kind.row);
@@ -209,6 +217,7 @@ fn grid(t: &Table, show: &Show, id: u64, look: &Look, pane: &WeakEntity<TermPane
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
+                .track_scroll(scroll)
                 .children(rows)
                 .children(cut),
         )

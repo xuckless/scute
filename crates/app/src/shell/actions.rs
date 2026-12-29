@@ -8,6 +8,7 @@ use crate::restore::State;
 use crate::settings::Open;
 use crate::wallpaper;
 use parallax::gpui::{Context, Window};
+use scute_config::place;
 use scute_vt::Scroll;
 
 pub(crate) type Action = fn(&mut Scute, &mut Window, &mut Context<Scute>);
@@ -355,6 +356,18 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
     }),
 ];
 
+/// Whether one chord can't be bound to both: whether both work in some one place. The typing keys and a panel's never
+/// meet, nor do two kinds of panel; `panel.leave` works beside every kind's.
+pub(crate) fn clash(a: &str, b: &str) -> bool {
+    let typing = |name: &str| TYPING.iter().any(|(t, _)| *t == name);
+    match (place(a), place(b)) {
+        (None, None) => true,
+        (Some(_), None) => !typing(b),
+        (None, Some(_)) => !typing(a),
+        (Some(x), Some(y)) => x == y || [x, y].contains(&"panel"),
+    }
+}
+
 /// The bar's menus, by their names in `ui.json` `bar.buttons`.
 pub(super) const MENUS: &[(&str, Menu)] = &[
     ("sessions", Menu::Sessions),
@@ -376,3 +389,46 @@ pub(super) const TYPING: &[(&str, Action)] = &[
         }
     }),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scute_config::{Chord, Design, Platform};
+
+    #[test]
+    fn no_two_actions_share_a_chord_where_both_work() {
+        // two actions, whether one chord for both is a clash
+        let rows = [
+            ("copy", "paste", true),
+            ("copy", "paletteNext", true),
+            ("film.back", "film.ahead", true),
+            ("film.back", "picture.left", false),
+            ("film.back", "panel.leave", true),
+            ("film.quieter", "paletteNext", false),
+            ("menuClose", "panel.leave", false),
+            ("film.play", "fullscreen", true),
+        ];
+        for (a, b, want) in rows {
+            assert_eq!((clash(a, b), clash(b, a)), (want, want), "{a} and {b}");
+        }
+        let ui = Design::defaults().unwrap().ui;
+        for (system, platform) in [
+            ("linux", Platform::Other),
+            ("macos", Platform::Mac),
+            ("windows", Platform::Other),
+        ] {
+            let mut taken: Vec<(Chord, &str)> = Vec::new();
+            for (action, keys) in &ui.keys {
+                for spec in keys.specs_on(system) {
+                    let chord = Chord::parse(spec, platform).unwrap();
+                    let other = (taken.iter()).find(|(c, a)| *c == chord && clash(a, action));
+                    assert!(
+                        other.is_none(),
+                        "{system}: {spec} is {action} and {other:?}"
+                    );
+                    taken.push((chord, action));
+                }
+            }
+        }
+    }
+}

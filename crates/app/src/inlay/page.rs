@@ -2,7 +2,7 @@
 
 use crate::look::{Look, hsla};
 use parallax::gpui::{
-    AnyElement, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, InteractiveElement, IntoElement, ParentElement, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
 use scute_config::Roles;
@@ -19,7 +19,7 @@ const MARKS: &[(&str, fn(&Roles) -> scute_config::Rgb)] = &[
     ("index ", |r| r.ink3),
 ];
 
-pub fn draw(lines: &[String], kind: Kind, look: &Look) -> AnyElement {
+pub fn draw(lines: &[String], kind: Kind, scroll: &ScrollHandle, look: &Look) -> AnyElement {
     let r = &look.roles;
     let rows = lines.iter().map(|l| {
         let colour = MARKS
@@ -40,6 +40,7 @@ pub fn draw(lines: &[String], kind: Kind, look: &Look) -> AnyElement {
         .id("inlay-page")
         .size_full()
         .overflow_y_scroll()
+        .track_scroll(scroll)
         .px(px(look.ui.inlay.pad))
         .font(look.mono(false, false))
         .text_size(px(look.ui.kind.size))

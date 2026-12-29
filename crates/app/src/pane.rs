@@ -2,6 +2,7 @@
 //! columns with GPUI's text system, and put shown things (pictures) over the rows `scee` reserved for them.
 
 mod arrival;
+mod aside;
 
 use crate::drop::Put;
 use crate::field::{Field, FieldEvent};
@@ -12,15 +13,15 @@ use crate::look::{Look, caps, pressed, to_vt, vt};
 use crate::menu::{Place, Row};
 use crate::metrics::{Face, Metrics};
 use crate::restore::Saved;
-use crate::shell::Axis;
 use arrival::{Arrival, Told};
+pub(crate) use aside::{Aside, Keys, Reach, bind};
 use base64::Engine as _;
 use parallax::gpui::{
     AppContext as _, Bounds, ClipboardItem, ClipboardKind, Context, CursorStyle,
     ElementInputHandler, EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle,
     HitboxBehavior, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
-    ScrollEvent, Size, Styled, Task, UTF16Selection, WeakEntity, Window, canvas, div, px,
+    ScrollEvent, Size, Styled, Task, UTF16Selection, Window, canvas, div, px,
 };
 use parallax::motion::{Curves, Timing};
 use parallax::prelude::*;
@@ -261,49 +262,6 @@ pub struct TermPane {
 }
 
 impl EventEmitter<PaneEvent> for TermPane {}
-
-/// A split beside a terminal with what its `scee` shows. It is the pane's own, no pane of the tab: it goes where its
-/// terminal goes and closes with it, and Rex, which has no such thing, never hears of it.
-pub(crate) struct Aside {
-    pub shown: Shown,
-    pub axis: Axis,
-    /// The terminal's share of the two.
-    pub share: f32,
-    pub view: Entity<Viewer>,
-}
-
-/// Draws a pane's `Aside`.
-pub struct Viewer {
-    pane: WeakEntity<TermPane>,
-}
-
-impl Render for Viewer {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let drawn = self.pane.update(cx, |p, cx| {
-            let (remote, me) = (p.remote().cloned(), cx.entity().downgrade());
-            let shown = &mut p.aside.as_mut()?.shown;
-            let (stands, remote) = (Stands::Pane, remote.as_ref());
-            Some(crate::inlay::draw(
-                shown,
-                stands,
-                p.cell_size,
-                &p.look,
-                &me,
-                remote,
-                window,
-                cx,
-            ))
-        });
-        let pane = self.pane.clone();
-        div()
-            .relative()
-            .size_full()
-            .capture_key_down(move |ev, window, cx| {
-                let _ = pane.update(cx, |p, cx| p.release_keys(ev, window, cx));
-            })
-            .children(drawn.ok().flatten())
-    }
-}
 
 /// The pane's right-click menu: (label, action, icon); an empty label is a separator. Add a row to add an item; its
 /// shortcut comes from the action's binding in `ui.json`.
@@ -1284,6 +1242,8 @@ impl TermPane {
                 total: 0,
             });
         }
+        // The bar is the terminal's.
+        self.reach(Reach::To(Keys::Terminal), cx);
         self.hand_keys = self.find.as_ref().map(|f| f.field.read(cx).focus.clone());
         cx.notify();
     }
@@ -1539,29 +1499,9 @@ impl TermPane {
             Effect::None => {}
         }
         if self.aside.as_ref().is_some_and(|a| a.shown.removed()) {
-            self.aside = None;
+            self.shut_aside(cx);
         }
         cx.notify();
-    }
-
-    /// Shows a thing in the split beside this terminal: the one already there keeps its size, a new one takes the
-    /// longer side.
-    fn show_aside(&mut self, shown: Shown, cx: &mut Context<Self>) {
-        match &mut self.aside {
-            Some(aside) => aside.shown = shown,
-            None => {
-                let pane = cx.entity().downgrade();
-                self.aside = Some(Aside {
-                    shown,
-                    axis: match self.area.width >= self.area.height {
-                        true => Axis::Across,
-                        false => Axis::Down,
-                    },
-                    share: self.look.ui.inlay.share,
-                    view: cx.new(|_| Viewer { pane }),
-                });
-            }
-        }
     }
 
     /// Its tab closed but may come back: nothing in it plays on meanwhile.
@@ -1702,6 +1642,25 @@ impl TermPane {
         cx.notify();
     }
 
+    /// Plain typing goes on to the input method, which hands back the text (dead keys, compose, IME).
+    fn types(&self, k: &Keystroke) -> bool {
+        let m = &k.modifiers;
+        (k.key_char.as_deref()).is_some_and(|t| !t.chars().any(char::is_control))
+            && !(m.control || m.alt || m.platform)
+            && self.term.plain_typing()
+    }
+
+    fn key_down(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+        let stroke = match ev.is_held {
+            true => Stroke::Repeat,
+            false => Stroke::Press,
+        };
+        let m = &ev.keystroke.modifiers;
+        // AltGr comes as Ctrl+Alt with a character to type; a real chord has none, and stays one.
+        let altgr = ev.prefer_character_input && m.control && m.alt;
+        self.key(&ev.keystroke, stroke, altgr, cx)
+    }
+
     fn key(&mut self, k: &Keystroke, stroke: Stroke, altgr: bool, cx: &mut Context<Self>) {
         let m = &k.modifiers;
         let press = pressed(k);
@@ -1721,14 +1680,7 @@ impl TermPane {
             self.popup = Popup::None;
             cx.notify();
         }
-        // Plain typing goes on to the input method, which hands back the text (dead keys, compose, IME).
-        let typing = k
-            .key_char
-            .as_deref()
-            .is_some_and(|t| !t.chars().any(char::is_control))
-            && !(m.control || m.alt || m.platform)
-            && self.term.plain_typing();
-        if typing || self.preedit.is_some() {
+        if self.types(k) || self.preedit.is_some() {
             return;
         }
         let mut held_down = mods(m);
@@ -2373,16 +2325,8 @@ impl Render for TermPane {
             .flex_col()
             // Keys typed in the find bar bubble through here: only the grid's own go to the program.
             .on_key_down(cx.listener(|p, ev: &KeyDownEvent, window, cx| {
-                let stroke = if ev.is_held {
-                    Stroke::Repeat
-                } else {
-                    Stroke::Press
-                };
                 if p.focus.is_focused(window) {
-                    let m = &ev.keystroke.modifiers;
-                    // AltGr comes as Ctrl+Alt with a character to type; a real chord has none, and stays one.
-                    let altgr = ev.prefer_character_input && m.control && m.alt;
-                    p.key(&ev.keystroke, stroke, altgr, cx)
+                    p.key_down(ev, cx)
                 }
             }))
             .on_key_up(cx.listener(|p, ev: &KeyUpEvent, window, cx| {

@@ -1,12 +1,13 @@
 //! Films and songs on the system's player (GStreamer here), under our own bar: play, a scrub of slices, the time,
-//! sound. Pausing or scrubbing writes `--at` into the command. A song is the bar alone.
+//! sound. Pausing or scrubbing writes `--at` into the command; so do the panel's keys, once they rest. A song is the bar
+//! alone.
 
-use super::{Do, button, tell};
+use super::{Do, button, rounded, tell};
 use crate::look::{Look, hsla};
 use crate::pane::TermPane;
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
-    AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, App, Corners, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
     StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
 };
 use parallax_inlay::{Inlay, NativeObject};
@@ -30,9 +31,49 @@ pub enum Media {
         player: NativeObject<VideoPlayer>,
         playing: bool,
         muted: bool,
+        volume: f64,
+        /// Where it is, or is going.
         at: f64,
         length: f64,
+        seek: Seek,
     },
+}
+
+/// The furthest a key goes in a film this long, seconds: just short of the end, where there is still a picture. At the
+/// end itself the player has none, and would go on showing the one before.
+fn last(length: f64) -> f64 {
+    (length - 0.1).max(0.)
+}
+
+/// The player goes to one place at a time: a held key or a drag asks for more than it can show, and only the last of
+/// those is worth going to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Seek {
+    Rest,
+    /// On its way.
+    Going,
+    /// On its way to one place, and to go on to this one.
+    Then(f64),
+}
+
+/// What moves a `Seek`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Go {
+    To(f64),
+    /// The player told where it is.
+    Told,
+}
+
+impl Seek {
+    /// Every (seek, go) pair, written out: the state after it, and where to send the player now.
+    fn next(self, go: Go) -> (Seek, Option<f64>) {
+        match (self, go) {
+            (Seek::Rest, Go::To(t)) => (Seek::Going, Some(t)),
+            (Seek::Going | Seek::Then(_), Go::To(t)) => (Seek::Then(t), None),
+            (Seek::Rest | Seek::Going, Go::Told) => (Seek::Rest, None),
+            (Seek::Then(t), Go::Told) => (Seek::Going, Some(t)),
+        }
+    }
 }
 
 /// What happens to a film or song: from its bar, or from its player.
@@ -40,6 +81,14 @@ pub enum Media {
 pub enum Act {
     Play,
     Seek(f64),
+    /// By this many seconds, from a key: the command says it later (`Say`).
+    Skip(f64),
+    /// To this share of its length (0..1), from a key.
+    Part(f64),
+    /// Louder or quieter by this much (0..1).
+    Volume(f64),
+    /// The keys that moved it have rested: the command says this place.
+    Say(f64),
     Sound,
     /// From the player: where it is, how long it is.
     Time(f64, f64),
@@ -60,19 +109,26 @@ impl Media {
         }
     }
 
+    /// Where it is, or is going.
+    pub fn at(&self) -> f64 {
+        match self {
+            Media::Unmade(t) | Media::Failed(_, t) | Media::Live { at: t, .. } => *t,
+        }
+    }
+
     /// Takes a change; gives the new `--at` when the command should say it. Every (state, act) is written out:
     /// a new act is a new arm here, never a branch elsewhere.
     pub fn act(&mut self, what: Act, cx: &mut App) -> Option<String> {
         // Where a retry starts: where it was to start, or had got to.
-        let from = match self {
-            Media::Unmade(t) | Media::Failed(_, t) | Media::Live { at: t, .. } => *t,
-        };
+        let from = self.at();
         let Media::Live {
             player,
             playing,
             muted,
+            volume,
             at,
             length,
+            seek,
         } = self
         else {
             return match what {
@@ -88,8 +144,22 @@ impl Media {
                     }
                     None
                 }
-                Act::Seek(_) | Act::Sound | Act::Time(..) | Act::Ended => None,
+                Act::Seek(_)
+                | Act::Skip(_)
+                | Act::Part(_)
+                | Act::Volume(_)
+                | Act::Say(_)
+                | Act::Sound
+                | Act::Time(..)
+                | Act::Ended => None,
             };
+        };
+        let go = |seek: &mut Seek, go: Go, cx: &mut App| {
+            let (next, to) = seek.next(go);
+            *seek = next;
+            if let Some(t) = to {
+                player.send_command(VideoPlayerCommand::SeekToSeconds(t), cx);
+            }
         };
         match what {
             Act::Play => {
@@ -101,8 +171,27 @@ impl Media {
             // A scrub press only exists once the length is known (`draw`), so `t` is inside the film.
             Act::Seek(t) => {
                 *at = t;
-                player.send_command(VideoPlayerCommand::SeekToSeconds(t), cx);
+                go(seek, Go::To(t), cx);
                 Some(clock(t))
+            }
+            // Nowhere to go until its length is known; past either end is the end.
+            Act::Skip(_) | Act::Part(_) if *length <= 0. => None,
+            Act::Skip(by) => {
+                *at = (*at + by).clamp(0., last(*length));
+                go(seek, Go::To(*at), cx);
+                None
+            }
+            Act::Part(share) => {
+                *at = (share * *length).min(last(*length));
+                go(seek, Go::To(*at), cx);
+                None
+            }
+            Act::Say(t) => Some(clock(t)),
+            Act::Volume(by) => {
+                *volume = (*volume + by).clamp(0., 1.);
+                let now = *volume;
+                player.update_props(cx, |v| v.volume = now);
+                None
             }
             Act::Sound => {
                 *muted = !*muted;
@@ -112,7 +201,9 @@ impl Media {
             }
             // A player may say NaN, infinity or 0 for a stream it can't measure: only a real length is kept.
             Act::Time(now, long) => {
-                if now.is_finite() {
+                go(seek, Go::Told, cx);
+                // On the way to another place it is said to be there already.
+                if now.is_finite() && *seek == Seek::Rest {
                     *at = now.max(0.);
                 }
                 if long.is_finite() && long > 0. {
@@ -192,8 +283,10 @@ impl Media {
                     player,
                     playing: ui.autoplay,
                     muted: ui.muted,
+                    volume: ui.volume,
                     at: start,
                     length: 0.,
+                    seek: Seek::Rest,
                 }
             }
             Err(e) => Media::Failed(format!("No player here: {e}"), start),
@@ -206,6 +299,7 @@ pub fn draw(
     m: &mut Media,
     show: &Show,
     id: u64,
+    corners: Corners<Pixels>,
     look: &Look,
     pane: &WeakEntity<TermPane>,
     window: &mut Window,
@@ -278,32 +372,40 @@ pub fn draw(
                 }),
             ))
     });
-    let bar = div()
-        .h(px(ui.bar))
-        .flex_none()
-        .px(px(ui.gap / 3.))
-        .flex()
-        .items_center()
-        .gap(px(ui.gap))
-        .text_size(px(look.ui.kind.size - 1.))
-        .font_family(SharedString::from(look.ui.kind.text.clone()))
-        .backdrop(look.milk(ui.frost))
-        .child(button(
-            ("play", id),
-            if playing { "pause" } else { "play" },
-            "Play",
-            look,
-            tell(pane, id, Do::Media(Act::Play)),
-        ))
-        .child(div().flex_1().h_full().flex().children(slices))
-        .child(words(format!("{} / {}", clock(at), clock(length))))
-        .child(button(
-            ("sound", id),
-            if muted { "mute" } else { "sound" },
-            "Sound",
-            look,
-            tell(pane, id, Do::Media(Act::Sound)),
-        ));
+    // Its frost is cut to the frame's corners by its own: the frame's clip may not reach a backdrop.
+    let bar = rounded(
+        div(),
+        Corners {
+            top_left: px(0.),
+            top_right: px(0.),
+            ..corners
+        },
+    )
+    .h(px(ui.bar))
+    .flex_none()
+    .px(px(ui.gap / 3.))
+    .flex()
+    .items_center()
+    .gap(px(ui.gap))
+    .text_size(px(look.ui.kind.size - 1.))
+    .font_family(SharedString::from(look.ui.kind.text.clone()))
+    .backdrop(look.milk(ui.frost))
+    .child(button(
+        ("play", id),
+        if playing { "pause" } else { "play" },
+        "Play",
+        look,
+        tell(pane, id, Do::Media(Act::Play)),
+    ))
+    .child(div().flex_1().h_full().flex().children(slices))
+    .child(words(format!("{} / {}", clock(at), clock(length))))
+    .child(button(
+        ("sound", id),
+        if muted { "mute" } else { "sound" },
+        "Sound",
+        look,
+        tell(pane, id, Do::Media(Act::Sound)),
+    ));
     div()
         .relative()
         .size_full()
@@ -312,4 +414,26 @@ pub fn draw(
         .child(div().flex_1().min_h_0().child(picture))
         .child(bar)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_player_goes_to_one_place_at_a_time() {
+        use Seek::{Going, Rest, Then};
+        // the seek, what happened, the seek after it, where the player is sent
+        let rows = [
+            (Rest, Go::To(5.), Going, Some(5.)),
+            (Rest, Go::Told, Rest, None),
+            (Going, Go::To(5.), Then(5.), None),
+            (Going, Go::Told, Rest, None),
+            (Then(5.), Go::To(6.), Then(6.), None),
+            (Then(5.), Go::Told, Going, Some(5.)),
+        ];
+        for (seek, go, next, sent) in rows {
+            assert_eq!(seek.next(go), (next, sent), "{seek:?} + {go:?}");
+        }
+    }
 }

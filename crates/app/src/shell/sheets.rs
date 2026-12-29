@@ -4,7 +4,7 @@ use super::frame::{In, Shows};
 use super::view::spot;
 use super::{Axis, Drag, Scute, Split, Spot};
 use crate::look::hsla;
-use crate::pane::TermPane;
+use crate::pane::{Keys, TermPane};
 use crate::programs::{glyph, sign};
 use parallax::gpui::{
     AnyElement, App, ClickEvent, Context, CornerShape, Entity, EntityId, Hsla, InteractiveElement,
@@ -55,7 +55,7 @@ impl Scute {
                 else {
                     return sheet;
                 };
-                let aside = self.aside_sheet(pane, cx);
+                let aside = self.aside_sheet(pane, focused, cx);
                 let both = vec![(share, sheet), (1. - share, aside)];
                 self.run(axis, both, Spot::Aside(id), |_| Drag::Aside(id), cx)
             }
@@ -123,7 +123,13 @@ impl Scute {
     }
 
     /// What a pane's `scee` shows, on a sheet of its own beside it: its name with a button to shut it, then the thing.
-    fn aside_sheet(&self, pane: &Entity<TermPane>, cx: &mut Context<Self>) -> AnyElement {
+    /// It rests and brightens as a pane does.
+    fn aside_sheet(
+        &self,
+        pane: &Entity<TermPane>,
+        focused: EntityId,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let (r, pn) = (&self.look.roles, &self.look.ui.pane);
         let g = |n: f32| self.look.g(n);
         let id = pane.entity_id().as_u64();
@@ -132,22 +138,20 @@ impl Scute {
         else {
             return div().into_any_element();
         };
-        // A press here is its terminal's: the keys stay there, unless a page in it takes them.
-        let owner = pane.clone();
-        let press = cx.listener(move |s, _: &MouseDownEvent, window, cx| {
-            s.focus_pane(owner.clone(), window, cx)
-        });
+        let on = pane.entity_id() == focused && pane.read(cx).keys() == Keys::Panel;
+        let bright = on || !pn.rest_dim;
+        let shows = match bright {
+            true => Shows::Nothing,
+            false => Shows::Field,
+        };
         let me = pane.downgrade();
         let shut = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-            let _ = me.update(cx, |p, cx| {
-                p.aside = None;
-                cx.notify()
-            });
+            let _ = me.update(cx, |p, cx| p.shut_aside(cx));
         };
         let shut = self.header_button(format!("aside-shut-{id}"), "x", "Close", r.ground, shut, cx);
         div()
             .id(("aside", id))
-            .capture_any_mouse_down(press)
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -155,7 +159,8 @@ impl Scute {
             .corner_shape(CornerShape::Continuous)
             .bg(hsla(r.ground))
             .overflow_hidden()
-            .child(self.covers(view.entity_id(), Shows::Nothing))
+            .child(spot(&self.spots, Spot::Panel(pane.entity_id())))
+            .child(self.covers(view.entity_id(), shows))
             .child(
                 div()
                     .flex_none()
@@ -169,13 +174,34 @@ impl Scute {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_color(hsla(r.ink2))
+                            .text_color(hsla(if on { r.ink } else { r.ink2 }))
                             .child(SharedString::from(name)),
                     )
                     .child(shut),
             )
             .child(div().relative().flex_1().min_h_0().flex().child(view))
+            .child(self.pressed(pane, Keys::Panel, cx))
+            .opacity(if bright { 1. } else { pn.dim })
+            .transition(Props::OPACITY, cx.theme().motion.hover.clone())
             .into_any_element()
+    }
+
+    /// Gives the keys to this half of `pane` whatever in it is pressed, with any button, before that hears it and does
+    /// what it is for (which may give them on: the find field, a page). It lies over the sheet and lets everything
+    /// through: under what `occlude`s, as a shown thing does, the sheet itself would hear nothing.
+    fn pressed(
+        &self,
+        pane: &Entity<TermPane>,
+        keys: Keys,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let pane = pane.clone();
+        div()
+            .absolute()
+            .inset_0()
+            .capture_any_mouse_down(cx.listener(move |s, _: &MouseDownEvent, window, cx| {
+                s.give(pane.clone(), keys, window, cx)
+            }))
     }
 
     /// `c` as it reads on `on`, whatever colour a program gave that: the walk every theme's own inks take
@@ -231,7 +257,7 @@ impl Scute {
     ) -> AnyElement {
         let r = &self.look.roles;
         let pn = &self.look.ui.pane;
-        let on = pane.entity_id() == focused;
+        let on = pane.entity_id() == focused && pane.read(cx).keys() == Keys::Terminal;
         let id = pane.entity_id().as_u64();
         let motion = cx.theme().motion.clone();
         let see_through = pn.opacity < 1.;
@@ -243,7 +269,6 @@ impl Scute {
         };
         pane.update(cx, |p, cx| p.catch_up(cx));
         let header = self.pane_header(pane, on, cx);
-        let me = pane.clone();
         let sheet = div()
             .id(("sheet", id))
             .relative()
@@ -262,10 +287,6 @@ impl Scute {
                 }
             })
             .overflow_hidden()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |s, _, window, cx| s.focus_pane(me.clone(), window, cx)),
-            )
             .child(self.covers(pane.entity_id(), shows))
             .children(see_through.then(|| self.glass(In::Body)))
             .when(pn.header, |d| d.child(header))
@@ -280,6 +301,7 @@ impl Scute {
                     },
                 ),
             )
+            .child(self.pressed(pane, Keys::Terminal, cx))
             // A pane resting out of focus dims a little, as a tiler does (ui.json `pane.restDim`).
             .opacity(if bright { 1. } else { pn.dim })
             // Focus dims and brightens softly; a split glides the panes to their new places (the layout id

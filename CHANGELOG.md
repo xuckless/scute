@@ -18,6 +18,11 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The panel `scee` opens beside a terminal takes the keyboard. Click it, or reach it with the pane shortcuts, as if it
+  were a pane: a film or song plays, skips, changes its volume and jumps by key; a picture zooms and moves; a document
+  turns its pages; a table or text scrolls; a web page gets every key, typing included. Escape gives the keys back (in a
+  page, `releaseKeys`), so does a click anywhere else, and a key the panel has no use for goes to its terminal. The keys
+  and how far they skip are in the settings.
 - Groundwork for Rex 1.1's block plugins. New Rex block, in the command menu, lists what the server can make (a shell
   today; a newer Rex's file browser and your own blocks by themselves) and opens it beside the active pane. Not yet
   tried against a 1.1 server.
@@ -26,6 +31,7 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A shown thing's control bar, page and message have the round corners of the panel or frame they are in.
 - The background took a fifth or more of a Mac's GPU for as long as the window was in front. It is painted only where no
   pane covers it now, in a floating window and over an unblurred wallpaper too, more cheaply under a see-through pane,
   and its steps no longer draw the bar and the panes again. It looks the same.

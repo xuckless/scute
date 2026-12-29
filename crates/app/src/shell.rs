@@ -15,7 +15,7 @@ mod window;
 
 use closed::Closed;
 
-pub(crate) use actions::ACTIONS;
+pub(crate) use actions::{ACTIONS, clash};
 use actions::{MENUS, TYPING};
 use tabs::state_of;
 pub use window::{fonts, open};
@@ -24,7 +24,7 @@ use window::{grid_chords, next_theme, window_for};
 use crate::field::Field;
 use crate::look::{Look, pressed};
 use crate::palette::Step;
-use crate::pane::{Opening, PaneEvent, TermPane};
+use crate::pane::{Keys, Opening, PaneEvent, Reach, TermPane};
 use crate::restore::Saved;
 use crate::settings::Open;
 use crate::wallpaper;
@@ -237,6 +237,8 @@ enum Spot {
     Run(Vec<usize>),
     /// A pane and its `Aside` together.
     Aside(EntityId),
+    /// The panel of a pane's `Aside`.
+    Panel(EntityId),
     /// A tab in the row, by its `Tab::id`.
     Tab(u64),
 }
@@ -726,10 +728,26 @@ impl Scute {
         }
     }
 
+    /// Gives the keys to a half of `pane`: its terminal, or the panel beside it.
+    fn give(
+        &mut self,
+        pane: Entity<TermPane>,
+        to: Keys,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        pane.update(cx, |p, cx| p.reach(Reach::To(to), cx));
+        self.focus_pane(pane, window, cx);
+    }
+
+    /// The keys to `pane`, to the half of it that had them last; a panel of another pane lets go of them.
     fn focus_pane(&mut self, pane: Entity<TermPane>, window: &mut Window, cx: &mut Context<Self>) {
-        let focus = pane.read(cx).focus.clone();
+        let focus = pane.read(cx).hears();
         if let Some(t) = self.tabs.get_mut(self.active) {
-            t.focused = pane;
+            let past = std::mem::replace(&mut t.focused, pane.clone());
+            if past != pane {
+                past.update(cx, |p, cx| p.reach(Reach::Elsewhere, cx));
+            }
         }
         window.focus(&focus, cx);
         self.quiet_unseen(cx);
@@ -743,9 +761,7 @@ impl Scute {
     fn focused(&self, window: &Window, cx: &App) -> Option<Entity<TermPane>> {
         let t = self.tabs.get(self.active)?;
         let panes = t.root.panes();
-        let has_keys = panes
-            .into_iter()
-            .find(|p| p.read(cx).focus.is_focused(window));
+        let has_keys = panes.into_iter().find(|p| p.read(cx).has_focus(window, cx));
         Some(has_keys.unwrap_or_else(|| t.focused.clone()))
     }
 
@@ -841,6 +857,12 @@ impl Scute {
     }
 
     fn close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The panel is a pane beside its terminal: with the keys, it is what closes.
+        if let Some(at) = self.focused(window, cx)
+            && at.read(cx).keys() == Keys::Panel
+        {
+            return at.update(cx, |p, cx| p.shut_aside(cx));
+        }
         // Rex lays a followed split out again without the block. A tab's last pane closes as its tab does
         // (`tabs.keepClosed`), and with `tabs.endPrograms` off nothing is ended.
         let split = (self.tabs.get(self.active)).is_some_and(|t| t.root.panes().len() > 1);
@@ -894,21 +916,31 @@ impl Scute {
         cx.notify()
     }
 
+    /// Where the pane shortcuts stop in the active tab, in order: each terminal, then the panel beside it when that
+    /// has a use for keys.
+    fn stops(&self, cx: &App) -> Vec<(Entity<TermPane>, Keys)> {
+        (self.tabs.get(self.active).into_iter())
+            .flat_map(|t| t.root.panes())
+            .flat_map(|p| {
+                let panel = p.read(cx).panel_takes().then(|| (p.clone(), Keys::Panel));
+                [(p, Keys::Terminal)].into_iter().chain(panel)
+            })
+            .collect()
+    }
+
+    /// The stop that has the keys.
+    fn stop(&self, window: &Window, cx: &App) -> Option<(Entity<TermPane>, Keys)> {
+        let at = self.focused(window, cx)?;
+        let keys = at.read(cx).keys();
+        Some((at, keys))
+    }
+
     fn next_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(at) = self.focused(window, cx) else {
-            return;
-        };
-        let panes = self
-            .tabs
-            .get(self.active)
-            .map(|t| t.root.panes())
-            .unwrap_or_default();
-        let i = panes
-            .iter()
-            .position(|p| p.entity_id() == at.entity_id())
-            .unwrap_or(0);
-        if let Some(next) = panes.get((i + 1) % panes.len().max(1)).cloned() {
-            self.focus_pane(next, window, cx);
+        let (at, stops) = (self.stop(window, cx), self.stops(cx));
+        let i = stops.iter().position(|s| Some(s) == at.as_ref());
+        let next = stops.get(i.map_or(0, |i| i + 1) % stops.len().max(1));
+        if let Some((pane, keys)) = next.cloned() {
+            self.give(pane, keys, window, cx);
         }
     }
 
@@ -971,11 +1003,9 @@ impl Scute {
 
     fn key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let press = pressed(&ev.keystroke);
-        let hit = self
-            .chords
-            .iter()
-            .find(|(name, c)| !TYPING.iter().any(|(t, _)| t == name) && *c == press);
-        if let Some((name, _)) = hit.cloned() {
+        let hit =
+            (grid_chords(&self.chords).iter()).find_map(|(n, c)| (*c == press).then(|| n.clone()));
+        if let Some(name) = hit {
             self.act(&name, window, cx);
             cx.stop_propagation();
         }

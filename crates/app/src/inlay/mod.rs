@@ -2,7 +2,8 @@
 //! kind; this one keeps what they share: arrival, the trust gate, the frame, the right-click menu, the edge that
 //! resizes, and what a change does to the command that made it (`Show::rewrite`).
 
-mod media;
+pub(crate) mod keys;
+pub(crate) mod media;
 mod page;
 mod picture;
 mod table;
@@ -14,10 +15,11 @@ use crate::menu::{Place, Row};
 use crate::pane::TermPane;
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
-    AnyElement, App, ClickEvent, ClipboardItem, CornerShape, CursorStyle, Image, ImageFormat,
-    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled, Task,
-    WeakEntity, Window, anchored, deferred, div, point, px,
+    AnyElement, App, ClickEvent, ClipboardItem, CornerShape, Corners, CursorStyle, Div, Image,
+    ImageFormat, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Task, WeakEntity, Window, anchored, deferred, div, point,
+    px,
 };
 use parallax::icons::icon;
 use scute_config::scee::{CELLS, Kind, Show, Table, quote};
@@ -46,6 +48,8 @@ pub struct Shown {
     stamp: u64,
     /// The cached file it shows, held so the cache won't drop it.
     lease: Lease,
+    /// How far the rows of a table or a text are scrolled.
+    scroll: ScrollHandle,
 }
 
 /// The cache file a shown thing stands on. Its pin keeps eviction off it while it shows; a file that vanishes anyway
@@ -94,7 +98,7 @@ pub enum Body {
     Broken(String),
     /// The person took it out: it draws nothing and nothing brings it back.
     Removed,
-    Picture,
+    Picture(picture::View),
     Media(media::Media),
     Web(web::Web),
     Pdf(web::Pdf),
@@ -223,10 +227,10 @@ impl Body {
             ) => None,
 
             // A file the body stands on is fetched again once, then it is broken.
-            (Body::Picture | Body::Media(_) | Body::Web(_) | Body::Pdf(_), Life::Vanished) => {
+            (Body::Picture(_) | Body::Media(_) | Body::Web(_) | Body::Pdf(_), Life::Vanished) => {
                 Some(Next::Refetch)
             }
-            (Body::Picture | Body::Media(_) | Body::Web(_) | Body::Pdf(_), Life::Lost) => {
+            (Body::Picture(_) | Body::Media(_) | Body::Web(_) | Body::Pdf(_), Life::Lost) => {
                 Some(Next::Break(GONE.into()))
             }
             // What is read into memory doesn't need its file any more.
@@ -240,7 +244,7 @@ impl Body {
             (Body::Web(_), Life::Moved(_, Let)) => None,
             (
                 Body::Broken(_)
-                | Body::Picture
+                | Body::Picture(_)
                 | Body::Media(_)
                 | Body::Pdf(_)
                 | Body::Table(_)
@@ -256,7 +260,7 @@ impl Body {
                 | Body::Fetching(_)
                 | Body::Loading { .. }
                 | Body::Broken(_)
-                | Body::Picture
+                | Body::Picture(_)
                 | Body::Media(_)
                 | Body::Web(_)
                 | Body::Pdf(_)
@@ -267,7 +271,7 @@ impl Body {
 
             (
                 Body::Broken(_)
-                | Body::Picture
+                | Body::Picture(_)
                 | Body::Media(_)
                 | Body::Web(_)
                 | Body::Pdf(_)
@@ -377,7 +381,13 @@ pub enum Do {
     Sort(usize),
     /// A film's or song's bar, or its player.
     Media(media::Act),
-    Page(i32),
+    Page(web::Turn),
+    /// A document opened: how many pages it has.
+    Pages(u32),
+    /// A picture's zoom and place, from the panel's keys.
+    Look(picture::Look),
+    /// The rows of a table or a text, from the panel's keys.
+    Scroll(Scroll),
     /// The edge was pressed here: a drag begins.
     SizeFrom(Point<Pixels>),
     Size(Point<Pixels>),
@@ -395,6 +405,31 @@ pub enum Do {
     Fetched(Result<Pin, String>),
     /// A read off the window's thread ended: the stamp it was started with, and what it read or why not.
     Loaded(u64, Result<Read, String>),
+}
+
+/// How rows scroll by a key.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Scroll {
+    /// By this many rows, down.
+    Rows(f32),
+    /// By this many times what shows.
+    Pages(f32),
+    Start,
+    End,
+}
+
+impl Scroll {
+    /// How far down (px) after it, from `now`, with rows `row` high, `shown` of them on show and `end` the furthest.
+    fn from(self, now: f32, row: f32, shown: f32, end: f32) -> f32 {
+        match self {
+            Scroll::Rows(n) => now + n * row,
+            // A row stays, to read on from.
+            Scroll::Pages(n) => now + n * (shown - row).max(row),
+            Scroll::Start => 0.,
+            Scroll::End => end,
+        }
+        .clamp(0., end.max(0.))
+    }
 }
 
 /// The rows of a shown thing's menu.
@@ -509,6 +544,7 @@ impl Shown {
             anchor,
             stamp: 0,
             lease: Lease::Own,
+            scroll: ScrollHandle::new(),
         }
     }
 
@@ -534,8 +570,8 @@ impl Shown {
     /// window. A kind that needs a file on this computer and has none says so.
     fn shape(&self) -> Body {
         match self.show.kind {
-            Kind::Image => Body::Picture,
-            Kind::Pdf => Body::Pdf(web::Pdf::Showing),
+            Kind::Image => Body::Picture(picture::FITS),
+            Kind::Pdf => Body::Pdf(web::Pdf::Showing(None)),
             Kind::Film | Kind::Audio => Body::Media(media::Media::new(&self.show)),
             Kind::Web => Body::Web(web::Web::Unmade),
             Kind::Files | Kind::Table | Kind::Plot | Kind::Page | Kind::Diff => {
@@ -742,6 +778,60 @@ impl Shown {
         matches!(&self.body, Body::Media(m) if m.playing())
     }
 
+    /// Where a film or song is, or is going; `None` for anything else.
+    pub fn at(&self) -> Option<f64> {
+        match &self.body {
+            Body::Media(m) => Some(m.at()),
+            Body::Unread
+            | Body::Asking
+            | Body::KeptOut(_)
+            | Body::Allowed
+            | Body::Fetching(_)
+            | Body::Loading { .. }
+            | Body::Broken(_)
+            | Body::Removed
+            | Body::Picture(_)
+            | Body::Web(_)
+            | Body::Pdf(_)
+            | Body::Table(_)
+            | Body::Lines(_) => None,
+        }
+    }
+
+    /// Whether its right-click menu is open.
+    pub fn menu_open(&self) -> bool {
+        matches!(self.hand, Hand::Menu(_))
+    }
+
+    /// What it has a use for, of the keys pressed while its panel has them.
+    pub fn takes(&self) -> keys::Takes {
+        use keys::Takes;
+        match (&self.body, self.show.kind) {
+            (Body::Media(_), _) => Takes::Film,
+            (Body::Picture(_), _) => Takes::Picture,
+            (Body::Pdf(web::Pdf::Showing(_)), _) => Takes::Pdf,
+            // A plot shows all of itself: there is nothing to scroll.
+            (Body::Table(_), Kind::Plot) => Takes::Nothing,
+            (Body::Table(_) | Body::Lines(_), _) => Takes::Rows,
+            // What failed is only words, with no view to give the keys to.
+            (Body::Pdf(web::Pdf::Failed(_)) | Body::Web(web::Web::Failed(_)), _) => Takes::Nothing,
+            (Body::Web(web::Web::Unmade | web::Web::Opening(_) | web::Web::Open(_)), _) => {
+                Takes::Page
+            }
+            (
+                Body::Unread
+                | Body::Asking
+                | Body::KeptOut(_)
+                | Body::Allowed
+                | Body::Fetching(_)
+                | Body::Loading { .. }
+                | Body::Broken(_)
+                | Body::Removed,
+                _,
+            ) => Takes::Nothing,
+        }
+    }
+
     /// It went off screen: a film stops where it is (unless it follows), and a drag or menu ends.
     pub fn rest(&mut self, cx: &mut App) {
         if let Body::Media(m) = &mut self.body {
@@ -805,13 +895,38 @@ impl Shown {
                     self.show.argv = self.show.rewrite("sort", Some(&by));
                 }
             }
-            Do::Page(by) => {
-                let page = self.show.page().saturating_add_signed(by).max(1);
-                self.show.argv = self.show.rewrite("page", Some(&page.to_string()));
-                // Turning a page is the retry: a document that failed to load tries again.
+            Do::Page(turn) => {
                 if let Body::Pdf(p) = &mut self.body {
-                    *p = web::Pdf::Showing;
+                    let pages = match p {
+                        web::Pdf::Showing(pages) => *pages,
+                        web::Pdf::Failed(_) => None,
+                    };
+                    // Turning a page is the retry: a document that failed to load tries again.
+                    *p = web::Pdf::Showing(pages);
+                    let page = turn.from(self.show.page(), pages);
+                    self.show.argv = self.show.rewrite("page", Some(&page.to_string()));
                 }
+            }
+            Do::Pages(n) => {
+                if let Body::Pdf(web::Pdf::Showing(pages)) = &mut self.body {
+                    *pages = Some(n);
+                }
+            }
+            Do::Look(how) => {
+                if let Body::Picture(view) = &mut self.body {
+                    *view = view.after(how, ui.zoom_most);
+                }
+            }
+            Do::Scroll(how) => {
+                let (now, end) = (self.scroll.offset(), self.scroll.max_offset().y);
+                let shown = self.scroll.bounds().size.height;
+                let down = how.from(
+                    -f32::from(now.y),
+                    look.ui.kind.row,
+                    shown.into(),
+                    end.into(),
+                );
+                self.scroll.set_offset(point(now.x, px(-down)));
             }
             Do::Fail(said) => {
                 let kind = self.show.kind.name();
@@ -832,7 +947,7 @@ impl Shown {
                     | Body::Loading { .. }
                     | Body::Broken(_)
                     | Body::Removed
-                    | Body::Picture
+                    | Body::Picture(_)
                     | Body::Media(_)
                     | Body::Table(_)
                     | Body::Lines(_) => {}
@@ -1101,6 +1216,15 @@ fn keep(dir: &Path, bytes: &[u8], ending: &str, limit: u64) -> std::io::Result<P
     Ok(pin)
 }
 
+/// `d` with these corners, in our curve.
+pub fn rounded(d: Div, corners: Corners<Pixels>) -> Div {
+    d.rounded_tl(corners.top_left)
+        .rounded_tr(corners.top_right)
+        .rounded_br(corners.bottom_right)
+        .rounded_bl(corners.bottom_left)
+        .corner_shape(CornerShape::Continuous)
+}
+
 /// A click that tells the pane, for every control a shown thing has.
 pub fn tell(
     pane: &WeakEntity<TermPane>,
@@ -1170,9 +1294,7 @@ pub fn draw(
         f32::from(cw) * f32::from(s.show.cols),
         f32::from(ch) * f32::from(s.show.rows),
     );
-    let place = |x: f32, y: f32, w: f32, h: f32| {
-        (div().left(px(x)).top(px(y)).w(px(w)).h(px(h))).rounded(px(ui.radius))
-    };
+    let place = |x: f32, y: f32, w: f32, h: f32| div().left(px(x)).top(px(y)).w(px(w)).h(px(h));
     let frame = match stands {
         Stands::Corner(pw) => {
             let fw = f32::from(cw) * f32::from(ui.follow_cols);
@@ -1186,32 +1308,38 @@ pub fn draw(
             w,
             h,
         ),
-        Stands::Pane => div()
-            .inset_0()
-            .size_full()
-            .rounded_b(px(look.ui.pane.radius)),
+        Stands::Pane => div().inset_0().size_full(),
+    };
+    // Every kind cuts its own ground to these: the panel's bottom ones are its sheet's, its header has the top.
+    let corners = match stands {
+        Stands::Corner(_) | Stands::Rows(_) => Corners::all(px(ui.radius)),
+        Stands::Pane => Corners {
+            bottom_left: px(look.ui.pane.radius),
+            bottom_right: px(look.ui.pane.radius),
+            ..Corners::default()
+        },
     };
     // A placeholder's words, its icon and its click come from the state alone.
     let body = match &mut s.body {
         Body::Removed => return div().into_any_element(),
-        Body::Asking => placeholder(s, look, &ui.load, Some((pane, Do::Load))),
-        Body::Unread | Body::Allowed => placeholder(s, look, &ui.loading, None),
-        Body::Fetching(_) => placeholder(s, look, &ui.fetching, None),
-        Body::Loading { .. } => placeholder(s, look, &ui.loading, None),
+        Body::Asking => placeholder(s, corners, look, &ui.load, Some((pane, Do::Load))),
+        Body::Unread | Body::Allowed => placeholder(s, corners, look, &ui.loading, None),
+        Body::Fetching(_) => placeholder(s, corners, look, &ui.fetching, None),
+        Body::Loading { .. } => placeholder(s, corners, look, &ui.loading, None),
         Body::KeptOut(rule) => {
             let why = format!("Trust rules keep {rule} out");
-            placeholder(s, look, &why, None)
+            placeholder(s, corners, look, &why, None)
         }
         Body::Broken(why) => {
             let why = why.clone();
-            placeholder(s, look, &why, None)
+            placeholder(s, corners, look, &why, None)
         }
-        Body::Picture => picture::draw(&s.show, look),
-        Body::Media(m) => media::draw(m, &s.show, id, look, pane, window, cx),
-        Body::Web(page) => web::draw(page, &s.show, id, look, pane, window, cx),
-        Body::Pdf(page) => web::pdf(page, &s.show, id, look, pane),
-        Body::Table(t) => table::draw(t, &s.show, id, look, pane),
-        Body::Lines(lines) => page::draw(lines, s.show.kind, look),
+        Body::Picture(view) => picture::draw(&s.show, *view, look),
+        Body::Media(m) => media::draw(m, &s.show, id, corners, look, pane, window, cx),
+        Body::Web(page) => web::draw(page, &s.show, id, corners, look, pane, window, cx),
+        Body::Pdf(page) => web::pdf(page, &s.show, id, corners, look, pane),
+        Body::Table(t) => table::draw(t, &s.show, id, &s.scroll, look, pane),
+        Body::Lines(lines) => page::draw(lines, s.show.kind, &s.scroll, look),
     };
     let menu = match s.hand {
         Hand::Menu(at) => Some(menu(s, at, look, pane)),
@@ -1244,10 +1372,9 @@ pub fn draw(
             let _ = pane.update(cx, |p, cx| p.inlay(id, Do::Menu(ev.position), cx));
         }
     };
-    frame
+    rounded(frame, corners)
         .id(("inlay", id))
         .absolute()
-        .corner_shape(CornerShape::Continuous)
         .overflow_hidden()
         .bg(hsla(r.well))
         .occlude()
@@ -1319,6 +1446,7 @@ pub fn retold(
 /// state takes one; it wears the eye then, the shield otherwise.
 fn placeholder(
     s: &Shown,
+    corners: Corners<Pixels>,
     look: &Look,
     why: &str,
     click: Option<(&WeakEntity<TermPane>, Do)>,
@@ -1328,7 +1456,7 @@ fn placeholder(
         Some(_) => "eye",
         None => "shield",
     };
-    div()
+    rounded(div(), corners)
         .id(("inlay-wait", s.id))
         .size_full()
         .flex()
@@ -1449,10 +1577,10 @@ mod tests {
             },
             "broken" => Body::Broken("gone".into()),
             "removed" => Body::Removed,
-            "picture" => Body::Picture,
+            "picture" => Body::Picture(picture::FITS),
             "media" => Body::Media(media::Media::Unmade(0.)),
             "web" => Body::Web(web::Web::Unmade),
-            "pdf" => Body::Pdf(web::Pdf::Showing),
+            "pdf" => Body::Pdf(web::Pdf::Showing(None)),
             "table" => Body::Table(Table::default()),
             "lines" => Body::Lines(Vec::new()),
             other => panic!("no body state {other}"),
@@ -1767,6 +1895,25 @@ mod tests {
         for (name, hand, grip, next, sizes) in rows {
             assert_eq!(hand.next(*grip, now), (*next, *sizes), "{name}");
         }
+    }
+
+    #[test]
+    fn rows_scroll_by_their_table() {
+        // how, how far down now, how far after it: rows 20 high, 100 on show, 500 the furthest
+        let rows = [
+            (Scroll::Rows(1.), 0., 20.),
+            (Scroll::Rows(-1.), 10., 0.),
+            (Scroll::Rows(1.), 490., 500.),
+            (Scroll::Pages(1.), 0., 80.),
+            (Scroll::Pages(-1.), 100., 20.),
+            (Scroll::Start, 300., 0.),
+            (Scroll::End, 0., 500.),
+        ];
+        for (how, now, want) in rows {
+            assert_eq!(how.from(now, 20., 100., 500.), want, "{how:?} from {now}");
+        }
+        // Everything shows: nowhere to go.
+        assert_eq!(Scroll::Pages(1.).from(0., 20., 100., 0.), 0.);
     }
 
     #[test]

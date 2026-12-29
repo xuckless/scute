@@ -1633,6 +1633,18 @@ pub struct InlayUi {
     pub wave_bars: usize,
     /// Volume a film starts at (0..1).
     pub volume: f64,
+    /// How far a key takes a film or song, seconds, and with Shift.
+    pub skip: f64,
+    pub skip_less: f64,
+    /// How much a key makes it louder or quieter (0..1).
+    pub volume_step: f64,
+    /// How long the keys rest before the command says where they took it, ms.
+    pub keys_rest: u64,
+    /// How much closer a key brings a picture (times), the closest it gets, and how far a key moves it (a share of
+    /// the frame).
+    pub zoom_step: f32,
+    pub zoom_most: f32,
+    pub pan_step: f32,
     /// Films start without sound.
     pub muted: bool,
     /// Films start again at the end.
@@ -2118,6 +2130,12 @@ impl Chord {
     }
 }
 
+/// Where an action's keys work, when only in one place: the first part of its name in `ui.json` `keys` (`film.back`
+/// works in a film's panel, `panel.leave` in every panel with keys of its own). `None`: everywhere.
+pub fn place(action: &str) -> Option<&str> {
+    action.split_once('.').map(|(place, _)| place)
+}
+
 impl Ui {
     /// Every key binding as (action, chord), an action once per binding in order. Bindings that don't parse are
     /// left out and named in the error list.
@@ -2197,32 +2215,6 @@ mod tests {
                 (vec![linux], vec![mac], vec![windows]),
                 "{action}"
             );
-        }
-        // No two actions share a chord on any system.
-        for (system, platform) in [
-            ("linux", Platform::Other),
-            ("macos", Platform::Mac),
-            ("windows", Platform::Other),
-        ] {
-            let mut taken: Vec<(Chord, &str)> = Vec::new();
-            for (action, keys) in &ui.keys {
-                for spec in keys.specs_on(system) {
-                    let chord = Chord::parse(spec, platform).unwrap();
-                    let other = taken.iter().find(|(c, _)| *c == chord).map(|(_, a)| *a);
-                    let palette = [action.as_str(), other.unwrap_or_default()]
-                        .iter()
-                        .any(|a| {
-                            (a.starts_with("palette") && *a != "palette")
-                                || *a == "menuClose"
-                                || *a == "fieldErase"
-                        });
-                    assert!(
-                        other.is_none() || palette,
-                        "{system}: {spec} is {action} and {other:?}"
-                    );
-                    taken.push((chord, action));
-                }
-            }
         }
     }
 

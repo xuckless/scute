@@ -189,15 +189,10 @@ fn chords_parse() {
 }
 
 #[test]
-fn bundled_keys_are_distinct() {
+fn bundled_keys_are_understood() {
     for platform in [scute_config::Platform::Mac, scute_config::Platform::Other] {
-        let (chords, bad) = Design::defaults().unwrap().ui.chords(platform);
+        let (_, bad) = Design::defaults().unwrap().ui.chords(platform);
         assert!(bad.is_empty(), "{bad:?}");
-        for (i, (a, x)) in chords.iter().enumerate() {
-            for (b, y) in &chords[i + 1..] {
-                assert_ne!(x, y, "{platform:?}: {a} and {b} share a chord");
-            }
-        }
     }
 }
 

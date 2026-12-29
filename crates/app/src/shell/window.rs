@@ -14,7 +14,7 @@ use parallax::gpui::{
 };
 use parallax::prelude::*;
 use parallax::widgets::Root;
-use scute_config::{Chord, Platform};
+use scute_config::{Chord, Platform, place};
 use scute_session::install_zsh;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -99,6 +99,7 @@ pub fn fonts(cx: &mut App) {
 
 pub fn open(cx: &mut App) {
     fonts(cx);
+    crate::pane::bind(cx);
     parallax_system::init(cx);
     // The prompt marks a shell Scute doesn't start (Rex's) sources from the owner's .zshrc.
     install_zsh();
@@ -195,10 +196,11 @@ fn chords(look: &Look) -> Rc<Vec<(String, Chord)>> {
 }
 
 /// The chords a terminal leaves to the window. The typing table's keys (Enter, Escape, Backspace, the arrows) work
-/// only while a menu or a field is open, so they are always the program's.
+/// only while a menu or a field is open, and those with a `place` only in a panel, so they are always the program's.
 pub(super) fn grid_chords(chords: &[(String, Chord)]) -> Rc<Vec<(String, Chord)>> {
     let typing = |name: &str| TYPING.iter().any(|(t, _)| *t == name);
-    Rc::new(chords.iter().filter(|(n, _)| !typing(n)).cloned().collect())
+    let ours = |name: &str| !typing(name) && place(name).is_none();
+    Rc::new(chords.iter().filter(|(n, _)| ours(n)).cloned().collect())
 }
 
 /// The theme after this one, in every window, and kept.
