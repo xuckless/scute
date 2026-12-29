@@ -417,16 +417,16 @@ impl Scute {
 
     /// The question before `shut` closes a program that runs: what runs, close anyway, keep.
     fn confirm_rows(&self, shut: Shut, cx: &App) -> Vec<Row<Pick>> {
-        let programs = &self.look.ui.programs;
         let t = &self.look.ui.tabs;
         let running = match shut {
             Shut::Tab(id) => {
                 (self.at(id).and_then(|i| self.tabs.get(i))).map(|t| self.tab_name(t, cx))
             }
-            Shut::Others(_) | Shut::Window => self
-                .tabs
-                .iter()
-                .find(|t| programs.of(&t.focused.read(cx).program()) != &programs.shell)
+            Shut::Others(id) => (self.tabs.iter())
+                .find(|t| t.id != id && self.busy(t, cx))
+                .map(|t| self.tab_name(t, cx)),
+            Shut::Window => (self.tabs.iter())
+                .find(|t| self.busy(t, cx))
                 .map(|t| self.tab_name(t, cx)),
         };
         vec![
