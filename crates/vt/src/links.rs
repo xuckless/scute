@@ -3,7 +3,7 @@
 /// What ends a link: a sentence's trailing punctuation, not part of the address.
 const TRAILING: &[char] = &['.', ',', ';', ':', '!', '?', ')', ']', '}', '>', '\'', '"'];
 /// What opens a path written in the open.
-const PATH_STARTS: &[&str] = &["/", "~/", "./", "../"];
+const PATH_STARTS: &[&str] = &["/", "~/", "./", "../", "~\\", ".\\", "..\\"];
 
 /// What a link never runs across.
 pub(crate) fn edge(c: char) -> bool {
@@ -27,7 +27,9 @@ pub fn detect(text: &str, col: usize, schemes: &[String]) -> Option<String> {
     let word: String = chars[start..end].iter().collect();
     let word = word.trim_end_matches(TRAILING);
     let link = schemes.iter().any(|s| word.starts_with(s.as_str()))
-        || PATH_STARTS.iter().any(|p| word.starts_with(p));
+        || PATH_STARTS.iter().any(|p| word.starts_with(p))
+        // A Windows drive: `C:\` or `C:/`.
+        || matches!(word.as_bytes(), [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic());
     (link && word.chars().count() > col - start && word.len() > 2).then(|| word.to_owned())
 }
 

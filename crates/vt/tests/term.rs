@@ -951,6 +951,8 @@ fn links_in_text() {
             Some("./src/main.rs:12:5"),
         ),
         ("open ~/notes.md", 6, Some("~/notes.md")),
+        ("in C:\\src\\a.rs:3", 5, Some("C:\\src\\a.rs:3")),
+        ("run .\\build.ps1", 6, Some(".\\build.ps1")),
         ("plain words", 2, None),
         ("https://x.y z", 12, None),
     ];
