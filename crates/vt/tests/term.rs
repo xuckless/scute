@@ -1177,6 +1177,7 @@ fn sixel_decodes() {
     );
     assert_eq!(sixel(b"\"1;1;8192;8193#1~"), None, "over the pixel cap");
     assert_eq!(sixel(&b"!16384?$".repeat(1 << 17)), None, "blank repeats");
+    assert_eq!(sixel(b"\"1;1;16777216;1#1@"), None, "over the side cap");
     // `$` and `-` rewind or advance without growing the picture, so what is painted is capped, not just its size.
     for (what, unit) in [
         ("rewind bomb", &b"!16384~$"[..]),

@@ -183,8 +183,8 @@ pub fn sixel(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
         }
     }
     h = h.max(px.iter().map(|p| usize::from(p.1) + 1).max().unwrap_or(0));
-    // checked: a raster header alone can claim u32::MAX × u32::MAX.
-    if w == 0 || h == 0 || w.checked_mul(h).is_none_or(|px| px > MAX_PIXELS) {
+    // Each side first: a raster header alone can claim u32::MAX × u32::MAX.
+    if w == 0 || h == 0 || w.max(h) > MAX_DIM || w * h > MAX_PIXELS {
         return None;
     }
     let mut rgba = vec![0u8; w * h * 4];
