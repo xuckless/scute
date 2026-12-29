@@ -406,24 +406,7 @@ impl Scute {
             }
         })
         .detach();
-        let fps = self.look.ui.backdrop.fps;
-        let reduce = cx.theme().motion.reduce_motion.resolve(cx.reduce_motion());
-        if fps > 0. && !reduce {
-            let step = std::time::Duration::from_secs_f32(1. / fps);
-            self._tick = Some(cx.spawn_in(window, async move |this, cx| {
-                loop {
-                    cx.background_executor().timer(step).await;
-                    let alive = this.update_in(cx, |_, window, cx| {
-                        if window.is_window_active() {
-                            cx.notify()
-                        }
-                    });
-                    if alive.is_err() {
-                        break;
-                    }
-                }
-            }));
-        }
+        self.tick(window, cx);
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 let Ok(every) = this.update(cx, |s, _| s.look.ui.restore.every) else {
@@ -441,7 +424,29 @@ impl Scute {
         .detach();
     }
 
-    /// A setting changed: draw the design as it is now, here and in every pane.
+    /// Steps the frame field at `backdrop.fps` as it is set now; none while still or with reduce motion.
+    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let fps = self.look.ui.backdrop.fps;
+        let reduce = cx.theme().motion.reduce_motion.resolve(cx.reduce_motion());
+        self._tick = (fps > 0. && !reduce).then(|| {
+            // An hour a step at most: a number past what a timer holds would panic.
+            let step = std::time::Duration::from_secs_f32((1. / fps).min(3600.));
+            cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(step).await;
+                    let alive = this.update_in(cx, |_, window, cx| {
+                        if window.is_window_active() {
+                            cx.notify()
+                        }
+                    });
+                    if alive.is_err() {
+                        break;
+                    }
+                }
+            })
+        });
+    }
+
     /// Starts, keeps or ends the film under the frame to match the wallpaper; reduce motion shows its still.
     fn play(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let reduce = cx.theme().motion.reduce_motion.resolve(cx.reduce_motion());
@@ -489,6 +494,7 @@ impl Scute {
         cx.notify();
     }
 
+    /// A setting changed: draw the design as it is now, here and in every pane.
     pub(super) fn wear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let side = self.look.ui.tabs.side;
         self.look = Look::new(live::design(cx), Screen::of(window, cx));
@@ -501,6 +507,7 @@ impl Scute {
             wallpaper::Shown::Field | wallpaper::Shown::Broken(_)
         );
         self.play(window, cx);
+        self.tick(window, cx);
         let source = self.look.frame_shader(picture);
         if source != self.frame_source {
             match cx.register_material_shader(&source) {
