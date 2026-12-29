@@ -44,7 +44,12 @@ fn choose<'a>(
         all.find(|c| !c.ends.is_empty()).or(first)
     };
     let url = src.starts_with("http://") || src.starts_with("https://");
-    let ext = Path::new(src.split(['?', '#']).next().unwrap_or(src))
+    // Only a URL has a query or a fragment: in a file's name `?` and `#` are letters.
+    let name = match url {
+        true => src.split(['?', '#']).next().unwrap_or(src),
+        false => src,
+    };
+    let ext = Path::new(name)
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase());
     // A URL can only be shown as what the app fetches itself: pictures, films, songs, pages.
@@ -379,6 +384,8 @@ mod tests {
             ("/a/x.patch", false, None, Some(Kind::Diff)),
             ("/a/index.html", false, None, Some(Kind::Web)),
             ("/a", true, None, Some(Kind::Files)),
+            ("/a/photo#1.png", false, None, Some(Kind::Image)),
+            (r"\\?\C:\a\photo.png", false, None, Some(Kind::Image)),
             ("https://example.com/", false, None, Some(Kind::Web)),
             (
                 "https://example.com/cat.png?x=1",
