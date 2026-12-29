@@ -713,13 +713,22 @@ impl Shown {
         matches!(self.body, Body::Removed)
     }
 
+    /// Where it came from: the path on the Rex host for a fetched file (`src` is then its cache file).
+    fn origin(&self) -> &str {
+        match &self.lease {
+            Lease::Cached { from, .. } | Lease::Again { from, .. } => from,
+            Lease::Own | Lease::Gone => &self.show.src,
+        }
+    }
+
     /// What it is called: its file's name, or its address.
     pub fn name(&self) -> String {
-        match source(&self.show.src) {
-            Source::Url | Source::Refused => self.show.src.clone(),
-            Source::Path => Path::new(&self.show.src)
+        let origin = self.origin();
+        match source(origin) {
+            Source::Url | Source::Refused => origin.to_owned(),
+            Source::Path => Path::new(origin)
                 .file_name()
-                .map_or(self.show.src.clone(), |n| n.to_string_lossy().into_owned()),
+                .map_or(origin.to_owned(), |n| n.to_string_lossy().into_owned()),
         }
     }
 
@@ -873,7 +882,9 @@ impl Shown {
                 }
             }
             Pick::SaveCopy => {
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                let name = Path::new(self.origin())
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned());
                 let home = scute_config::store::home_dir().unwrap_or_default();
                 let asked = cx.prompt_for_new_path(&home, name.as_deref());
                 cx.background_executor()
