@@ -36,6 +36,11 @@ const HOSTS: &[(&[(&str, &str)], &[&str], &[Kit])] = &[
         &[Kit::Fish, Kit::Starship, Kit::Sheldon],
     ),
     (
+        &[("SHELL", "/bin/bash"), ("XDG_CONFIG_HOME", "@/cfg")],
+        &["cfg/sheldon/plugins.toml"],
+        &[Kit::Bash, Kit::Sheldon],
+    ),
+    (
         &[("SHELL", "/usr/bin/nu"), ("STARSHIP_SHELL", "nu")],
         &[],
         &[Kit::Nu, Kit::Starship],
@@ -58,7 +63,9 @@ fn detects_from_env_and_files_here_and_over_a_probe() {
         let env = |k: &str| match k {
             "HOME" => Some(home.display().to_string()),
             "PATH" => Some(path.clone()),
-            _ => vars.iter().find(|v| v.0 == k).map(|v| v.1.to_string()),
+            // `@` stands for the scratch home.
+            _ => (vars.iter().find(|v| v.0 == k))
+                .map(|v| v.1.replace('@', &home.display().to_string())),
         };
         assert_eq!(detect(&env, &|p: &Path| p.exists()), *want, "host {i} here");
 
@@ -69,7 +76,7 @@ fn detects_from_env_and_files_here_and_over_a_probe() {
             .env("HOME", &home)
             .env("PATH", &path);
         for (k, v) in *vars {
-            sh.env(k, v);
+            sh.env(k, v.replace('@', &home.display().to_string()));
         }
         let out = sh.output().expect("sh runs");
         assert_eq!(

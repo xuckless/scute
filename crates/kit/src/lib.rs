@@ -44,7 +44,7 @@ const SIGNS: &[(Kit, &str, &[&str], &[&str], &[&str])] = &[
         Kit::Sheldon,
         "sheldon",
         &[],
-        &[".config/sheldon/plugins.toml"],
+        &["config/sheldon/plugins.toml"],
         &["sheldon"],
     ),
     (Kit::OhMyZsh, "ohMyZsh", &["ZSH"], &[".oh-my-zsh"], &[]),
@@ -76,13 +76,29 @@ const USER_BINS: &[&str] = &[
     "/usr/local/bin",
 ];
 
+/// A file in `SIGNS` that starts so is in the config folder: `$XDG_CONFIG_HOME`, else `~/.config`. Starship only
+/// ever reads `~/.config`, so its row names that.
+const CONFIG: &str = "config/";
+
+/// Where `file` of `SIGNS` is for someone with this `home` and `$XDG_CONFIG_HOME`.
+fn placed(file: &str, home: &Path, xdg: Option<PathBuf>) -> PathBuf {
+    match file.strip_prefix(CONFIG) {
+        Some(rest) => xdg
+            .filter(|x| x.is_absolute())
+            .unwrap_or_else(|| home.join(".config"))
+            .join(rest),
+        None => home.join(file),
+    }
+}
+
 /// The person has their own config for this tool (a file `SIGNS` names under home): the kit leaves the tool's
 /// config to them, and writes, and points the shell at, none of its own.
 fn their_config(tool: &str) -> bool {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     SIGNS.iter().filter(|s| s.1 == tool).any(|s| {
+        let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
         home.as_ref()
-            .is_some_and(|h| s.3.iter().any(|f| h.join(f).exists()))
+            .is_some_and(|h| s.3.iter().any(|f| placed(f, h, xdg.clone()).exists()))
     })
 }
 
@@ -116,9 +132,10 @@ pub fn detect(env: &dyn Fn(&str) -> Option<String>, exists: &dyn Fn(&Path) -> bo
         .filter(|(kit, id, vars, files, programs)| {
             (kit.is_shell() && shell == *id)
                 || vars.iter().any(|v| env(v).is_some_and(|s| !s.is_empty()))
-                || home
-                    .as_ref()
-                    .is_some_and(|h| files.iter().any(|f| exists(&h.join(f))))
+                || home.as_ref().is_some_and(|h| {
+                    let xdg = env("XDG_CONFIG_HOME").map(PathBuf::from);
+                    files.iter().any(|f| exists(&placed(f, h, xdg.clone())))
+                })
                 || programs
                     .iter()
                     .any(|p| dirs.iter().any(|d| exists(&d.join(p))))
@@ -138,7 +155,10 @@ pub fn probe_script() -> String {
                 .then(|| format!("[ \"${{SHELL##*/}}\" = {id} ]"))
                 .into_iter()
                 .chain(vars.iter().map(|v| format!("[ -n \"${v}\" ]")))
-                .chain(files.iter().map(|f| format!("[ -e \"$HOME/{f}\" ]")))
+                .chain(files.iter().map(|f| match f.strip_prefix(CONFIG) {
+                    Some(rest) => format!("[ -e \"${{XDG_CONFIG_HOME:-$HOME/.config}}/{rest}\" ]"),
+                    None => format!("[ -e \"$HOME/{f}\" ]"),
+                }))
                 .chain(programs.iter().flat_map(|p| {
                     std::iter::once(format!("command -v {p} >/dev/null 2>&1")).chain(
                         USER_BINS.iter().map(move |d| match d.starts_with('/') {
