@@ -93,7 +93,7 @@
     ["ui/menu/commands/*", {"choices": ["@actions"]}],
     ["ui/menu/places/*/side", {"choices": ["top", "left", "right"]}],
     ["ui/actions", {"map": true}],
-    ["ui/keyboard/optionAsAlt", {"name": "Option as Alt", "choices": ["none", "left", "right", "both"]}],
+    ["ui/keyboard/optionAsAlt", {"name": "Option as Alt", "choices": ["none", "both"], "labels": {"left": "Both", "right": "Both"}}],
     ["ui/mouse/dropMenu", {"name": "Dropped files offer to copy or move here", "help": "Their paths go to the prompt either way"}],
     ["ui/mouse/takeBack", {"choices": ["shift", "alt", "ctrl", "super"]}],
     ["ui/links/open", {"choices": ["auto", "ctrl", "alt", "shift", "super", "mod"], "labels": {"auto": "Ctrl, Cmd on a Mac"}}],

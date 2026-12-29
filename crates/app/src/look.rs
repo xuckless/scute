@@ -195,6 +195,10 @@ impl Look {
                 "ctrl".into()
             };
         }
+        // Which Option key is down is not told apart, so an older `left` or `right` means both.
+        if matches!(ui.keyboard.option_as_alt.as_str(), "left" | "right") {
+            ui.keyboard.option_as_alt = "both".into();
+        }
         Look {
             roles: t.roles(&design.ui.derive),
             light: t.is_light(&design.ui.derive),
