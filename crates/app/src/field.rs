@@ -133,7 +133,7 @@ impl Field {
         &self.text
     }
 
-    /// New words from the program: no `Change`, no undo step, the caret at the end.
+    /// New words from the program: no `Change`, the caret at the end, and no undo back into what they replaced.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         if self.text == text {
             return;
@@ -141,6 +141,9 @@ impl Field {
         self.text = text.to_owned();
         self.sel = text.len()..text.len();
         self.marked = None;
+        self.undo.clear();
+        self.redo.clear();
+        self.typing = false;
         cx.notify()
     }
 
