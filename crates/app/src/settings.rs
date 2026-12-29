@@ -690,10 +690,9 @@ impl Settings {
             Act::Next => self.look_at(Go::Next, cx),
             Act::Scrub { path, was, dx } => {
                 let meta = self.meta.meta(&path);
-                let shipped = live::value(cx, &path)
-                    .1
-                    .and_then(Value::as_f64)
-                    .unwrap_or(was);
+                let shipped = live::value(cx, &path).1.cloned();
+                let shipped = shipped.or_else(|| self.offered(&path));
+                let shipped = shipped.and_then(|v| v.as_f64()).unwrap_or(was);
                 let (min, max, step) = range(&meta, shipped);
                 // The whole range across 240 px, in steps.
                 let v = was + (max - min) * f64::from(dx) / 240.;
@@ -704,9 +703,41 @@ impl Settings {
         cx.notify()
     }
 
+    /// What settings.json offers at `path`, a part of an offered value too.
+    fn offered(&self, path: &str) -> Option<Value> {
+        let (parent, key) = path.rsplit_once('/')?;
+        let meta = self.meta.meta(parent);
+        meta.offer
+            .get(key)
+            .cloned()
+            .or_else(|| self.offered(parent)?.pointer(&format!("/{key}")).cloned())
+    }
+
+    /// What the row at `path` goes back to when nothing ships there: a key only offered is taken away (`null`), an
+    /// item of an offered list is the offered one. `None` for something the person added.
+    fn baseline(&self, path: &str, cx: &App) -> Option<Value> {
+        let offered = self.offered(path)?;
+        let (parent, _) = path.rsplit_once('/')?;
+        match live::value(cx, parent).0 {
+            Some(Value::Array(_)) => Some(offered),
+            _ => Some(Value::Null),
+        }
+    }
+
     /// Puts `value` at `path`, live; a refusal shows on the row.
     fn apply(&mut self, path: &str, value: Value, cx: &mut Context<Self>) {
-        match live::set(cx, path, value) {
+        // A part of something offered that the file doesn't hold yet: the whole offered value goes in, with this
+        // part changed.
+        let (mut at, mut put) = (path.to_owned(), value);
+        while let Some((parent, key)) = at.rsplit_once('/')
+            && live::value(cx, parent).0.is_none()
+            && let Some(mut whole) = self.offered(parent)
+            && let Some(slot) = whole.pointer_mut(&format!("/{key}"))
+        {
+            *slot = put;
+            (at, put) = (parent.to_owned(), whole);
+        }
+        match live::set(cx, &at, put) {
             Ok(()) => self.notes.remove(path),
             Err(e) => self.notes.insert(path.to_owned(), e),
         };
@@ -731,8 +762,9 @@ impl Settings {
     }
 
     fn reset(&mut self, path: &str, cx: &mut Context<Self>) {
-        let shipped = live::value(cx, path).1.cloned().unwrap_or(Value::Null);
-        self.change(path, path, shipped, cx)
+        let shipped = live::value(cx, path).1.cloned();
+        let shipped = shipped.or_else(|| self.baseline(path, cx));
+        self.change(path, path, shipped.unwrap_or(Value::Null), cx)
     }
 
     /// A field to type in, focused; `on` hears each of its events with its words. Enter and Escape end the mode.
@@ -761,7 +793,8 @@ impl Settings {
 
     /// Starts typing the value at `path`: words as they are, anything else as JSON.
     fn edit(&mut self, path: &str, kind: Kind, cx: &mut Context<Self>) {
-        let now = live::value(cx, path).0.cloned().unwrap_or(Value::Null);
+        let now = live::value(cx, path).0.cloned();
+        let now = now.or_else(|| self.offered(path)).unwrap_or(Value::Null);
         let text = match &now {
             Value::String(s) => s.clone(),
             v => v.to_string(),
@@ -881,7 +914,10 @@ impl Settings {
                 let (now, shipped) = live::value(cx, &row.path);
                 let held = now.is_some();
                 let now = now.cloned().unwrap_or_else(|| row.value.clone());
-                let shipped = shipped.cloned().or_else(|| (!held).then(|| now.clone()));
+                let shipped = shipped.cloned().or_else(|| match held {
+                    true => self.baseline(&row.path, cx),
+                    false => Some(now.clone()),
+                });
                 (row, now, shipped)
             })
             .collect::<Vec<_>>()
@@ -1418,7 +1454,9 @@ impl Settings {
     ) -> AnyElement {
         let look = &self.look;
         let v = now.as_f64().unwrap_or(0.);
-        let (min, max, step) = range(&row.meta, shipped.and_then(Value::as_f64).unwrap_or(v));
+        let from = shipped.and_then(Value::as_f64);
+        let from = from.or_else(|| self.offered(&row.path)?.as_f64());
+        let (min, max, step) = range(&row.meta, from.unwrap_or(v));
         let t = ((v - min) / (max - min).max(f64::EPSILON)).clamp(0., 1.) as f32;
         let path = row.path.clone();
         let shown = match &row.meta.unit {
