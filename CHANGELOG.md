@@ -8,6 +8,8 @@ and the project follows [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - Built on Parallax 0.11.
+- Programs can no longer read what you last copied (OSC 52), here or over SSH, until you allow it: turn off "Keep what
+  you copied private" under Your choices, or allow one host in `trust.json`. Pasting works as before.
 - A pane's header has Zoom and Close only in a split: a lone pane is closed by its tab. Each `pane.buttons` row says when
   it shows (`when`: `always` or `split`).
 - A pane's header takes a colour only from a full-screen program, and fades from one colour to the next.

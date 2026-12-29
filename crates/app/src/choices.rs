@@ -1,4 +1,5 @@
-//! Your choices: what Scute may ask about and what closing does, in plain words, everything off until it is turned on.
+//! Your choices: what Scute may ask about and what closing does, in plain words, off until turned on, but for reading the
+//! clipboard, which programs may not do until it is allowed.
 //! The welcome's last step draws them; they stay in the settings for good. What each choice sets is data (`settings.json`
 //! `choices`).
 

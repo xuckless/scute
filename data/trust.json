@@ -6,6 +6,6 @@
   "controls": "show",
   "follow_links": "show",
   "clipboard_write": "show",
-  "clipboard_read": "show",
+  "clipboard_read": "never",
   "hosts": {}
 }

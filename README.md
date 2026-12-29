@@ -238,13 +238,14 @@ table below is made by `scripts/keys-table.py` from that file.
 
 Scute never asks "are you sure?" on its own. Closing a tab ends every program in it, pasting pastes, and pictures, films
 and web pages that a program shows load at once. That also means any program you run, here or on a computer you are
-logged in to, can open a web address and read what you last copied. The first start shows every safety popup with a
-switch, all off; they stay in the settings under "Your choices".
+logged in to, can open a web address. What you last copied is the exception: programs can't read it until you turn off
+"Keep what you copied private". The first start shows every safety popup with a switch, all off; they and that switch
+stay in the settings under "Your choices".
 
 The finer rules are data in `trust.json` and take `show`, `click` or `never`. You can change a rule for one host:
 
 ```json
-{ "hosts": { "example.com": { "web_pages": "click", "clipboard_read": "never" } } }
+{ "hosts": { "example.com": { "web_pages": "click", "clipboard_read": "show" } } }
 ```
 
 ## Rex
