@@ -1,7 +1,7 @@
 //! A window's life: the app opening, the bundled type, a new window and what it starts with, what it hears of the
 //! world, its clocks, the film under the frame, the corner's word, and wearing the design again.
 
-use super::{Moved, Over, Scute, Shut, TYPING};
+use super::{Closed, Moved, Over, Scute, Shut, TYPING};
 use crate::live::{self, Live};
 use crate::look::{Look, Room, Screen, room, sized};
 use crate::restore::State;
@@ -521,7 +521,8 @@ impl Scute {
                 Room::Regular | Room::Wide
             );
         }
-        for p in self.tabs.iter().flat_map(|t| t.root.panes()) {
+        let held = self.closed.iter().flat_map(Closed::panes);
+        for p in (self.tabs.iter().flat_map(|t| t.root.panes())).chain(held) {
             let (look, chords) = (self.look.clone(), grid_chords(&self.chords));
             p.update(cx, |p, cx| p.set_look(look, chords, cx));
         }
