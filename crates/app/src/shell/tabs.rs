@@ -20,6 +20,7 @@ use parallax::gpui::{
     WindowId,
 };
 use scute_config::StartIn;
+use scute_config::scee::{Dialect, quote_for};
 use scute_session::{On, default_socket};
 use scute_vt::Progress;
 use std::sync::Mutex;
@@ -130,15 +131,20 @@ impl Scute {
 
     /// Changes the active pane's folder, typed as a command at its prompt.
     pub(super) fn cd(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let line = self
-            .look
-            .ui
-            .palette
-            .cd
-            .replace("{}", &folder.replace('\'', "'\\''"));
-        if let Some(p) = self.focused(window, cx) {
-            p.update(cx, |p, cx| p.put(&line, cx));
-        }
+        let Some(p) = self.focused(window, cx) else {
+            return;
+        };
+        let dialect = Dialect::of(&p.read(cx).program());
+        // Without `/d`, cmd stays on the drive it is on.
+        let drive = match dialect {
+            Dialect::Cmd => "/d ",
+            Dialect::Posix | Dialect::PowerShell => "",
+        };
+        // A quoted `~` is no home to a shell, so the folder goes out in full.
+        let folder = real(folder).display().to_string();
+        let to = format!("{drive}{}", quote_for(dialect, &[folder]));
+        let line = self.look.ui.palette.cd.replace("{}", &to);
+        p.update(cx, |p, cx| p.put(&line, cx));
     }
 
     /// Every row the palette can show at `step`, before ranking: (what it reads, (icon, keys, pick)).
