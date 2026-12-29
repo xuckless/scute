@@ -689,19 +689,32 @@ impl Shown {
     }
 
     /// Moves the hand on: `Hand::next` decides, this does.
-    fn hold(&mut self, grip: Grip) {
+    fn hold(&mut self, grip: Grip, cx: &App) {
         let (hand, sizes) = self.hand.next(grip, (self.show.cols, self.show.rows));
         self.hand = hand;
         match sizes {
             Sizes::Same => {}
             Sizes::Set(cols, rows) => (self.show.cols, self.show.rows) = (cols, rows),
+            // The command says what `scee` will read back: only a size its kind has a flag for in `commands.json`,
+            // within that flag's range, and shown at that size.
             Sizes::Write => {
-                self.show.argv = self.show.rewrite("cols", Some(&self.show.cols.to_string()));
-                // A picture or film keeps its shape from its width alone, unless the command named its height.
-                if self.show.flag("rows").is_some()
-                    || !matches!(self.show.kind, Kind::Image | Kind::Film)
-                {
-                    self.show.argv = self.show.rewrite("rows", Some(&self.show.rows.to_string()));
+                let commands = &live::design(cx).commands;
+                let kind = self.show.kind.name();
+                for flag in ["cols", "rows"] {
+                    let range = (commands.values().filter(|c| c.inlay == kind))
+                        .find_map(|c| c.flags.get(flag));
+                    let Some(range) = range else {
+                        continue;
+                    };
+                    let size = match flag {
+                        "cols" => &mut self.show.cols,
+                        _ => &mut self.show.rows,
+                    };
+                    *size = f64::from(*size)
+                        .max(range.min.unwrap_or(1.))
+                        .min(range.max.unwrap_or(f64::MAX)) as u16;
+                    let said = size.to_string();
+                    self.show.argv = self.show.rewrite(flag, Some(&said));
                 }
             }
         }
@@ -746,7 +759,7 @@ impl Shown {
         if let Body::Media(m) = &mut self.body {
             m.rest(cx)
         }
-        self.hold(Grip::Rest);
+        self.hold(Grip::Rest, cx);
     }
 
     /// Takes in what the person (or a film) did; says what the pane should type.
@@ -786,11 +799,11 @@ impl Shown {
                     }
                 }
             }
-            Do::Close => self.hold(Grip::Close),
-            Do::Menu(at) => self.hold(Grip::Menu(at)),
-            Do::SizeFrom(at) => self.hold(Grip::From(at)),
-            Do::Size(at) => self.hold(Grip::To(at, cell)),
-            Do::SizeDone => self.hold(Grip::Done),
+            Do::Close => self.hold(Grip::Close, cx),
+            Do::Menu(at) => self.hold(Grip::Menu(at), cx),
+            Do::SizeFrom(at) => self.hold(Grip::From(at), cx),
+            Do::Size(at) => self.hold(Grip::To(at, cell), cx),
+            Do::SizeDone => self.hold(Grip::Done, cx),
             Do::Sort(i) => {
                 if let Body::Table(t) = &mut self.body {
                     let name = t.head.get(i).cloned().unwrap_or_default();
@@ -845,7 +858,7 @@ impl Shown {
                 }
             }
             Do::Pick(pick) => {
-                self.hold(Grip::Close);
+                self.hold(Grip::Close, cx);
                 return self.pick(pick, line, ui, cx);
             }
         }
