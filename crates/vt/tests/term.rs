@@ -320,6 +320,12 @@ fn plain_stream_is_not_held() {
 
 #[test]
 fn keys_encode() {
+    // Option is not Alt on a Mac unless `keyboard.optionAsAlt` says so.
+    const ALT_B: &[u8] = if cfg!(target_os = "macos") {
+        b"b"
+    } else {
+        b"\x1bb"
+    };
     use scute_vt::keys::Mods;
     let none = Mods::default();
     let ctrl = Mods { ctrl: true, ..none };
@@ -340,7 +346,7 @@ fn keys_encode() {
         ("letter", b"", "a", none, Some("a"), b"a"),
         ("shifted letter", b"", "a", shift, Some("A"), b"A"),
         ("ctrl c", b"", "c", ctrl, None, b"\x03"),
-        ("alt b", b"", "b", alt, Some("b"), b"\x1bb"),
+        ("alt b", b"", "b", alt, Some("b"), ALT_B),
         ("enter", b"", "enter", none, None, b"\r"),
         ("backspace", b"", "backspace", none, None, b"\x7f"),
         ("tab", b"", "tab", none, None, b"\t"),
