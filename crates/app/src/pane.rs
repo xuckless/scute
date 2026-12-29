@@ -15,14 +15,14 @@ use base64::Engine as _;
 use parallax::gpui::{
     AppContext as _, Bounds, ClipboardItem, ClipboardKind, Context, CursorStyle,
     ElementInputHandler, EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle,
-    HitboxBehavior, Hsla, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    HitboxBehavior, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
     ScrollEvent, Size, Styled, Task, UTF16Selection, WeakEntity, Window, canvas, div, px,
 };
 use parallax::motion::{Curves, Timing};
 use parallax::prelude::*;
 use scute_config::scee::{Opens, Show};
-use scute_config::{Allow, Chord, Platform};
+use scute_config::{Allow, Chord, Platform, Rgb};
 use scute_session::{
     Answers, Backend, Colours, Error, Input, Killed, LinkState, Output, Pane, Remote, open_first,
 };
@@ -183,8 +183,10 @@ pub struct TermPane {
     term: Term,
     seat: Seat,
     frame: Option<Rc<Frame>>,
-    /// The colour the header wears, following the program's top row once a change has held.
+    /// The colour the header wears, following a full-screen program's top row once a change has held.
     header: Header,
+    /// The look at a header's change when it would have held; the next change's takes its place.
+    _hold: Option<Task<()>>,
     pub focus: FocusHandle,
     look: Look,
     chords: Rc<Vec<(String, Chord)>>,
@@ -398,7 +400,8 @@ impl TermPane {
             place,
             seat,
             frame: None,
-            header: Header::Settled(None),
+            header: Header::Own,
+            _hold: None,
             focus: cx.focus_handle(),
             look,
             chords,
@@ -657,32 +660,70 @@ impl TermPane {
         (host, path)
     }
 
-    /// The colour the header wears: the program's top-row colour once it has held (`Header`).
-    pub fn header_ground(&self) -> Option<Hsla> {
-        self.header.shown()
+    /// The colour the header wears (`Header`) and how solid it is: a program's own, solid as its cells are, else the
+    /// terminal's ground, as see-through as the grid paints it (`pane.opacity`).
+    pub fn header_ground(&self) -> (Rgb, f32) {
+        let own = self
+            .frame
+            .as_ref()
+            .map_or(to_vt(self.look.roles.ground), |f| f.bg);
+        let (c, solid) = match self.header.worn() {
+            Some(c) => (c, 1.),
+            None => (own, self.look.ui.pane.opacity),
+        };
+        (Rgb([c.0, c.1, c.2]), solid)
     }
 
-    /// The colour the program paints most of its top row in (its own ground where it paints none): the pane header
-    /// wears it, so the header and the program's first row read as one surface.
-    fn top_ground(&self) -> Option<Hsla> {
+    /// The colour a full-screen program paints its top row in, none where that is mostly the terminal's own ground:
+    /// the one over `TAKES` of the row, or the one the header wears while it keeps `KEEPS`. So two colours near half
+    /// each never pass the header back and forth.
+    fn top_ground(&self) -> Option<scute_vt::Rgb> {
         let frame = self.frame.as_ref()?;
-        let mut cover: Vec<(scute_vt::Rgb, u16)> = vec![(frame.bg, frame.cols)];
+        let mut cover: Vec<(scute_vt::Rgb, u16)> = Vec::new();
         for run in frame.rows.first()? {
-            let bg = if run.look.inverse {
-                run.look.fg.unwrap_or(frame.fg)
-            } else {
-                run.look.bg.unwrap_or(frame.bg)
+            let bg = match run.look.inverse {
+                true => Some(run.look.fg.unwrap_or(frame.fg)),
+                false => run.look.bg,
             };
-            cover[0].1 = cover[0].1.saturating_sub(run.cols);
+            let Some(bg) = bg else { continue };
             match cover.iter_mut().find(|(c, _)| *c == bg) {
                 Some((_, n)) => *n += run.cols,
                 None => cover.push((bg, run.cols)),
             }
         }
-        cover
-            .into_iter()
-            .max_by_key(|(_, n)| *n)
-            .map(|(c, _)| vt(c))
+        leading(&cover, frame.cols, self.header.worn())
+    }
+
+    /// Takes the terminal's newest frame and moves the header on with it. The window calls this before it draws the
+    /// pane's header, so header and grid show the same frame: a header moved on by the pane's own draw came a draw
+    /// late, and GPUI drops a `notify` made while it draws, so "a draw late" was whenever something else drew next.
+    pub fn catch_up(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let ev = match self.term.frame() {
+            Ok(Some(f)) => {
+                self.frame = Some(Rc::new(f));
+                match self.term.alternate_screen() {
+                    true => HeaderEvent::Program(self.top_ground()),
+                    false => HeaderEvent::Shell,
+                }
+            }
+            Ok(None) => HeaderEvent::Tick,
+            Err(e) => {
+                log::warn!("frame: {e:?}");
+                HeaderEvent::Tick
+            }
+        };
+        let settle = Duration::from_millis(self.look.ui.pane.header_settle_ms);
+        self.header = self.header.next(ev, now, settle);
+        // A change that starts holding now is looked at again when it would have held.
+        if let Header::Changing { since, hold, .. } = self.header
+            && since == now
+        {
+            self._hold = Some(cx.spawn(async move |me, cx| {
+                cx.background_executor().timer(hold).await;
+                let _ = me.update(cx, |_, cx| cx.notify());
+            }));
+        }
     }
 
     /// What its session is called, or `local`.
@@ -1736,67 +1777,112 @@ fn status(f: &[(String, String)]) -> Status {
     }
 }
 
-/// The header's colour: the program's top-row colour, taken once a change has held for `pane.headerSettleMs`. A
-/// program that clears its screen and paints it again shows the cleared row for a frame; the header doesn't blink.
+/// How much of the top row (%) a colour must cover for the header to take it, and to keep it once worn.
+const TAKES: u32 = 60;
+const KEEPS: u32 = 40;
+
+/// How many times `pane.headerSettleMs` the top row must have rested for its next change to count as a new look, not
+/// as one more turn of a row that keeps changing.
+const CALM: u32 = 8;
+
+/// The colour of a top row `cols` wide that the header follows, given how many columns each covers and what it wears.
+fn leading(
+    cover: &[(scute_vt::Rgb, u16)],
+    cols: u16,
+    worn: Option<scute_vt::Rgb>,
+) -> Option<scute_vt::Rgb> {
+    let over = |share: u32| move |n: u16| u32::from(n) * 100 >= share * u32::from(cols);
+    let (takes, keeps) = (over(TAKES), over(KEEPS));
+    (cover.iter().find(|(_, n)| takes(*n)))
+        .or_else(|| cover.iter().find(|(c, n)| Some(*c) == worn && keeps(*n)))
+        .map(|(c, _)| *c)
+}
+
+/// The colour the header wears: `None` is the terminal's own ground. Only a program that holds the whole screen dresses
+/// it; the shell's output scrolling by is text, whatever its colours. Every pair of state and event is a row of
+/// `next`: a new behaviour is a new state or event there (and rows in the test's table).
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Header {
-    Settled(Option<Hsla>),
-    /// The top row turned `to` at `since`; `shown` stays until it holds.
-    Changing {
-        shown: Option<Hsla>,
-        to: Option<Hsla>,
+    /// The terminal's own ground: the shell has the screen, or a program that hasn't painted its top row yet.
+    Own,
+    /// A program's top row, that way since `since`.
+    Settled {
+        worn: Option<scute_vt::Rgb>,
         since: Instant,
+    },
+    /// The top row turned `to` at `since`; `worn` stays until that has held for `hold`.
+    Changing {
+        worn: Option<scute_vt::Rgb>,
+        to: Option<scute_vt::Rgb>,
+        since: Instant,
+        hold: Duration,
     },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum HeaderEvent {
-    /// A frame was drawn with this top-row colour.
-    Drawn(Option<Hsla>),
+    /// A new frame of the main screen.
+    Shell,
+    /// A new frame of a full-screen program, with this top row.
+    Program(Option<scute_vt::Rgb>),
     /// A draw with no new frame: time passed.
     Tick,
 }
 
 impl Header {
     /// What the header wears now.
-    fn shown(self) -> Option<Hsla> {
+    fn worn(self) -> Option<scute_vt::Rgb> {
         match self {
-            Header::Settled(c) | Header::Changing { shown: c, .. } => c,
+            Header::Own => None,
+            Header::Settled { worn, .. } | Header::Changing { worn, .. } => worn,
         }
     }
 
     fn next(self, ev: HeaderEvent, now: Instant, settle: Duration) -> Header {
-        let held = |since: Instant| now.duration_since(since) >= settle;
-        match (self, ev) {
-            (Header::Settled(c), HeaderEvent::Drawn(top)) if top == c => Header::Settled(c),
-            (Header::Settled(c), HeaderEvent::Drawn(top)) => match settle.is_zero() {
-                true => Header::Settled(top),
-                false => Header::Changing {
-                    shown: c,
-                    to: top,
-                    since: now,
-                },
+        use HeaderEvent::{Program, Shell, Tick};
+        let turn = |worn, to, hold: Duration| match hold.is_zero() {
+            true => Header::Settled {
+                worn: to,
+                since: now,
             },
-            (Header::Settled(c), HeaderEvent::Tick) => Header::Settled(c),
-            // Back to what shows before it held: the blink that never was.
-            (Header::Changing { shown, .. }, HeaderEvent::Drawn(top)) if top == shown => {
-                Header::Settled(shown)
-            }
-            (Header::Changing { to, since, .. }, HeaderEvent::Drawn(top)) if top == to => {
-                match held(since) {
-                    true => Header::Settled(to),
-                    false => self,
+            false => Header::Changing {
+                worn,
+                to,
+                since: now,
+                hold,
+            },
+        };
+        match (self, ev) {
+            // The program left (or never came): its colours go with it.
+            (Header::Own | Header::Settled { .. } | Header::Changing { .. }, Shell) => Header::Own,
+            (Header::Own, Program(None) | Tick) => Header::Own,
+            (Header::Own, Program(to)) => turn(None, to, settle),
+            (Header::Settled { .. }, Tick) => self,
+            (Header::Settled { worn, .. }, Program(to)) if to == worn => self,
+            // A row that keeps changing must hold for longer: the header rests while it blinks.
+            (Header::Settled { worn, since }, Program(to)) => {
+                let calm = settle * CALM;
+                match now.duration_since(since) >= calm {
+                    true => turn(worn, to, settle),
+                    false => turn(worn, to, calm),
                 }
             }
-            (Header::Changing { to, since, .. }, HeaderEvent::Tick) => match held(since) {
-                true => Header::Settled(to),
-                false => self,
-            },
+            // Back to what shows before it held: the blink that never was.
+            (Header::Changing { worn, .. }, Program(to)) if to == worn => {
+                Header::Settled { worn, since: now }
+            }
             // Something else again: it starts holding from now.
-            (Header::Changing { shown, .. }, HeaderEvent::Drawn(top)) => Header::Changing {
-                shown,
-                to: top,
-                since: now,
+            (Header::Changing { worn, to, hold, .. }, Program(top)) if top != to => {
+                turn(worn, top, hold)
+            }
+            (
+                Header::Changing {
+                    to, since, hold, ..
+                },
+                Program(_) | Tick,
+            ) => match now.duration_since(since) >= hold {
+                true => Header::Settled { worn: to, since },
+                false => self,
             },
         }
     }
@@ -1804,38 +1890,6 @@ impl Header {
 
 impl Render for TermPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let now = Instant::now();
-        let drawn = match self.term.frame() {
-            Ok(Some(f)) => {
-                self.frame = Some(Rc::new(f));
-                Some(self.top_ground())
-            }
-            Ok(None) => None,
-            Err(e) => {
-                log::warn!("frame: {e:?}");
-                None
-            }
-        };
-        let settle = Duration::from_millis(self.look.ui.pane.header_settle_ms);
-        let header = match drawn {
-            Some(top) => self.header.next(HeaderEvent::Drawn(top), now, settle),
-            None => self.header.next(HeaderEvent::Tick, now, settle),
-        };
-        // A change that starts holding now is looked at again when it would have held.
-        if let Header::Changing { since, .. } = header
-            && since == now
-        {
-            cx.spawn(async move |me, cx| {
-                cx.background_executor().timer(settle).await;
-                let _ = me.update(cx, |_, cx| cx.notify());
-            })
-            .detach();
-        }
-        // The window drew the header before this draw moved it on: a colour that now shows needs one more.
-        if header.shown() != self.header.shown() {
-            cx.notify();
-        }
-        self.header = header;
         let metrics = self.cell(window);
         let line = px(metrics.cell().1);
         if let Some(keys) = self.hand_keys.take() {
@@ -2592,67 +2646,185 @@ fn press(b: MouseButton) -> Press {
 
 #[cfg(test)]
 mod tests {
-    /// The header follows the top row only once a colour holds: a frame of something else in between is no blink.
+    use super::*;
+
+    /// The header takes a colour that leads clearly and keeps it until it clearly doesn't: a near tie never flips it.
     #[test]
-    fn the_header_takes_a_colour_once_it_holds() {
-        use super::{Header as H, HeaderEvent as E};
-        use parallax::gpui::{Hsla, hsla};
-        use std::time::{Duration, Instant};
-        let settle = Duration::from_millis(150);
-        let t0 = Instant::now();
-        let (early, late) = (
-            t0 + Duration::from_millis(50),
-            t0 + Duration::from_millis(200),
-        );
-        let green: Option<Hsla> = Some(hsla(0.33, 0.5, 0.4, 1.));
-        let grey: Option<Hsla> = Some(hsla(0., 0., 0.1, 1.));
-        let blue: Option<Hsla> = Some(hsla(0.6, 0.5, 0.4, 1.));
-        let to_grey = H::Changing {
-            shown: green,
-            to: grey,
-            since: t0,
-        };
-        // (from, event, at, settle, to).
+    fn the_header_follows_the_colour_that_leads() {
+        let (red, blue) = (scute_vt::Rgb(160, 40, 40), scute_vt::Rgb(30, 60, 150));
+        // (red's columns, blue's columns of 100, worn, what leads).
         let rows = [
-            (
-                H::Settled(green),
-                E::Drawn(green),
-                early,
-                settle,
-                H::Settled(green),
-            ),
-            (H::Settled(green), E::Drawn(grey), t0, settle, to_grey),
-            (
-                H::Settled(green),
-                E::Drawn(grey),
-                t0,
-                Duration::ZERO,
-                H::Settled(grey),
-            ),
-            (H::Settled(green), E::Tick, late, settle, H::Settled(green)),
-            (to_grey, E::Drawn(green), early, settle, H::Settled(green)),
-            (to_grey, E::Drawn(grey), early, settle, to_grey),
-            (to_grey, E::Drawn(grey), late, settle, H::Settled(grey)),
-            (to_grey, E::Tick, early, settle, to_grey),
-            (to_grey, E::Tick, late, settle, H::Settled(grey)),
-            (
-                to_grey,
-                E::Drawn(blue),
-                early,
-                settle,
-                H::Changing {
-                    shown: green,
-                    to: blue,
-                    since: early,
-                },
-            ),
+            (0, 0, None, None),
+            (0, 0, Some(red), None),
+            (100, 0, None, Some(red)),
+            (60, 40, None, Some(red)),
+            (59, 41, None, None),
+            (52, 48, Some(red), Some(red)),
+            (48, 52, Some(red), Some(red)),
+            (48, 52, Some(blue), Some(blue)),
+            (40, 59, Some(red), Some(red)),
+            (39, 59, Some(red), None),
+            (40, 60, Some(red), Some(blue)),
         ];
-        for (i, (from, ev, at, settle, want)) in rows.into_iter().enumerate() {
-            assert_eq!(from.next(ev, at, settle), want, "row {i}");
+        for (r, b, worn, want) in rows {
+            assert_eq!(
+                leading(&[(red, r), (blue, b)], 100, worn),
+                want,
+                "{r} {b} {worn:?}"
+            );
         }
     }
 
-    use super::*;
+    /// The header follows a full-screen program's top row once a colour holds, and rests while the row keeps changing.
+    #[test]
+    fn every_header_state_meets_every_event() {
+        use HeaderEvent::{Program, Shell, Tick};
+        let settle = Duration::from_millis(150);
+        let calm = settle * CALM;
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let colour = |r| Some(scute_vt::Rgb(r, 40, 40));
+        let (green, grey, blue) = (colour(1), colour(2), colour(3));
+        let settled = |worn, ms| Header::Settled {
+            worn,
+            since: at(ms),
+        };
+        let changing = |worn, to, ms, hold| Header::Changing {
+            worn,
+            to,
+            since: at(ms),
+            hold,
+        };
+        let own = Header::Own;
+        // (what, from, event, at ms, to).
+        let rows = [
+            ("a shell stays bare", own, Shell, 50, own),
+            ("time passes over a shell", own, Tick, 50, own),
+            (
+                "a program that painted nothing yet",
+                own,
+                Program(None),
+                50,
+                own,
+            ),
+            (
+                "a program paints",
+                own,
+                Program(green),
+                50,
+                changing(None, green, 50, settle),
+            ),
+            ("the program left", settled(green, 0), Shell, 50, own),
+            (
+                "time passes",
+                settled(green, 0),
+                Tick,
+                5000,
+                settled(green, 0),
+            ),
+            (
+                "the same again",
+                settled(green, 0),
+                Program(green),
+                50,
+                settled(green, 0),
+            ),
+            (
+                "a new look after rest",
+                settled(green, 0),
+                Program(grey),
+                1200,
+                changing(green, grey, 1200, settle),
+            ),
+            (
+                "another change too soon",
+                settled(green, 0),
+                Program(grey),
+                1199,
+                changing(green, grey, 1199, calm),
+            ),
+            (
+                "its row cleared too soon",
+                settled(green, 0),
+                Program(None),
+                400,
+                changing(green, None, 400, calm),
+            ),
+            (
+                "the program left mid-change",
+                changing(green, grey, 0, settle),
+                Shell,
+                50,
+                own,
+            ),
+            (
+                "back before it held",
+                changing(green, grey, 0, settle),
+                Program(green),
+                50,
+                settled(green, 50),
+            ),
+            (
+                "a third colour",
+                changing(green, grey, 0, settle),
+                Program(blue),
+                50,
+                changing(green, blue, 50, settle),
+            ),
+            (
+                "a third colour, restless",
+                changing(green, grey, 0, calm),
+                Program(blue),
+                50,
+                changing(green, blue, 50, calm),
+            ),
+            (
+                "holding",
+                changing(green, grey, 0, settle),
+                Program(grey),
+                149,
+                changing(green, grey, 0, settle),
+            ),
+            (
+                "held",
+                changing(green, grey, 0, settle),
+                Program(grey),
+                150,
+                settled(grey, 0),
+            ),
+            (
+                "holding, no new frame",
+                changing(green, grey, 0, settle),
+                Tick,
+                149,
+                changing(green, grey, 0, settle),
+            ),
+            (
+                "held, no new frame",
+                changing(green, grey, 0, settle),
+                Tick,
+                150,
+                settled(grey, 0),
+            ),
+            (
+                "restless, not held yet",
+                changing(green, grey, 0, calm),
+                Tick,
+                150,
+                changing(green, grey, 0, calm),
+            ),
+        ];
+        for (what, from, ev, ms, want) in rows {
+            assert_eq!(from.next(ev, at(ms), settle), want, "{what}");
+        }
+        // `headerSettleMs` 0: every change shows at once.
+        for from in [own, settled(green, 0)] {
+            assert_eq!(
+                from.next(Program(grey), at(50), Duration::ZERO),
+                settled(grey, 50)
+            );
+        }
+    }
 
     #[test]
     fn every_mouse_state_meets_every_event() {

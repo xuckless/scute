@@ -6,7 +6,7 @@ use crate::look::hsla;
 use crate::pane::TermPane;
 use crate::programs::{glyph, sign};
 use parallax::gpui::{
-    AnyElement, App, ClickEvent, Context, CornerShape, Div, Entity, EntityId, InteractiveElement,
+    AnyElement, App, ClickEvent, Context, CornerShape, Entity, EntityId, Hsla, InteractiveElement,
     IntoElement, MouseButton, MouseDownEvent, ParentElement, Role, SharedString,
     StatefulInteractiveElement, StyleRefinement, Styled, Window, div, px,
 };
@@ -14,6 +14,16 @@ use parallax::icons::icon;
 use parallax::prelude::*;
 use parallax_style::layout_id::LayoutIdExt as _;
 use parallax_style::transition::{Props, TransitionExt as _};
+use scute_config::{PaneButton, Rgb, When, contrast, legible};
+
+/// The header buttons (`pane.buttons`) that mean something in a tab of `panes` panes. A zoomed pane's tab still has
+/// the others, so the button that leaves the zoom stays.
+fn fitting(buttons: &[PaneButton], panes: usize) -> impl Iterator<Item = &PaneButton> {
+    buttons.iter().filter(move |b| match b.when {
+        When::Always => true,
+        When::Split => panes > 1,
+    })
+}
 
 impl Scute {
     /// A split as sheets: a pane on its own sheet (its header, then the terminal), a run as its splits in a row or a
@@ -133,7 +143,7 @@ impl Scute {
                 cx.notify()
             });
         };
-        let shut = self.header_button(format!("aside-shut-{id}"), "x", "Close", shut, cx);
+        let shut = self.header_button(format!("aside-shut-{id}"), "x", "Close", r.ground, shut, cx);
         div()
             .id(("aside", id))
             .capture_any_mouse_down(press)
@@ -166,16 +176,32 @@ impl Scute {
             .into_any_element()
     }
 
-    /// A small button in a sheet's header.
+    /// `c` as it reads on `on`, whatever colour a program gave that: the walk every theme's own inks take
+    /// (`derive`), toward the darker or the lighter end of the theme.
+    fn reads(&self, c: Rgb, on: Rgb, want: f64) -> Hsla {
+        let r = &self.look.roles;
+        let end = match contrast(r.ink, on) >= contrast(r.ground, on) {
+            true => r.ink,
+            false => r.ground,
+        };
+        hsla(legible(c, on, end, want, self.look.ui.derive.walk))
+    }
+
+    /// A small button in a sheet's header, which is `on` this colour.
     fn header_button(
         &self,
         id: String,
         glyph: &str,
         label: &str,
+        on: Rgb,
         press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
         cx: &App,
     ) -> AnyElement {
-        let pn = &self.look.ui.pane;
+        let (r, pn, d) = (&self.look.roles, &self.look.ui.pane, &self.look.ui.derive);
+        let wash = Hsla {
+            a: self.look.wash(pn.button_hover).a,
+            ..self.reads(r.ink, on, d.ink)
+        };
         div()
             .id(SharedString::from(id))
             .size(self.look.g(pn.button))
@@ -185,11 +211,11 @@ impl Scute {
             .rounded(self.look.g(pn.button_radius))
             .corner_shape(CornerShape::Continuous)
             .cursor_pointer()
-            .hover(|d| d.bg(self.look.wash(pn.button_hover)))
+            .hover(move |d| d.bg(wash))
             .role(Role::Button)
             .aria_label(SharedString::from(label.to_owned()))
             .on_click(press)
-            .child(icon(SharedString::from(glyph.to_owned())).color(hsla(self.look.roles.ink3)))
+            .child(icon(SharedString::from(glyph.to_owned())).color(self.reads(r.ink3, on, d.ink3)))
             .transition(Props::COLORS, cx.theme().motion.hover.clone())
             .into_any_element()
     }
@@ -207,6 +233,7 @@ impl Scute {
         let id = pane.entity_id().as_u64();
         let motion = cx.theme().motion.clone();
         let see_through = pn.opacity < 1.;
+        pane.update(cx, |p, cx| p.catch_up(cx));
         let header = self.pane_header(pane, on, cx);
         let me = pane.clone();
         let sheet = div()
@@ -309,14 +336,16 @@ impl Scute {
     }
 
     /// A pane's header: the program's mark, the pane's name and its buttons (`pane.buttons`), on the program's top-row
-    /// colour.
-    fn pane_header(&self, pane: &Entity<TermPane>, on: bool, cx: &mut Context<Self>) -> Div {
+    /// colour, fading from one to the next.
+    fn pane_header(&self, pane: &Entity<TermPane>, on: bool, cx: &mut Context<Self>) -> AnyElement {
         let r = &self.look.roles;
         let ui = &self.look.ui;
         let pn = &ui.pane;
         let g = |n: f32| self.look.g(n);
         let id = pane.entity_id().as_u64();
-        let utilities = pn.buttons.iter().enumerate().map(|(i, b)| {
+        let (ground, solid) = pane.read(cx).header_ground();
+        let panes = (self.tabs.get(self.active)).map_or(0, |t| t.root.panes().len());
+        let utilities = fitting(&pn.buttons, panes).map(|b| {
             let (me, action) = (pane.clone(), b.act.clone());
             let press = cx.listener(move |s, _, window, cx| {
                 cx.stop_propagation();
@@ -324,9 +353,10 @@ impl Scute {
                 s.act(&action, window, cx);
             });
             self.header_button(
-                format!("pane-button-{id}-{i}"),
+                format!("pane-button-{id}-{}", b.act),
                 &b.icon,
                 &b.label,
+                ground,
                 press,
                 cx,
             )
@@ -340,11 +370,13 @@ impl Scute {
         let p = pane.read(cx);
         let (name, _) = p.names();
         let program = glyph(&ui.programs, &p.program());
-        // The header wears the program's top-row colour, so it blends into whatever the program paints; as
-        // see-through as the terminal's ground (`pane.opacity`).
-        let ground = p.header_ground().unwrap_or(hsla(r.ground));
-        let see_through = pn.opacity < 1.;
+        let (ink, want) = if on {
+            (r.ink, ui.derive.ink)
+        } else {
+            (r.ink2, ui.derive.ink2)
+        };
         div()
+            .id(("pane-header", id))
             .flex_none()
             .flex()
             .items_center()
@@ -356,20 +388,14 @@ impl Scute {
             .rounded_t(px(pn.radius))
             .corner_shape(CornerShape::Continuous)
             .on_mouse_down(MouseButton::Right, menu)
-            .bg(if see_through {
-                ground.opacity(pn.opacity)
-            } else {
-                ground
-            })
-            .child(sign(&self.look, &program, hsla(r.ink3)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(hsla(if on { r.ink } else { r.ink2 }))
-                    .child(name),
-            )
+            .bg(hsla(ground).opacity(solid))
+            .text_color(self.reads(ink, ground, want))
+            .child(sign(
+                &self.look,
+                &program,
+                self.reads(r.ink3, ground, ui.derive.ink3),
+            ))
+            .child(div().flex_1().min_w_0().truncate().child(name))
             .child(
                 div()
                     .flex()
@@ -377,5 +403,28 @@ impl Scute {
                     .gap(px(pn.button_gap))
                     .children(utilities),
             )
+            .transition(Props::COLORS, cx.theme().motion.fast_spatial.clone())
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A lone pane is closed by its tab and has nothing to zoom out of; in a split both buttons are there.
+    #[test]
+    fn header_buttons_know_their_tab() {
+        let ui = scute_config::Design::defaults().unwrap().ui;
+        for (panes, want) in [
+            (1, vec!["splitRight", "splitDown"]),
+            (2, vec!["splitRight", "splitDown", "zoomPane", "closePane"]),
+            (3, vec!["splitRight", "splitDown", "zoomPane", "closePane"]),
+        ] {
+            let got: Vec<&str> = fitting(&ui.pane.buttons, panes)
+                .map(|b| b.act.as_str())
+                .collect();
+            assert_eq!(got, want, "{panes} panes");
+        }
     }
 }

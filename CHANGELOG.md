@@ -8,6 +8,9 @@ and the project follows [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - Built on Parallax 0.11.
+- A pane's header has Zoom and Close only in a split: a lone pane is closed by its tab. Each `pane.buttons` row says when
+  it shows (`when`: `always` or `split`).
+- A pane's header takes a colour only from a full-screen program, and fades from one colour to the next.
 - A shell with no prompt of its own now shows an agnoster prompt, and so does a Starship with no config of yours. Your
   own prompt is left as it is; `preset` `plain` in `shell.json` turns it off.
 
@@ -21,6 +24,11 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The pane header flickered with the program's top row: when two colours shared it about evenly, when a program cleared
+  and repainted slowly, and when coloured output scrolled by. It now follows only a colour that clearly leads, and rests
+  while the row keeps changing. It also took a new colour late, as it waited for something else to draw.
+- The header's name and icons can be read on any colour a program gives it, and in a see-through terminal a program's
+  colour is as solid in the header as in its own cells.
 - A block in a Rex session that isn't a terminal (its file copies and tunnels, a plugin's block) had an unrelated local
   shell shown in its place. It shows its terminal if it has one, or says that Scute can't show it yet, and is left
   running in Rex.
