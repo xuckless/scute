@@ -531,7 +531,9 @@ impl Settings {
         let focus = cx.focus_handle();
         let subs = [
             cx.subscribe(&search, |s, f, ev: &FieldEvent, cx| match ev {
-                FieldEvent::Cancel if f.read(cx).text().is_empty() => cx.emit(SettingsEvent::Close),
+                FieldEvent::Cancel if f.read(cx).text().trim().is_empty() => {
+                    cx.emit(SettingsEvent::Close)
+                }
                 FieldEvent::Cancel => s.look_at(Go::Type(String::new()), cx),
                 FieldEvent::Change => {
                     let text = f.read(cx).text().to_owned();
