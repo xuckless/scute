@@ -7,7 +7,7 @@ use super::{
     session_of,
 };
 use crate::live;
-use crate::look::caps;
+use crate::look::{caps, pressed};
 use crate::menu::{Place, Row};
 use crate::notify::{choices, tell};
 use crate::palette::{Step, rank, type_into};
@@ -288,13 +288,9 @@ impl Scute {
     /// stays here; none reaches the terminal.
     pub(super) fn typed(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
-        let m = &k.modifiers;
+        let press = pressed(k);
         let hit = self.chords.iter().find_map(|(name, c)| {
-            let same = c.ctrl == m.control
-                && c.shift == m.shift
-                && c.alt == m.alt
-                && c.super_ == m.platform
-                && c.key == k.key;
+            let same = *c == press;
             same.then(|| TYPING.iter().find(|(t, _)| t == name))
                 .flatten()
         });

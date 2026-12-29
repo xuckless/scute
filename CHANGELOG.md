@@ -33,6 +33,8 @@ and the project follows [Semantic Versioning](https://semver.org/).
     longer act on another one.
   - A trust rule could be passed by with another spelling of the host's name.
   - Two saves of the settings at once could spoil the file, and an edit made by hand was written over.
+- Shortcuts on a number or symbol key (Tab 1 to 9, text size, Next pane, the shortcuts list) did nothing on Linux, and
+  typed stray characters into the shell.
 - Clicking the find field sent what was typed to the terminal.
 - Films stop when their pane leaves the screen.
 - `scee` handles `?`, `#`, `--` and pipes in file names, and no longer prints a file name's control characters.

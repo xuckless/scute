@@ -21,7 +21,7 @@ pub use window::{fonts, open};
 use window::{grid_chords, next_theme, window_for};
 
 use crate::field::Field;
-use crate::look::Look;
+use crate::look::{Look, pressed};
 use crate::palette::Step;
 use crate::pane::{Opening, PaneEvent, TermPane};
 use crate::restore::Saved;
@@ -949,16 +949,11 @@ impl Scute {
     }
 
     fn key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let k = &ev.keystroke;
-        let m = &k.modifiers;
-        let hit = self.chords.iter().find(|(name, c)| {
-            !TYPING.iter().any(|(t, _)| t == name)
-                && c.ctrl == m.control
-                && c.shift == m.shift
-                && c.alt == m.alt
-                && c.super_ == m.platform
-                && c.key == k.key
-        });
+        let press = pressed(&ev.keystroke);
+        let hit = self
+            .chords
+            .iter()
+            .find(|(name, c)| !TYPING.iter().any(|(t, _)| t == name) && *c == press);
         if let Some((name, _)) = hit.cloned() {
             self.act(&name, window, cx);
             cx.stop_propagation();

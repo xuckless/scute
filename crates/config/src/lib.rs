@@ -2011,7 +2011,46 @@ pub struct Chord {
     pub key: String,
 }
 
+/// What Shift makes of each symbol key (US). A system reports such a press as the symbol with Shift already spent, so
+/// Ctrl+Shift+, comes in as Ctrl+<.
+const SHIFTED: &[(&str, &str)] = &[
+    ("~", "`"),
+    ("!", "1"),
+    ("@", "2"),
+    ("#", "3"),
+    ("$", "4"),
+    ("%", "5"),
+    ("^", "6"),
+    ("&", "7"),
+    ("*", "8"),
+    ("(", "9"),
+    (")", "0"),
+    ("_", "-"),
+    ("+", "="),
+    ("{", "["),
+    ("}", "]"),
+    ("|", "\\"),
+    (":", ";"),
+    ("\"", "'"),
+    ("<", ","),
+    (">", "."),
+    ("?", "/"),
+];
+
 impl Chord {
+    /// This chord by the key's own name: a symbol Shift made (`<`) is its key with Shift (`shift+,`). A binding and a
+    /// press both go through here, so either spelling matches.
+    pub fn by_key(self) -> Chord {
+        match SHIFTED.iter().find(|(s, _)| *s == self.key) {
+            Some((_, key)) => Chord {
+                shift: true,
+                key: (*key).to_owned(),
+                ..self
+            },
+            None => self,
+        }
+    }
+
     /// `"mod+shift+b"` → the chord. `mod` is Cmd on a Mac and Ctrl+Shift elsewhere; there, `shift` beside `mod`
     /// becomes Alt, because Shift is already taken. `None` for an empty or unknown part.
     pub fn parse(spec: &str, platform: Platform) -> Option<Chord> {
@@ -2042,7 +2081,7 @@ impl Chord {
                 _ => return None,
             }
         }
-        Some(c)
+        Some(c.by_key())
     }
 
     /// The spec `parse` reads back as this chord, in the portable `mod` form when it fits so one file serves
@@ -2103,6 +2142,32 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A press as the system reports it finds its binding, however either is spelled.
+    #[test]
+    fn a_shifted_symbol_is_its_key_with_shift() {
+        // (binding, the press's modifiers without Shift and its key, a hit on Linux)
+        let rows = [
+            ("mod+,", "<", true),
+            ("mod+]", "}", true),
+            ("mod+=", "+", true),
+            ("mod++", "+", true),
+            ("mod+1", "!", true),
+            ("ctrl+<", "<", true),
+            ("ctrl+shift+,", "<", true),
+            ("ctrl+,", "<", false),
+            ("mod+.", "<", false),
+        ];
+        for (spec, key, hit) in rows {
+            let press = Chord {
+                ctrl: true,
+                key: key.to_owned(),
+                ..Chord::default()
+            };
+            let bound = Chord::parse(spec, Platform::Other).unwrap();
+            assert_eq!(bound == press.by_key(), hit, "{spec} by {key}");
+        }
+    }
 
     #[test]
     fn each_system_has_its_own_chords() {
@@ -2172,7 +2237,6 @@ mod tests {
             "alt+x",
             "shift+tab",
             "ctrl+shift+escape",
-            "mod++",
             "super+k",
         ];
         for spec in bundled.chain(extra) {

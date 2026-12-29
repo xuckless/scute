@@ -167,7 +167,12 @@ fn chords_parse() {
             Other,
             c(true, true, false, false, "backspace"),
         ),
-        ("plus key", "mod++", Other, c(true, true, false, false, "+")),
+        (
+            "plus is shift on its key",
+            "mod++",
+            Other,
+            c(true, true, false, false, "="),
+        ),
         (
             "no modifier",
             "f12",

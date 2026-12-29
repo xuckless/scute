@@ -8,7 +8,7 @@ use crate::field::{Field, FieldEvent};
 use crate::find::Find;
 use crate::grid::paint;
 use crate::inlay::{Effect, Shown, Stands};
-use crate::look::{Look, caps, to_vt, vt};
+use crate::look::{Look, caps, pressed, to_vt, vt};
 use crate::menu::{Place, Row};
 use crate::metrics::{Face, Metrics};
 use crate::restore::Saved;
@@ -1576,12 +1576,11 @@ impl TermPane {
 
     /// `keys.releaseKeys` gives the keys a page took back to the grid.
     fn release_keys(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let (k, m) = (&ev.keystroke, &ev.keystroke.modifiers);
-        let release = self.chords.iter().any(|(name, c)| {
-            name == "releaseKeys"
-                && (c.ctrl, c.shift, c.alt, c.super_) == (m.control, m.shift, m.alt, m.platform)
-                && c.key == k.key
-        });
+        let press = pressed(&ev.keystroke);
+        let release = self
+            .chords
+            .iter()
+            .any(|(name, c)| name == "releaseKeys" && *c == press);
         if release {
             window.focus(&self.focus, cx);
             cx.stop_propagation();
@@ -1701,13 +1700,8 @@ impl TermPane {
 
     fn key(&mut self, k: &Keystroke, stroke: Stroke, altgr: bool, cx: &mut Context<Self>) {
         let m = &k.modifiers;
-        let app_key = self.chords.iter().any(|(_, c)| {
-            c.ctrl == m.control
-                && c.shift == m.shift
-                && c.alt == m.alt
-                && c.super_ == m.platform
-                && c.key == k.key
-        });
+        let press = pressed(k);
+        let app_key = self.chords.iter().any(|(_, c)| *c == press);
         if app_key {
             return; // bubbles up to the window's shortcuts
         }

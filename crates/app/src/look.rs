@@ -4,7 +4,7 @@
 
 use parallax::gpui::{
     App, BackdropMaterial, Font, FontFallbacks, FontFeatureTag, FontFeatures, FontStyle,
-    FontWeight, Hsla, LineCap, LineJoin, Pixels, Size, Window, font, px, rgb,
+    FontWeight, Hsla, Keystroke, LineCap, LineJoin, Pixels, Size, Window, font, px, rgb,
 };
 use parallax::motion::curves::Cubic;
 use parallax::motion::{Timing, Transition};
@@ -524,6 +524,19 @@ pub fn caps(chords: &[(String, Chord)], action: &str) -> Vec<String> {
         .find(|(n, _)| n == action)
         .map(|(_, chord)| keycaps(chord))
         .unwrap_or_default()
+}
+
+/// A key press as a chord, to hold against the bindings. Every shortcut is matched through this.
+pub fn pressed(k: &Keystroke) -> Chord {
+    let m = &k.modifiers;
+    Chord {
+        ctrl: m.control,
+        shift: m.shift,
+        alt: m.alt,
+        super_: m.platform,
+        key: k.key.clone(),
+    }
+    .by_key()
 }
 
 #[cfg(test)]

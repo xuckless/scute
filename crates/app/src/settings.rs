@@ -14,8 +14,8 @@ use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
     Anchor, AnyElement, AnyView, App, AppContext as _, Bounds, ClipboardItem, Context, CornerShape,
     Entity, EventEmitter, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
-    Keystroke, MouseButton, MouseMoveEvent, ParentElement, Pixels, Render, Role, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, point, px, svg,
+    MouseButton, MouseMoveEvent, ParentElement, Pixels, Render, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, point, px, svg,
 };
 use parallax::icons::icon;
 use parallax::prelude::ActiveTheme as _;
@@ -870,7 +870,7 @@ impl Settings {
             (false, false, _) => Event::Blur,
             (false, true, true) => Event::Modifier,
             (false, true, false) => {
-                let chord = chord_of(k);
+                let chord = crate::look::pressed(k);
                 let platform = Platform::current();
                 let (chords, _) = live::design(cx).ui.chords(platform);
                 let owners = chords
@@ -1942,17 +1942,6 @@ fn specs_of(cx: &App, action: &str) -> Vec<String> {
         .get(action)
         .map(|k: &Keys| k.specs().into_iter().map(str::to_owned).collect())
         .unwrap_or_default()
-}
-
-fn chord_of(k: &Keystroke) -> Chord {
-    let m = &k.modifiers;
-    Chord {
-        ctrl: m.control,
-        shift: m.shift,
-        alt: m.alt,
-        super_: m.platform,
-        key: k.key.clone(),
-    }
 }
 
 fn add_item(s: &mut Settings, cx: &mut Context<Settings>, path: &str) {
