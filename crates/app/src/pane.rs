@@ -938,7 +938,8 @@ impl TermPane {
                 let words = words
                     .filter_map(|w| w.as_str().map(str::to_owned))
                     .collect();
-                // Synchronous with the stream, so always the newest look.
+                // Synchronous with the stream, so the newest look: an answer still on its way is older.
+                self.look_gen += 1;
                 let stamp = self.look_gen;
                 self.front(words, stamp, cx)
             }
