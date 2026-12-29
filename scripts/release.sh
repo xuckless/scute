@@ -4,7 +4,7 @@
 #   scripts/release.sh all      this machine, then macOS and Windows built by the release workflow on GitHub for the
 #                               pushed HEAD, downloaded next to it. Nothing is published: a tag makes a draft release.
 # The release workflow runs the first form on each runner, so one script makes every platform's files.
-# Needs cargo-parallax 0.10.1 and cargo-packager 0.11.8 (see .github/workflows/release.yml); `all` needs gh.
+# Needs cargo-parallax 0.11.1 and cargo-packager 0.11.8 (see .github/workflows/release.yml); `all` needs gh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Ghostty's build asks git for tags where it builds (under target/), finds ours, takes them for its own release tags

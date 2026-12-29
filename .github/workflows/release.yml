@@ -56,12 +56,20 @@ jobs:
 
       - name: cargo-parallax and cargo-packager
         run: |
-          cargo install cargo-parallax --version 0.10.1 --locked
+          cargo install cargo-parallax --version 0.11.1 --locked
           cargo install cargo-packager --version 0.11.8 --locked
 
       - name: Release files
         shell: bash
         run: scripts/release.sh
+
+      # The setup is ours, so it is tried here: over the release before, with a Scute open, then taken away again.
+      - name: Try the Windows setup
+        if: matrix.name == 'windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/try-setup.ps1
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
