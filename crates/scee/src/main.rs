@@ -230,6 +230,10 @@ fn main() {
         false => src.clone(),
     };
     let is_dir = local && Path::new(&path).is_dir();
+    // Asked before anything opens it: a FIFO or a device would block (or swell) the read forever.
+    if local && !is_dir && !Path::new(&path).is_file() {
+        fail(1, &format!("not a regular file: {src}"));
+    }
     let (cmd, kind) = choose(&commands, &path, is_dir, flag_in(&argv, "as"))
         .and_then(|c| Some((c, Kind::named(&c.inlay)?)))
         .unwrap_or_else(|| fail(2, &format!("I don't know how to show {src}")));
@@ -266,10 +270,6 @@ fn main() {
             _ => {
                 use std::io::{BufRead as _, Read as _};
                 let file = std::fs::File::open(&path)?;
-                if !file.metadata()?.is_file() {
-                    // A FIFO or device would block (or swell) the read forever.
-                    return Err(std::io::Error::other(format!("not a regular file: {path}")));
-                }
                 std::io::BufReader::new(file.take(READ_LIMIT))
                     .lines()
                     .take(cap.unwrap_or(usize::MAX))
