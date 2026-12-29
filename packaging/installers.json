@@ -1,0 +1,39 @@
+{
+  "about": "Every size, place, colour and word of the dmg, the Windows setup and the msi. Sizes are pixels at 100 %. scripts/brand.py draws the pictures from it and writes packaging/windows/setup.nsh; packaging/mac/dmg.py lays the dmg's window out from it. Change a number here, run scripts/brand.py, look at scripts/installer-mocks.py.",
+  "colours": { "ground": "#1A1B26", "ink": "#C0CAF5", "dim": "#8C95BF", "link": "#7AA2F7", "bar": "#7AA2F7", "track": "#2C2F45" },
+  "field": { "cell": 4, "opacity": 0.5 },
+  "dmg": {
+    "window": [660, 420], "titlebar": 28, "position": [240, 160], "picture": [960, 640], "scales": [1, 2],
+    "icon": 128, "text": 13,
+    "icons": { "Scute.app": [180, 190], "Applications": [480, 190], ".background.tiff": [180, 760], ".DS_Store": [300, 760], ".VolumeIcon.icns": [420, 760] },
+    "label": { "names": ["Scute.app", "Applications"], "drop": 80, "size": [120, 26] },
+    "arrow": { "from": 292, "to": 368, "y": 190, "head": 14, "stroke": 4 }
+  },
+  "setup": {
+    "window": [560, 340], "side": [200, 340], "scales": [1, 1.25, 1.5, 1.75, 2, 2.5, 3], "mark": [16, 84, 170.6667],
+    "fonts": { "title": ["Geist Plus SemiBold", 17, "GeistPlus-SemiBold.ttf"], "text": ["Geist Plus", 10, "GeistPlus-Regular.ttf"] },
+    "places": {
+      "page": [232, 80, 296, 160], "go": [232, 260, 128, 32], "leave": [368, 260, 88, 32],
+      "title": [0, 0, 296, 34], "folder_label": [0, 48, 296, 20], "folder": [0, 70, 296, 20],
+      "bar": [0, 56, 296, 4], "note": [0, 48, 296, 20], "check": [0, 80, 18, 20], "check_label": [24, 80, 272, 20]
+    },
+    "start": {
+      "*": ["Install Scute {version}", "Install"],
+      "1": ["Update Scute to {version}", "Update"],
+      "0": ["Install Scute {version} again", "Install"],
+      "-1": ["Go back to Scute {version}", "Go back"]
+    },
+    "words": {
+      "window": "Scute", "folder_label": "Folder", "folder_pick": "Folder for Scute", "cancel": "Cancel", "close": "Close",
+      "installing": "Installing Scute {version}", "installed": "Scute {version} is installed", "open": "Start Scute",
+      "failed": "Scute was not installed",
+      "remove_title": "Remove Scute {version}", "remove": "Remove", "remove_open": "Scute is open and will close.",
+      "remove_settings": "Delete my settings too", "removing": "Removing Scute"
+    }
+  },
+  "msi": {
+    "scale": 2, "paper": "#FFFFFF",
+    "dialog": { "size": [493, 312], "side": 164, "mark": [-4, 72, 170.6667], "file": "msi-dialog.bmp" },
+    "banner": { "size": [493, 58], "side": 72, "mark": [433, 5, 48], "file": "msi-banner.bmp" }
+  }
+}

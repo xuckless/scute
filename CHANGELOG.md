@@ -8,6 +8,10 @@ and the project follows [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - Built on Parallax 0.11.
+- The installers have a look of their own. The Mac's `.dmg` opens on Scute and Applications with an arrow between them.
+  The Windows setup is one small window: Install, then Start Scute. It asks for no admin, updates over an older version
+  without uninstalling it or closing an open Scute, and removing Scute keeps your settings unless you tick otherwise. The
+  `.msi` has our pictures. Both Windows installers now carry `scee`.
 - Programs can no longer read what you last copied (OSC 52), here or over SSH, until you allow it: turn off "Keep what
   you copied private" under Your choices, or allow one host in `trust.json`. Pasting works as before.
 - A pane's header has Zoom and Close only in a split: a lone pane is closed by its tab. Each `pane.buttons` row says when
