@@ -5,8 +5,8 @@
 use crate::field::Field;
 use crate::look::{Look, hsla};
 use parallax::gpui::{
-    AnyElement, App, CornerShape, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, Role,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, CornerShape, Entity, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use parallax::icons::icon;
 use std::rc::Rc;

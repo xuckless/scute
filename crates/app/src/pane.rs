@@ -686,7 +686,9 @@ impl TermPane {
         // `~` stands for home itself and what is in it, never a neighbour whose name only starts alike.
         let home = scute_config::store::home_dir().unwrap_or_default();
         let path = match path.strip_prefix(&*home.to_string_lossy()) {
-            Some(tail) if !home.as_os_str().is_empty() && (tail.is_empty() || tail.starts_with('/')) => {
+            Some(tail)
+                if !home.as_os_str().is_empty() && (tail.is_empty() || tail.starts_with('/')) =>
+            {
                 format!("~{tail}")
             }
             _ => path,
@@ -847,9 +849,10 @@ impl TermPane {
                 self.streamed = Instant::now();
                 // A program asking for the clipboard (OSC 52 `?`) gets what is there now. Read only when asked:
                 // every chunk of output comes through here.
-                let asks = b.split(|c| *c == 0x1b).skip(1).any(|s| {
-                    s.starts_with(b"]52;") && s.iter().take(24).any(|c| *c == b'?')
-                });
+                let asks = b
+                    .split(|c| *c == 0x1b)
+                    .skip(1)
+                    .any(|s| s.starts_with(b"]52;") && s.iter().take(24).any(|c| *c == b'?'));
                 if asks
                     && matches!(self.answers(), Answers::Us)
                     && crate::live::design(cx)
@@ -1156,7 +1159,8 @@ impl TermPane {
     fn rest_hands(&mut self) {
         (self.mouse, self.popup) = (Mouse::Idle(None), Popup::None);
         (self._autoscroll, self._settle, self.look_later) = (None, None, None);
-        (self.status, self.progress, self.ran, self.preedit) = (Status::default(), None, None, None);
+        (self.status, self.progress, self.ran, self.preedit) =
+            (Status::default(), None, None, None);
     }
 
     /// Opens the find bar (or gives it the keys again).
@@ -2007,9 +2011,7 @@ impl Render for TermPane {
         // The split's thing has a command in the history too; with its row gone there is none to rewrite (row 0).
         if let Some(s) = self.aside.as_mut().map(|a| &mut a.shown) {
             let at = s.anchor.as_ref().and_then(|a| term.row_of(a));
-            (s.row, s.col) = at.map_or((0, 0), |(row, col)| {
-                (u32::try_from(row).unwrap_or(0), col)
-            });
+            (s.row, s.col) = at.map_or((0, 0), |(row, col)| (u32::try_from(row).unwrap_or(0), col));
         }
         // Found once the gone ones are out: a position from before would name another.
         let follow = (look.ui.inlay.follow_film && !alt)

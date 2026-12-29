@@ -168,11 +168,7 @@ impl Body {
             (Body::Asking, Life::Click) => Some(Next::Allow),
             (
                 Body::Asking,
-                Life::Fetched(_)
-                | Life::Loaded(..)
-                | Life::Vanished
-                | Life::Lost
-                | Life::Moved(..),
+                Life::Fetched(_) | Life::Loaded(..) | Life::Vanished | Life::Lost | Life::Moved(..),
             ) => None,
 
             (Body::KeptOut(_), Life::Trust(_, Let)) => Some(Next::Open),
@@ -773,8 +769,8 @@ impl Shown {
             Do::Return => return Effect::Reveal(self.row),
             Do::Went(url) => {
                 if let Body::Web(page) = &mut self.body {
-                    let elsewhere = source(&url) == Source::Url
-                        && host_of(&url) != host_of(&self.show.src);
+                    let elsewhere =
+                        source(&url) == Source::Url && host_of(&url) != host_of(&self.show.src);
                     let follows = match page {
                         // Where its first load ends is the page's doing (a redirect, a slash), not the person's.
                         web::Web::Opening(s) => {
