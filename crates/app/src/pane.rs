@@ -234,6 +234,8 @@ pub struct TermPane {
     popup: Popup,
     /// How many times bytes have gone to the program.
     sent: std::cell::Cell<u64>,
+    /// The end of the output so far: a clipboard query can come in two pieces.
+    tail: Vec<u8>,
     /// When output last came: the caret doesn't glide while it streams.
     streamed: Instant,
     /// A resize waiting to settle, and the scrollback squeeze waiting for output to rest.
@@ -343,6 +345,41 @@ fn unescape(path: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// How much of the stream is kept from one chunk to the next: more than a clipboard query is long.
+const QUERY: usize = 32;
+
+/// Whether `chunk` brings the `?` of a clipboard query (`ESC ] 52 ; <which> ; ?`), however much of its start came
+/// before. `tail` is the end of what did, and is left as the end of the stream with `chunk` on it.
+fn asks_clipboard(tail: &mut Vec<u8>, chunk: &[u8]) -> bool {
+    let is_query = |before: &[u8]| {
+        let Some(mut head) = before.strip_suffix(b";") else {
+            return false;
+        };
+        while let [rest @ .., c] = head
+            && c.is_ascii_alphanumeric()
+        {
+            head = rest;
+        }
+        head.ends_with(b"\x1b]52;")
+    };
+    // Only a `?` near the start can have its own start in the chunk before.
+    let kept = tail.len();
+    tail.extend_from_slice(&chunk[..chunk.len().min(QUERY)]);
+    let asks = (chunk.iter().enumerate())
+        .filter(|(_, c)| **c == b'?')
+        .any(|(i, _)| match i < QUERY {
+            true => is_query(&tail[..kept + i]),
+            false => is_query(&chunk[..i]),
+        });
+    if chunk.len() > QUERY {
+        tail.clear();
+        tail.extend_from_slice(&chunk[chunk.len() - QUERY..]);
+    } else {
+        tail.drain(..tail.len().saturating_sub(QUERY));
+    }
+    asks
 }
 
 /// A file an editor can show: no NUL in its first bytes.
@@ -466,6 +503,7 @@ impl TermPane {
             mouse: Mouse::Idle(None),
             popup: Popup::None,
             sent: Default::default(),
+            tail: Vec::new(),
             streamed: Instant::now(),
             _settle: None,
             _idle: None,
@@ -870,11 +908,7 @@ impl TermPane {
                 self.streamed = Instant::now();
                 // A program asking for the clipboard (OSC 52 `?`) gets what is there now. Read only when asked:
                 // every chunk of output comes through here.
-                let asks = b
-                    .split(|c| *c == 0x1b)
-                    .skip(1)
-                    .any(|s| s.starts_with(b"]52;") && s.iter().take(24).any(|c| *c == b'?'));
-                if asks
+                if asks_clipboard(&mut self.tail, &b)
                     && matches!(self.answers(), Answers::Us)
                     && crate::live::design(cx)
                         .trust
