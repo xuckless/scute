@@ -35,7 +35,9 @@ done
 install -d "$bin" "$data/applications" "$data/metainfo" "$data/icons/hicolor/scalable/apps"
 install -m 755 "$src/scute" "$src/scee" "$bin/"
 # The launcher starts the installed copy even when ~/.local/bin is not on the desktop's PATH.
-sed "s|^Exec=scute|Exec=$bin/scute|" "$pk/$id.desktop" > "$data/applications/$id.desktop"
+# Quoted for a path with spaces (the desktop entry spec), and with sed's own `&`, `|` and `\` escaped.
+exec=$(printf '%s' "\"$bin/scute\"" | sed 's/[&|\\]/\\&/g')
+sed "s|^Exec=scute|Exec=$exec|" "$pk/$id.desktop" > "$data/applications/$id.desktop"
 install -m 644 "$pk/$id.metainfo.xml" "$data/metainfo/"
 install -m 644 "$pk/icons/$id.svg" "$here/data/apps/skink.svg" "$data/icons/hicolor/scalable/apps/"
 for s in $sizes; do
