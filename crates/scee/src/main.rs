@@ -152,8 +152,13 @@ const INIT: &[(&str, &str)] = &[
     ),
 ];
 
+/// A name fit to print: a file's name may hold escape codes, which the terminal would obey.
+fn inert(text: &str) -> String {
+    text.replace(char::is_control, "?")
+}
+
 fn fail(code: i32, why: &str) -> ! {
-    eprintln!("scee: {why}");
+    eprintln!("scee: {}", inert(why));
     std::process::exit(code)
 }
 
@@ -263,7 +268,7 @@ fn main() {
             Kind::Files => {
                 let names = std::fs::read_dir(&path)?
                     .filter_map(Result::ok)
-                    .map(|e| e.file_name().to_string_lossy().into_owned());
+                    .map(|e| inert(&e.file_name().to_string_lossy()));
                 let mut all: Vec<String> = names.collect();
                 all.sort();
                 all.truncate(cap.unwrap_or(usize::MAX));
@@ -302,7 +307,10 @@ fn main() {
             .map_or("", |(_, w)| w);
         let plain = match (textual, kind) {
             (true, Kind::Plot) | (false, _) => {
-                format!("{path}: {words}, open it in Scute to see it here\n")
+                format!(
+                    "{}: {words}, open it in Scute to see it here\n",
+                    inert(&path)
+                )
             }
             _ => format!("{}\n", lines.join("\n")),
         };
