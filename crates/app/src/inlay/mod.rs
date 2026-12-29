@@ -1252,6 +1252,10 @@ pub fn draw(
         .occlude()
         .on_mouse_down(MouseButton::Right, open_menu)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        // The corner film takes you back to its rows; its own buttons keep their clicks.
+        .when(matches!(stands, Stands::Corner(_)), |d| {
+            d.cursor_pointer().on_click(tell(pane, id, Do::Return))
+        })
         .child(body)
         .when(matches!(stands, Stands::Rows(_)), |d| {
             d.child(grip("right")).child(grip("bottom"))
