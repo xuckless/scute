@@ -168,15 +168,11 @@ pub fn sixel(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
                 if px.len() + repeat * bits.count_ones() as usize > MAX_PIXELS {
                     return None;
                 }
-                for dx in 0..repeat {
-                    for bit in 0..6 {
-                        if bits & (1 << bit) != 0 {
-                            px.push((
-                                u16::try_from(x + dx).ok()?,
-                                u16::try_from(band * 6 + bit).ok()?,
-                                palette[colour],
-                            ));
-                        }
+                // By pixel row first: a blank (`?`) costs nothing however often it repeats.
+                for bit in (0..6).filter(|bit| bits & (1 << bit) != 0) {
+                    let y = u16::try_from(band * 6 + bit).ok()?;
+                    for dx in 0..repeat {
+                        px.push((u16::try_from(x + dx).ok()?, y, palette[colour]));
                     }
                 }
                 x += repeat;
