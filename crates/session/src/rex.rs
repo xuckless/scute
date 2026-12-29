@@ -829,9 +829,11 @@ impl Link {
                     let up = std::time::Instant::now();
                     let _ = out.send(Output::Link(LinkState::Connected)).await;
                     let mut status = None;
+                    // Only the data connection's own frames put this off.
+                    let mut deadline = tokio::time::Instant::now() + silence;
                     loop {
                         let msg = tokio::select! {
-                            m = tokio::time::timeout(silence, ws.next()) => m.ok().flatten(),
+                            m = tokio::time::timeout_at(deadline, ws.next()) => m.ok().flatten(),
                             // Events and link states pass in order with the bytes, waiting as the pane does.
                             o = side.recv() => {
                                 if let Ok(o) = o && out.send(o).await.is_ok() {
@@ -861,6 +863,8 @@ impl Link {
                             Ok(_) => {}
                             Err(_) => break,
                         }
+                        // After the pane took it: waiting for a busy pane is not the server's silence.
+                        deadline = tokio::time::Instant::now() + silence;
                     }
                     if dropped {
                         let _ = ws.close(None).await;
