@@ -1896,11 +1896,26 @@ impl Design {
     }
 }
 
+/// The host of an address as a browser reads it, which is what trust rules are kept under: lower case, punycode,
+/// without user info, port or a trailing dot.
+pub fn host_of(address: &str) -> Option<String> {
+    let url = url::Url::parse(address).ok()?;
+    let host = url.host_str()?.trim_end_matches('.');
+    (!host.is_empty()).then(|| host.to_owned())
+}
+
 impl Trust {
-    /// The rules for `host`: its overrides on top of the defaults.
+    /// The rules for `host`: its overrides on top of the defaults. A host typed by hand in another spelling
+    /// (`EVIL.com`, `Müller.de`) is the same host; a name with more than a host in it only matches as written.
     pub fn rules_for(&self, host: &str) -> TrustRules {
         let d = &self.rules;
-        let Some(o) = self.hosts.get(host) else {
+        let typed = || {
+            self.hosts.iter().find_map(|(name, o)| {
+                let bare = !name.contains(['@', '/', '\\', '?', '#']);
+                (bare && host_of(&format!("http://{name}")).as_deref() == Some(host)).then_some(o)
+            })
+        };
+        let Some(o) = self.hosts.get(host).or_else(typed) else {
             return d.clone();
         };
         TrustRules {

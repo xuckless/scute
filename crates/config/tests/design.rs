@@ -67,7 +67,7 @@ fn colours_parse() {
 #[test]
 fn trust_overrides_per_host() {
     let trust = r#"{"local_files":"show","remote_images":"click","web_pages":"click","video":"click",
-        "controls":"click","follow_links":"click","clipboard_write":"show","clipboard_read":"never","hosts":{"lab":{"web_pages":"show"},"prod":{"local_files":"never"}}}"#;
+        "controls":"click","follow_links":"click","clipboard_write":"show","clipboard_read":"never","hosts":{"lab":{"web_pages":"show"},"prod":{"local_files":"never"},"Müller.DE":{"web_pages":"show"},"me@evil.com":{"web_pages":"show"}}}"#;
     let d = Design::defaults().unwrap();
     let design = Design::parse(
         scute_config::DEFAULT_THEMES,
@@ -81,6 +81,9 @@ fn trust_overrides_per_host() {
         ("no override", "elsewhere", Allow::Click, Allow::Show),
         ("one rule", "lab", Allow::Show, Allow::Show),
         ("other rule", "prod", Allow::Click, Allow::Never),
+        ("typed by hand", "xn--mller-kva.de", Allow::Show, Allow::Show),
+        ("as written", "Müller.DE", Allow::Show, Allow::Show),
+        ("a login is not its host", "evil.com", Allow::Click, Allow::Show),
     ];
     for (name, host, web, local) in rows {
         let r = design.trust.rules_for(host);
