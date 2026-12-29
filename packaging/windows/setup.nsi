@@ -67,6 +67,8 @@ Var Aside
 Var FolderLink
 Var SettingsCheck
 Var DeleteSettings
+; The working page's title.
+Var WorkingLine
 
 Page custom StartPage
 Page instfiles "" WorkingPage
@@ -169,11 +171,21 @@ Function ${un}onGUIInit
   !insertmacro Bgr $1 ${COLOUR_GROUND}
   System::Call 'dwmapi::DwmSetWindowAttribute(p $HWNDPARENT, i 35, *i r1, i 4)'
 
-  ; What NSIS draws in every window and we don't: its words, lines, and the way back.
-  !insertmacro Gone 1028
-  !insertmacro Gone 1256
-  !insertmacro Gone 1035
-  !insertmacro Gone 3
+  ; What NSIS draws in every window and we don't: its words, lines (one has no number), and the way back. Out of the
+  ; window rather than hidden: NSIS shows its own controls again at every page.
+  StrCpy $0 0
+  ${Do}
+    FindWindow $0 "" "" $HWNDPARENT $0
+    ${If} $0 = 0
+      ${ExitDo}
+    ${EndIf}
+    System::Call 'user32::GetDlgCtrlID(p r0)i.r1'
+    ${If} $1 <> 1
+    ${AndIf} $1 <> 2
+    ${AndIf} $1 <> 1018
+      System::Call 'user32::SetWindowPos(p r0, p 0, i -9999, i -9999, i 0, i 0, i 0x14)'
+    ${EndIf}
+  ${Loop}
 
   !insertmacro SidePicture
   System::Call 'user32::LoadImage(p 0, t "$PLUGINSDIR\side.bmp", i 0, i 0, i 0, i 0x10)p.r1'
@@ -193,20 +205,17 @@ Function ${un}onGUIInit
 FunctionEnd
 !macroend
 
-; Out of the window rather than hidden: NSIS shows its own controls again at every page.
-!macro Gone id
-  GetDlgItem $0 $HWNDPARENT ${id}
-  System::Call 'user32::SetWindowPos(p r0, p 0, i -9999, i -9999, i 0, i 0, i 0x14)'
-!macroend
-
 ; The page while files are written: what is being done, over a flat bar.
 !macro Working un text
 Function ${un}WorkingPage
   FindWindow $1 "#32770" "" $HWNDPARENT
   SetCtlColors $1 ${COLOUR_INK} ${COLOUR_GROUND}
   !insertmacro At_page $1
+  ; NSIS writes each file's name in its own line, so what is being done stands in one of ours.
   GetDlgItem $0 $1 1006
-  SendMessage $0 ${WM_SETTEXT} 0 "STR:${text}"
+  ShowWindow $0 ${SW_HIDE}
+  System::Call 'user32::CreateWindowEx(i 0, t "STATIC", t "${text}", i 0x50000000, i 0, i 0, i 0, i 0, p r1, p 0, p 0, p 0)p.r0'
+  StrCpy $WorkingLine $0
   !insertmacro Dress $0 $TitleFont ${COLOUR_INK}
   !insertmacro At_title $0
   GetDlgItem $0 $1 1016
@@ -416,9 +425,7 @@ Function .onInstFailed
     {{/each}}
   ${EndIf}
   ${IfNot} ${Silent}
-    FindWindow $1 "#32770" "" $HWNDPARENT
-    GetDlgItem $0 $1 1006
-    SendMessage $0 ${WM_SETTEXT} 0 "STR:${WORD_FAILED}"
+    SendMessage $WorkingLine ${WM_SETTEXT} 0 "STR:${WORD_FAILED}"
     !insertmacro Button 2 "${WORD_CLOSE}"
   ${EndIf}
 FunctionEnd
