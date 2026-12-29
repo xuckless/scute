@@ -224,8 +224,9 @@ fn main() {
     let path = match local {
         true => std::fs::canonicalize(&src)
             .unwrap_or_else(|_| fail(1, &format!("no such file: {src}")))
-            .display()
-            .to_string(),
+            .into_os_string()
+            .into_string()
+            .unwrap_or_else(|_| fail(2, &format!("{src} leads to a name that is not UTF-8 text"))),
         false => src.clone(),
     };
     let is_dir = local && Path::new(&path).is_dir();
