@@ -67,6 +67,10 @@ const SHARED: [(&str, &str); 1] = [(
     include_str!("../../../data/shell/starship/agnoster.toml"),
 )];
 
+/// The shells macOS terminals start as login shells, so `.zprofile` and `path_helper` run. Not bash: a login bash
+/// ignores `--rcfile`, where our marks come from.
+const LOGIN: [&str; 2] = ["zsh", "fish"];
+
 /// How a shell is made to read our file.
 #[derive(Clone, Copy)]
 enum Inject {
@@ -152,8 +156,9 @@ fn install_see(data: &Path) -> Option<PathBuf> {
     dst.is_file().then_some(bin)
 }
 
-/// Sets up `cmd` for its shell: our environment, `scee` and the shell setup on PATH, and the shell's integration.
-fn integrate(cmd: &mut CommandBuilder) {
+/// Sets up `cmd` for its shell (`own`: the default one, no command given): our environment, `scee` and the shell setup
+/// on PATH, and the shell's integration.
+fn integrate(cmd: &mut CommandBuilder, own: bool) {
     for (k, v) in ENV {
         cmd.env(k, v);
     }
@@ -185,6 +190,10 @@ fn integrate(cmd: &mut CommandBuilder) {
         .and_then(|n| n.to_str())
         .map(|n| n.trim_end_matches(".exe").to_owned());
     let bare = argv.len() == 1;
+    // Only the person's own shell: a command asked for runs as written.
+    if cfg!(target_os = "macos") && own && name.as_deref().is_some_and(|n| LOGIN.contains(&n)) {
+        cmd.arg("-l");
+    }
     let Some((_, inject, _)) = SHELLS.iter().find(|(n, _, _)| Some(*n) == name.as_deref()) else {
         return;
     };
@@ -243,7 +252,7 @@ pub fn open(
             }
         }
     }
-    integrate(&mut cmd);
+    integrate(&mut cmd, command.is_empty());
     let mut child = pair.slave.spawn_command(cmd).map_err(pty_err)?;
     let pid = child.process_id().and_then(|p| i32::try_from(p).ok());
     let mut killer = child.clone_killer();
