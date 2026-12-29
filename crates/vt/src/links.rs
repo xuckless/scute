@@ -33,6 +33,13 @@ pub fn detect(text: &str, col: usize, schemes: &[String]) -> Option<String> {
 
 /// A path with its `:line:col` (as compilers print them) split off.
 pub fn path_and_place(link: &str) -> (&str, Option<u32>, Option<u32>) {
+    // A URL's `:port` is not a line: only what follows a path can be one.
+    if link
+        .split_once("://")
+        .is_some_and(|(_, rest)| !rest.contains('/'))
+    {
+        return (link, None, None);
+    }
     let mut parts = link.rsplitn(3, ':');
     let last = parts.next().unwrap_or(link);
     let mid = parts.next();

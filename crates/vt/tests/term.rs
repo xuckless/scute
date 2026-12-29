@@ -1007,6 +1007,7 @@ fn links_in_text() {
         ("./a.rs:12", ("./a.rs", Some(12), None)),
         ("/tmp/x", ("/tmp/x", None, None)),
         ("https://h:8080/p", ("https://h:8080/p", None, None)),
+        ("https://h:8080", ("https://h:8080", None, None)),
     ];
     for (link, want) in places {
         assert_eq!(path_and_place(link), *want, "{link}");
