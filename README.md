@@ -38,8 +38,10 @@ That puts `scute` and `scee` in `%LOCALAPPDATA%\Programs\scute`, on your PATH, w
 alone on uninstall.
 
 The [releases page](https://github.com/xuckless/scute/releases) also has packages: a `.deb`, an AppImage and an archive
-on Linux, a universal `.dmg` and an archive on macOS, a setup `.exe`, an `.msi` and a zip on Windows. The archives (and
-so the install scripts) carry `scee` next to `scute`; the `.dmg` and the Windows installers hold the app alone for now.
+on Linux, a universal `.dmg` and an archive on macOS, a setup `.exe` (for you alone, no admin), an `.msi` (for every
+user, asks for admin) and a zip on Windows. All but the `.dmg` carry `scee` next to `scute`. Files that aren't signed yet
+bring up a warning: macOS says it could not verify Scute, and Open Anyway is in System Settings under Privacy & Security;
+Windows says it protected your PC, and Run anyway is under More info.
 
 From a build you made yourself, on Linux:
 

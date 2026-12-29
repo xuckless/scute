@@ -24,32 +24,63 @@ universal_scee() {
     target/aarch64-apple-darwin/release/scee target/x86_64-apple-darwin/release/scee
 }
 
-# The Mac's dmg, made here: cargo parallax's leaves hdiutil to guess the image's size, and the guess is too small
-# for a universal app ("No space left on device"). Twice the app's size is room enough before compression.
+# The Mac's app, then its dmg, made here: cargo parallax's dmg has no layout, and leaves hdiutil to guess a size that is
+# too small for a universal app. Each is signed and notarized before the next step and not touched after it. Both take
+# names only, and find what they stand for in this Mac's keychain (no key or password passes through here):
+#   SCUTE_MAC_CERTIFICATE   the certificate, as `security find-identity -v -p codesigning` prints it
+#                           ("Developer ID Application: ...")
+#   SCUTE_MAC_NOTARY        the keychain profile that `xcrun notarytool store-credentials` saved
+# Without the second they are signed and not notarized; without either the app is signed for no one (ad hoc), the dmg
+# not at all, and macOS warns about both.
 mac_dmg() {
-  (cd crates/app && cargo parallax build macos --release)
-  app=target/parallax/macos/scute/Scute.app
-  hdiutil create -volname Scute -srcfolder "$app" -size "$(( $(du -sm "$app" | cut -f1) * 2 + 20 ))m" -ov \
-    -format UDZO target/parallax/macos/scute/Scute.dmg
+  certificate=${SCUTE_MAC_CERTIFICATE:-} notary=${SCUTE_MAC_NOTARY:-}
+  case "${certificate:+certificate}-${notary:+notary}" in
+    certificate-notary) echo "release.sh: signing as $certificate and notarizing with the profile $notary" ;;
+    certificate-) echo "release.sh: signing as $certificate; not notarized, SCUTE_MAC_NOTARY is not set" ;;
+    -) echo "release.sh: not signed and not notarized, SCUTE_MAC_CERTIFICATE and SCUTE_MAC_NOTARY are not set" ;;
+    -notary) echo "release.sh: SCUTE_MAC_NOTARY needs SCUTE_MAC_CERTIFICATE: Apple notarizes signed files only" >&2; exit 1 ;;
+  esac
+  # cargo parallax reads the certificate's name from parallax.toml alone; the file is put back whatever happens.
+  toml=crates/app/parallax.toml kept=target/parallax.toml.kept
+  cp "$toml" "$kept"
+  trap 'cp "$kept" "$toml"' EXIT
+  [ -z "$certificate" ] || awk -v name="$certificate" \
+    '{ print } $0 == "[macos]" { print "signing_identity = \"" name "\"" }' "$kept" > "$toml"
+  (cd crates/app && cargo parallax build macos --release ${notary:+--notarize "$notary"})
+  cp "$kept" "$toml"
+  trap - EXIT
+
+  tools=target/dmgbuild dmg=target/parallax/macos/scute/Scute.dmg
+  python3 -m venv --clear "$tools"
+  "$tools/bin/pip" install --quiet --disable-pip-version-check --no-deps --only-binary :all: --require-hashes \
+    -r packaging/mac/requirements.txt
+  "$tools/bin/dmgbuild" -s packaging/mac/dmg.py -D app=target/parallax/macos/scute/Scute.app Scute "$dmg"
+  [ -z "$certificate" ] || codesign --force --timestamp --sign "$certificate" "$dmg"
+  if [ -n "$notary" ]; then
+    # A dmg Apple turns down gets no ticket, so stapling stops the release; `xcrun notarytool log <id>` says why.
+    xcrun notarytool submit "$dmg" --keychain-profile "$notary" --wait
+    xcrun stapler staple "$dmg"
+    xcrun stapler validate "$dmg"
+    spctl --assess --type open --context context:primary-signature -vv "$dmg"
+  fi
 }
 
 # What each OS makes: the build of the archive's binaries and where they land (`bins`: scute, then scee), its
-# installers, run from `dir` (cargo parallax packs one binary, so `scee` rides in the archive), the kinds of file
-# they leave under target/, what else the archive carries (Linux: what scripts/install.sh needs to put the launcher
-# entry and icons in place), and the archive format. Add a platform as a row here. Every file is named
+# installers, the kinds of file they leave under target/, what else the archive carries (Linux: what
+# scripts/install.sh needs to put the launcher entry and icons in place), and the archive format. Add a platform as a row here. Every file is named
 # scute-<version>-<triple>.<kind>, which is how scripts/install.sh finds its own.
 case "$(uname -s)" in
   Linux)  build="cargo build --release --locked -p scute -p scee"; bins="target/release/scute target/release/scee"
-          dir=.; installers="scripts/package.sh deb appimage"; kinds="deb AppImage"
+          installers="scripts/package.sh deb appimage"; kinds="deb AppImage"
           extra="scripts/install-local.sh packaging/linux data/apps/skink.svg"
           archive=tar.gz ;;
   Darwin) build=universal_scee; triple=universal-apple-darwin
           bins="target/parallax/macos/scute/Scute.app/Contents/MacOS/scute target/universal-apple-darwin/release/scee"
-          dir=.; installers=mac_dmg; kinds="dmg"
+          installers=mac_dmg; kinds="dmg"
           extra=""; archive=tar.gz ;;
   MINGW*|MSYS*|CYGWIN*)
           build="cargo build --release --locked -p scute -p scee"; bins="target/release/scute.exe target/release/scee.exe"
-          dir=crates/app; installers="cargo parallax package windows --format nsis --format wix"; kinds="exe msi"
+          installers="scripts/package.sh nsis wix"; kinds="exe msi"
           extra=""; archive=zip ;;
   *) echo "release.sh: no row for $(uname -s)" >&2; exit 1 ;;
 esac
@@ -59,10 +90,12 @@ here() {
   $build
   stamp=target/release/.release-stamp
   touch "$stamp"
-  (cd "$dir" && $installers)
+  $installers
   name=scute-$version-$triple
   for kind in $kinds; do
-    find target -maxdepth 5 -type f -name "*.$kind" -newer "$stamp" -not -path "*/deps/*" -not -path "*/build/*" -not -path "$dist/*" \
+    # The programs themselves are newer than the stamp once signed.
+    find target -maxdepth 5 -type f -name "*.$kind" -not -name scute.exe -not -name scee.exe -newer "$stamp" \
+      -not -path "*/deps/*" -not -path "*/build/*" -not -path "$dist/*" \
       -exec cp {} "$dist/$name.$kind" \;
   done
   stage=target/release/$name
