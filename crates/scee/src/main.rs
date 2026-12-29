@@ -1,6 +1,6 @@
 //! `scee <file, folder or url> [--as kind] [--flag value ...]`: ask Scute to show it here. Prints OSC 7337 and
 //! leaves blank rows for it to sit in, so the text after it never runs underneath. What each kind takes, its
-//! defaults and ranges are `commands.json` (bundled), the one table the app reads too. Tiny on purpose: it runs on
+//! defaults and ranges are `commands.json` (with this computer's changes), the one table the app reads too. Tiny on purpose: it runs on
 //! every host, GUI or not. Outside Scute (or in tmux, which keeps the sequence out) it prints the thing plainly.
 
 use scute_config::Command;
@@ -158,8 +158,10 @@ fn fail(code: i32, why: &str) -> ! {
 }
 
 fn main() {
-    let commands: BTreeMap<String, Command> = serde_json::from_str(scute_config::DEFAULT_COMMANDS)
-        .unwrap_or_else(|e| fail(2, &format!("commands.json is broken: {e}")));
+    // The bundled tables with this computer's changes over them, as the app reads them.
+    let (store, _) = Store::load(config_dir())
+        .unwrap_or_else(|e| fail(2, &format!("the bundled data is broken: {e}")));
+    let commands = &store.design.commands;
     // Non-UTF-8 words (a file name with stray bytes) are a clean refusal, not std's panic.
     let argv: Vec<String> = std::env::args_os()
         .enumerate()
@@ -234,7 +236,7 @@ fn main() {
     if local && !is_dir && !Path::new(&path).is_file() {
         fail(1, &format!("not a regular file: {src}"));
     }
-    let (cmd, kind) = choose(&commands, &path, is_dir, flag_in(&argv, "as"))
+    let (cmd, kind) = choose(commands, &path, is_dir, flag_in(&argv, "as"))
         .and_then(|c| Some((c, Kind::named(&c.inlay)?)))
         .unwrap_or_else(|| fail(2, &format!("I don't know how to show {src}")));
     for (name, f) in &cmd.flags {
@@ -341,7 +343,7 @@ fn main() {
             let known: Vec<_> = OPENS.iter().map(|(_, n)| *n).collect();
             fail(2, &format!("--in takes one of {}", known.join(", ")))
         }),
-        None => Store::load(config_dir()).map_or(Opens::Split, |(s, _)| s.design.ui.inlay.opens),
+        None => store.design.ui.inlay.opens,
     };
     let show = Show {
         kind,
