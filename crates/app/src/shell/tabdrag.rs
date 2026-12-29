@@ -55,13 +55,15 @@ impl Edge {
 }
 
 /// A tab being dragged: which (by `Tab::id`), its place when pressed, where the press and the pointer are (window px),
-/// every tab's place in the row when pressed (x, y, w, h, in order), and where it would land.
+/// the row when pressed (every tab's id and its place, x, y, w, h, in order), and where it would land. `from` and
+/// `rests` hold only while the row is that one (`Scute::drop_stale_drag`).
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct TabDrag {
     pub tab: u64,
     pub from: usize,
     pub press: [f32; 2],
     pub at: [f32; 2],
+    pub row: Vec<u64>,
     pub rests: Vec<[f32; 4]>,
     pub aim: Aim<EntityId>,
 }
@@ -217,10 +219,20 @@ impl Scute {
             from,
             press: at,
             at,
+            row: self.tabs.iter().map(|t| t.id).collect(),
             rests,
             aim: Aim::Held,
         }));
         cx.notify();
+    }
+
+    /// Ends a tab drag whose row has changed under it (a tab closed, came or moved): its places name other tabs now.
+    pub(super) fn drop_stale_drag(&mut self) {
+        if let Some(Drag::Tab(d)) = &self.drag
+            && !self.tabs.iter().map(|t| t.id).eq(d.row.iter().copied())
+        {
+            self.drag = None;
+        }
     }
 
     /// The row's direction: along x on top, along y down the side.
@@ -234,6 +246,7 @@ impl Scute {
         if ev.pressed_button != Some(MouseButton::Left) {
             return self.tab_let_go(window, cx);
         }
+        self.drop_stale_drag();
         let Some(Drag::Tab(d)) = &self.drag else {
             return;
         };
@@ -273,6 +286,7 @@ impl Scute {
     /// The tab let go: into its new place, beside a pane, or into a window of its own. A press that never moved is a
     /// click, which the tab answers itself.
     fn tab_let_go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_stale_drag();
         let Some(Drag::Tab(d)) = self.drag.take() else {
             return;
         };

@@ -101,6 +101,7 @@ impl Render for Scute {
         if self.look.screen != Screen::of(window, cx) {
             self.wear(window, cx);
         }
+        self.drop_stale_drag();
         let mut tabs = self.tabs_view(window, cx);
         let bar = self.bar(&mut tabs, cx);
         let rail = self.rail(tabs, cx);
