@@ -1406,8 +1406,9 @@ impl Term {
         if n > 0 {
             return Some(String::from_utf8_lossy(&buf[..n]).into_owned());
         }
-        let top = self.viewport_top();
-        links::detect(&self.row_text(top + u32::from(row)), col, schemes)
+        let mut text = String::new();
+        let at = self.read_row(self.viewport_top() + u32::from(row), col, &mut text);
+        links::detect(&text, text[..at].chars().count(), schemes)
     }
 
     /// The pointer shape the program asked for (OSC 22), by its CSS name; `None` for the default.
@@ -1517,13 +1518,30 @@ impl Term {
 
     /// A screen row as plain text (for tests, copying and adapters).
     pub fn row_text(&self, row: u32) -> String {
-        let cols = self.term.cols().unwrap_or(0);
         let mut text = String::new();
+        self.read_row(row, 0, &mut text);
+        text.trim_end().to_owned()
+    }
+
+    /// Appends a screen row to `text`: a cluster per cell, nothing for the second column of a wide one. Returns the
+    /// byte where the cluster covering column `at` starts.
+    fn read_row(&self, row: u32, at: u16, text: &mut String) -> usize {
+        let cols = self.term.cols().unwrap_or(0);
+        let mut start = text.len();
         let mut buf = ['\0'; 16];
         for x in 0..cols {
             let Ok(cell) = self.term.grid_ref(Point::Screen(Coordinate { x, y: row })) else {
                 break;
             };
+            if matches!(
+                cell.cell().and_then(|c| c.wide()),
+                Ok(CellWide::SpacerTail | CellWide::SpacerHead)
+            ) {
+                continue;
+            }
+            if x <= at {
+                start = text.len();
+            }
             // A cluster longer than the buffer comes back with the size it needs: retry at that size
             // instead of blanking the cell.
             match cell.graphemes(&mut buf) {
@@ -1540,7 +1558,7 @@ impl Term {
                 Err(_) => text.push(' '),
             }
         }
-        text.trim_end().to_owned()
+        start
     }
 
     /// What to draw now, or `None` when nothing changed since the last frame.

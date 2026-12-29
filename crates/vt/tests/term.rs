@@ -937,7 +937,7 @@ fn links_in_text() {
         "http://".to_owned(),
         "file://".to_owned(),
     ];
-    let rows: &[(&str, u16, Option<&str>)] = &[
+    let rows: &[(&str, usize, Option<&str>)] = &[
         (
             "scee https://ghostty.org/docs. now",
             8,
@@ -956,6 +956,37 @@ fn links_in_text() {
     ];
     for (text, col, want) in rows {
         assert_eq!(detect(text, *col, &schemes).as_deref(), *want, "{text}");
+    }
+    // (what the terminal got, clicked column and row, the link): columns are cells, not characters.
+    let cells: &[(&str, u16, u16, Option<&str>)] = &[
+        ("e\u{301} https://x.y", 2, 0, Some("https://x.y")),
+        (
+            "https://x.y/\u{6587}/rest",
+            0,
+            0,
+            Some("https://x.y/\u{6587}/rest"),
+        ),
+        (
+            "https://x.y/\u{6587}/rest",
+            13,
+            0,
+            Some("https://x.y/\u{6587}/rest"),
+        ),
+        (
+            "https://x.y/\u{6587}/rest",
+            17,
+            0,
+            Some("https://x.y/\u{6587}/rest"),
+        ),
+    ];
+    for (text, col, row, want) in cells {
+        let mut t = Term::new(20, 4, 10, Replies::Drop).unwrap();
+        t.feed(text.as_bytes());
+        assert_eq!(
+            t.link_at(*col, *row, &schemes).as_deref(),
+            *want,
+            "{text} {col},{row}"
+        );
     }
     let places: &[(&str, (&str, Option<u32>, Option<u32>))] = &[
         ("./a.rs:12:5", ("./a.rs", Some(12), Some(5))),

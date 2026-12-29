@@ -5,10 +5,9 @@ const TRAILING: &[char] = &['.', ',', ';', ':', '!', '?', ')', ']', '}', '>', '\
 /// What opens a path written in the open.
 const PATH_STARTS: &[&str] = &["/", "~/", "./", "../"];
 
-/// The URL (starting with one of `schemes`, such as `https://`) or path in `text` covering column `col`.
-pub fn detect(text: &str, col: u16, schemes: &[String]) -> Option<String> {
+/// The URL (starting with one of `schemes`, such as `https://`) or path in `text` covering its char `col`.
+pub fn detect(text: &str, col: usize, schemes: &[String]) -> Option<String> {
     let chars: Vec<char> = text.chars().collect();
-    let col = usize::from(col);
     if chars.get(col).is_none_or(|c| c.is_whitespace()) {
         return None;
     }
