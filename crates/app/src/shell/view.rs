@@ -832,15 +832,15 @@ impl Scute {
             // A tab follows the pointer wherever it goes (`follow_tab`), not only over the body.
             (Some(Drag::Tab(_) | Drag::Landing { .. }) | None, _) => return,
         }
-        // From the body's inner edge on the rail's side to the pointer, less half the edge.
+        // From the body's edge on the rail's side to the pointer, less the inset and half the edge.
         let [x, _, w, _] = self.seen.get()[SEEN_BODY];
         let (inset, t) = (self.look.ui.window.inset, &self.look.ui.tabs);
         let at = f32::from(ev.position.x);
-        let from_left = at - x - f32::from(self.look.g(inset + t.rail_edge / 2.));
+        let off = f32::from(self.look.g(inset + t.rail_edge / 2.));
         let width = if self.side == Side::Right {
-            w - f32::from(self.look.g(2. * inset)) - from_left
+            x + w - at - off
         } else {
-            from_left
+            at - x - off
         };
         let (lo, hi) = (self.look.g(t.rail_min), self.look.g(t.rail_max));
         self.rail_w = px(width).clamp(lo.min(hi), lo.max(hi));
