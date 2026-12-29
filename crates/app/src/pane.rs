@@ -1,6 +1,8 @@
 //! One terminal pane: a session's bytes in, the grid out. libghostty parses; we draw each row's runs at their
 //! columns with GPUI's text system, and put shown things (pictures) over the rows `scee` reserved for them.
 
+mod arrival;
+
 use crate::drop::Put;
 use crate::field::{Field, FieldEvent};
 use crate::find::Find;
@@ -11,6 +13,7 @@ use crate::menu::{Place, Row};
 use crate::metrics::{Face, Metrics};
 use crate::restore::Saved;
 use crate::shell::Axis;
+use arrival::{Arrival, Told};
 use base64::Engine as _;
 use parallax::gpui::{
     AppContext as _, Bounds, ClipboardItem, ClipboardKind, Context, CursorStyle,
@@ -34,6 +37,7 @@ use scute_vt::{
 };
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// What an agent (or any program) last said about itself, from OSC 7501 or Rex's program status.
@@ -76,7 +80,7 @@ impl Opening {
 enum Seat {
     /// On its way. What is typed meanwhile is held, in order, and goes to the program first.
     Opening {
-        pane: async_channel::Receiver<Pane>,
+        arrival: Arc<Mutex<Arrival>>,
         held: (async_channel::Sender<Input>, async_channel::Receiver<Input>),
         saved: Saved,
     },
@@ -367,31 +371,43 @@ impl TermPane {
         });
         Self::colour(&mut term, &look, None);
         let Opening { open, place, saved } = opening;
-        let (arrived, arriving) = async_channel::bounded(1);
+        let arrival = Arc::new(Mutex::new(Arrival::Coming));
+        let (wake, woken) = async_channel::bounded(1);
         cx.background_executor()
-            .spawn(async move {
-                match open() {
-                    // Nobody waits any more when the window closed meanwhile: a local program goes with it, one in Rex
-                    // stays there, as they do for an open pane.
-                    Ok(pane) => drop(arrived.send(pane).await),
-                    Err(e) => log::error!("no session: {e}"),
+            .spawn({
+                let arrival = arrival.clone();
+                async move {
+                    let pane = open().inspect_err(|e| log::error!("no session: {e}"));
+                    // With the pane gone meanwhile, what nobody takes is dropped with this: a local program goes with
+                    // it, one in Rex stays there, as they do for an open pane.
+                    Arrival::tell(&arrival, Told::Came(pane.ok()));
+                    let _ = wake.send(()).await;
                 }
             })
             .detach();
         let seat = Seat::Opening {
-            pane: arriving.clone(),
+            arrival: arrival.clone(),
             held: async_channel::unbounded(),
             saved,
         };
         let pump = cx.spawn(async move |this, cx| {
-            let Ok(pane) = arriving.recv().await else {
-                let _ = this.update(cx, |p, cx| p.take(Output::Exited(None), cx));
+            // An error is an opening that died: there is nothing to claim then, as when it failed.
+            let _ = woken.recv().await;
+            // Claimed and seated in one go on the window's thread: ending it finds it in one place or the other.
+            let claimed = this.update(cx, |p, cx| match Arrival::tell(&arrival, Told::Claim) {
+                Some(pane) => {
+                    let output = pane.output.clone();
+                    p.opened(pane, cx);
+                    Some(output)
+                }
+                None => {
+                    p.take(Output::Exited(None), cx);
+                    None
+                }
+            });
+            let Ok(Some(output)) = claimed else {
                 return;
             };
-            let output = pane.output.clone();
-            if this.update(cx, |p, cx| p.opened(pane, cx)).is_err() {
-                return;
-            }
             while let Ok(first) = output.recv().await {
                 let alive = this.update(cx, |p, cx| {
                     let end = Instant::now() + TURN;
@@ -586,13 +602,9 @@ impl TermPane {
     pub fn kill(&self) -> std::sync::mpsc::Receiver<Killed> {
         match &self.seat {
             Seat::Open(pane) => pane.kill(),
-            Seat::Opening { pane, .. } => {
+            Seat::Opening { arrival, .. } => {
                 let (done, gone) = std::sync::mpsc::channel();
-                let pane = pane.clone();
-                std::thread::spawn(move || {
-                    let killed = pane.recv_blocking().ok().and_then(|p| p.kill().recv().ok());
-                    let _ = done.send(killed.unwrap_or(Killed::AlreadyGone));
-                });
+                Arrival::tell(arrival, Told::End(done));
                 gone
             }
         }
