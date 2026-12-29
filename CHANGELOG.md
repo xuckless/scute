@@ -52,6 +52,7 @@ and the project follows [Semantic Versioning](https://semver.org/).
 - Closing one pane of a Rex session on this machine quit Scute.
 - A new tab in a Rex session opened whole was made but not shown, and typing went on in the old one.
 - A program that could not be ended was not always reported.
+- After a restart, a Rex session opened whole no longer followed changes made elsewhere.
 - Inspect layout opened an empty panel.
 - A picture or film shown in the line of a pane narrower than it lost its right side.
 - On a Mac, the first prompt of a zsh tab said a command had failed before any had run.

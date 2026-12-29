@@ -1221,7 +1221,7 @@ fn each(view: &Value) -> Vec<&Value> {
 }
 
 /// Every block a session's view names.
-pub(crate) fn blocks(view: &Value) -> HashSet<String> {
+pub fn blocks(view: &Value) -> HashSet<String> {
     (each(view).into_iter())
         .filter_map(|v| v["block_id"].as_str().map(str::to_owned))
         .collect()

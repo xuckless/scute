@@ -626,7 +626,7 @@ impl TermPane {
             Seat::Open(pane) => (pane.remote.as_ref()).map(|r| (&*r.at.session, &*r.at.block)),
             Seat::Opening { saved, .. } => match saved {
                 Saved::Shell(_, session, block) => Some((session, block)),
-                Saved::Pane(_) | Saved::Across(_) | Saved::Down(_) => None,
+                Saved::Pane(_) | Saved::Across(_) | Saved::Down(_) | Saved::Whole(..) => None,
             },
         }
     }

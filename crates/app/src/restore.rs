@@ -14,6 +14,8 @@ pub enum Saved {
     Shell(String, String, String),
     Across(Vec<(f32, Saved)>),
     Down(Vec<(f32, Saved)>),
+    /// All of a tab in a Rex session opened whole: the session's id, and the panes until Rex says how it is now.
+    Whole(String, Box<Saved>),
 }
 
 impl Saved {
@@ -24,6 +26,7 @@ impl Saved {
             Saved::Pane(dir) | Saved::Shell(dir, ..) => Saved::Pane(dir),
             Saved::Across(kids) => Saved::Across(all(kids)),
             Saved::Down(kids) => Saved::Down(all(kids)),
+            Saved::Whole(_, panes) => panes.anew(),
         }
     }
 }

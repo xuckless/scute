@@ -5,7 +5,7 @@ use super::frame::{Frame, Part};
 use super::{Closed, Film, Moved, Over, Scute, Shut, TYPING};
 use crate::live::{self, Live};
 use crate::look::{Look, Room, Screen, room, sized};
-use crate::restore::State;
+use crate::restore::{Saved, State};
 use crate::settings::Open;
 use crate::wallpaper;
 use parallax::gpui::{
@@ -315,8 +315,15 @@ impl Scute {
             (this.tabs, this.followed) = (m.tabs, m.followed);
             m.show
         });
+        let mut whole: HashMap<&String, Vec<u64>> = HashMap::new();
         for saved in state.tabs.iter().filter(|_| show.is_none()) {
             this.open_saved(saved, window, cx);
+            if let Saved::Whole(session, _) = &saved.panes {
+                whole.entry(session).or_default().push(this.next_tab);
+            }
+        }
+        for (session, tabs) in whole {
+            this.follow_again(session.clone(), tabs, window, cx);
         }
         let launch = crate::args::launch();
         if let Some(id) = show {

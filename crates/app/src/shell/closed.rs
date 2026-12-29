@@ -87,7 +87,7 @@ impl Scute {
     }
 
     /// Ends the programs in `panes`, but for one whose session was opened again meanwhile, from the sessions menu.
-    fn end(&self, panes: &[Entity<TermPane>], cx: &mut Context<Self>) {
+    pub(super) fn end(&self, panes: &[Entity<TermPane>], cx: &mut Context<Self>) {
         let shown = |p: &Entity<TermPane>, cx: &App| {
             let at = p.read(cx).at();
             at.is_some()

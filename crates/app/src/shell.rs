@@ -61,7 +61,7 @@ fn on_block(pane: &Entity<TermPane>, cx: &App) -> Option<(String, String)> {
     let own = |(s, b): (&str, &str)| (s.to_owned(), b.to_owned());
     p.at().map(own).or_else(|| match p.opening()? {
         Saved::Shell(_, s, b) => Some((s.clone(), b.clone())),
-        Saved::Pane(_) | Saved::Across(_) | Saved::Down(_) => None,
+        Saved::Pane(_) | Saved::Across(_) | Saved::Down(_) | Saved::Whole(..) => None,
     })
 }
 

@@ -11,7 +11,7 @@ mod wire;
 pub use forward::{end_forwards, reach};
 pub use local::install_zsh;
 pub use remote::{Colours, Entry, Listing, Remote, SessionRow, Status};
-pub use rex::{Block, Link, New, Notice, default_socket};
+pub use rex::{Block, Link, New, Notice, blocks, default_socket};
 use std::path::PathBuf;
 pub use wire::{Change, Flavor, Layout, Window, windows};
 
