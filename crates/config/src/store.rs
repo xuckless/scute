@@ -232,6 +232,9 @@ pub const KIT_ENV: [(&str, &str); 3] = [
     ("SHELDON_DATA_DIR", "sheldon-data"),
 ];
 
+/// The chosen prompt (`shell.json` `preset`) under `data_dir()`: the app writes it, the shells read it.
+pub const PROMPT_FILE: &str = "shell/prompt";
+
 /// `$XDG_STATE_HOME/scute`, `~/.local/state/scute`, or `%LOCALAPPDATA%\scute`.
 pub fn state_dir() -> Option<PathBuf> {
     folder(2)

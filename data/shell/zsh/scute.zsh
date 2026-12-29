@@ -5,7 +5,7 @@
 # (OSC 7) and names the window after the running command (OSC 2).
 
 [[ -o interactive ]] || return 0
-[[ -n $_scute_marks ]] && return 0
+[[ -n ${_scute_marks-} ]] && return 0
 typeset -g _scute_marks=1 _scute_ran=
 
 # Percent-encodes $1 byte by byte into REPLY, keeping what a URL path may hold as it is.
@@ -25,6 +25,49 @@ _scute_url() {
   REPLY=$out
 }
 
+# Prompts nobody chose: zsh's own, Fedora's and macOS's. Only one of these is replaced by ours; add a row for another.
+typeset -ga _scute_defaults=('%m%# ' '[%n@%m]%~%# ' '%n@%m %1~ %# ')
+
+# Agnoster, as data/shell/starship/agnoster.toml draws it, in ANSI colours. Set once: what changes per prompt comes
+# through %-escapes and psvar (11 the ref, 12 set when dirty), which zsh never expands again, so a branch name is only
+# ever text, with or without prompt_subst.
+typeset -g _scute_agnoster='%k%f%b%K{0} %(?.%(!.%F{3}⚡%f .).%F{1}✘%(!.%F{3}⚡.)%f )%(!.%F{3}%n%f.%n)@%m %F{0}%K{4} %~ %(11V.%F{4}%(12V.%K{3}.%K{2})%F{0} %11v %k%(12V.%F{3}.%F{2}).%k%F{4})%f%k '
+
+# The branch for the prompt, from one `git status`, cut off after 0.2 s: a huge or slow repository shows none.
+_scute_git() {
+  emulate -L zsh
+  psvar[11]= psvar[12]=
+  local d=$PWD
+  while [[ ! -e $d/.git ]]; do
+    [[ -n $d ]] || return 0
+    d=${d%/*}
+  done
+  local -a limit=(timeout 0.2)
+  (( $+commands[timeout] )) || limit=(perl -e 'alarm 1; exec @ARGV')
+  local line oid= ref= ahead=0 behind=0 unstaged= staged=
+  while IFS= read -r line; do
+    case $line in
+      '# branch.oid '*) oid=${line##* } ;;
+      '# branch.head '*) ref=${line#\# branch.head } ;;
+      '# branch.ab '*) ahead=${${line#*+}%% *} behind=${line##*-} ;;
+      [12]' '*)
+        psvar[12]=1
+        [[ ${line[3]} != . ]] && staged=✚
+        [[ ${line[4]} != . ]] && unstaged=± ;;
+      u' '*) psvar[12]=1 unstaged=± ;;
+      '? '*) psvar[12]=1 ;;
+    esac
+  done < <(GIT_OPTIONAL_LOCKS=0 $limit git -c core.fsmonitor=false status --porcelain=v2 --branch --ignore-submodules=dirty 2>/dev/null | head -n 200)
+  [[ -n $ref ]] || return 0
+  local sign=''
+  (( ahead )) && sign=↱
+  (( behind )) && sign=↰
+  (( ahead && behind )) && sign=⇅
+  [[ $ref == '(detached)' ]] && ref=${oid[1,7]} sign=➦
+  local marks=$unstaged$staged
+  psvar[11]="$sign $ref${marks:+ $marks}"
+}
+
 _scute_precmd() {
   local status_=$?
   [[ -n $_scute_ran ]] && builtin print -n -- $'\e]133;D;'"$status_"$'\a'
@@ -32,7 +75,10 @@ _scute_precmd() {
   _scute_url $PWD
   builtin print -n -- $'\e]7;file://'"${HOST}${REPLY}"$'\a'
   builtin print -Pn -- $'\e]2;%~\a'
-  [[ -n $_scute_ps1 ]] && PS1=$_scute_ps1 RPS1=$_scute_rps1
+  [[ -n ${_scute_ps1-} ]] && PS1=$_scute_ps1 RPS1=$_scute_rps1
+  # A prompt of theirs is never one of the defaults, so it stays.
+  [[ $_scute_prompt != plain ]] && (( ${_scute_defaults[(Ie)$PS1]} )) && PS1=$_scute_agnoster
+  [[ $PS1 == *"$_scute_agnoster"* ]] && _scute_git
   # Themes may rewrite the prompt before each one: mark it again whenever the marks are gone.
   [[ $PS1 == *$'\e]133;A'* ]] || PS1=$'%{\e]133;A;redraw=1\a%}'"$PS1"$'%{\e]133;B\a%}'
 }
@@ -48,6 +94,9 @@ _scute_preexec() {
 # plugins, switched on in the app while kit/on exists) in <root>/kit. Found from here, so a shell Scute didn't start
 # (Rex's, or `scee --init zsh` in an rc file) gets the same.
 typeset -g _scute_root=${${(%):-%x}:a:h:h:h}
+# The chosen prompt (`shell.json` `preset`): from Scute, else from the file the app keeps for shells it didn't start.
+typeset -g _scute_prompt=${SCUTE_PROMPT-}
+[[ -z $_scute_prompt && -r $_scute_root/shell/prompt ]] && _scute_prompt=$(<$_scute_root/shell/prompt)
 
 # Loaded after the person's own files so it wins, before our marks so they wrap its prompt. Our folders go first in PATH
 # again here: /etc/zprofile's path_helper (macOS) and a .zshrc that builds PATH from scratch move or drop them. The
@@ -62,7 +111,7 @@ _scute_kit() {
   path=($ours $rest)
   [[ -e $kit/on ]] || return 0
   # Only what the kit wrote: where the person has their own Starship or Sheldon config, the kit wrote none.
-  [[ -e $kit/starship.toml ]] && export STARSHIP_CONFIG=$kit/starship.toml
+  [[ -e $kit/starship.toml && -z ${STARSHIP_CONFIG-} ]] && export STARSHIP_CONFIG=$kit/starship.toml
   [[ -d $kit/sheldon ]] && export SHELDON_CONFIG_DIR=$kit/sheldon SHELDON_DATA_DIR=$kit/sheldon-data
   [[ -r $kit/sheldon/plugins.zsh ]] && source $kit/sheldon/plugins.zsh
   # Starship sets the prompt once; a theme that rebuilds it before every prompt (Powerlevel10k, pure) would win from the
@@ -79,6 +128,9 @@ _scute_first() {
   local hook
   _scute_kit
   for hook in ${precmd_functions:|before}; do $hook; done
+  # A Starship with no config of the person's own draws agnoster too.
+  [[ $_scute_prompt != plain && -n ${STARSHIP_SHELL-} && -z ${STARSHIP_CONFIG-} && ! -e $HOME/.config/starship.toml ]] &&
+    export STARSHIP_CONFIG=$_scute_root/shell/starship/agnoster.toml
   precmd_functions=(${precmd_functions:#_scute_precmd} _scute_precmd)
   _scute_precmd
 }

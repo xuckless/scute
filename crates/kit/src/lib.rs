@@ -3,7 +3,9 @@
 //! the shells Scute starts find the kit through `STARSHIP_CONFIG` and `SHELDON_CONFIG_DIR` (see `scute-session`
 //! `local`), and every change is undone by removing what was added.
 
-use scute_config::store::{KIT_BIN as BIN, KIT_DIR as KIT, KIT_ENV, KIT_ON as ON, write_atomic};
+use scute_config::store::{
+    KIT_BIN as BIN, KIT_DIR as KIT, KIT_ENV, KIT_ON as ON, PROMPT_FILE, write_atomic,
+};
 use scute_config::{Roles, ShellKit, Tool, tool_name_ok};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -624,8 +626,10 @@ pub fn remove_tool(tool: &Tool, data: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Writes Starship's config again from `roles`: on install and whenever the theme changes. Does nothing without a kit.
+/// Writes the chosen prompt where the shells read it, and, with a kit, Starship's config again from `roles`: at start,
+/// on install and whenever the design changes. `plain` leaves Starship its own look.
 pub fn repaint(kit: &ShellKit, roles: &Roles, data: &Path) -> std::io::Result<()> {
+    write_atomic(&data.join(PROMPT_FILE), kit.preset.as_bytes())?;
     let dir = data.join(KIT);
     let home = std::env::var_os("ZDOTDIR")
         .or_else(|| std::env::var_os("HOME"))
@@ -634,7 +638,10 @@ pub fn repaint(kit: &ShellKit, roles: &Roles, data: &Path) -> std::io::Result<()
         .and_then(|h| std::fs::read_to_string(h.join(".zshrc")).ok())
         .unwrap_or_default();
     let text = preset(kit, &zshrc).map_or_else(|| starship_toml(kit, roles), str::to_owned);
-    match (dir.exists(), their_config(STARSHIP)) {
+    match (
+        dir.exists(),
+        their_config(STARSHIP) || kit.preset == "plain",
+    ) {
         (false, _) => Ok(()),
         (true, false) => write_atomic(&dir.join(STARSHIP_TOML), text.as_bytes()),
         (true, true) => gone(std::fs::remove_file(dir.join(STARSHIP_TOML))),

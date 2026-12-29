@@ -2,7 +2,7 @@
 
 use crate::{Answers, Error, IN_CAP, Input, OUT_CAP, Output, Pane};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
-use scute_config::store::{KIT_BIN, KIT_DIR, KIT_ENV, KIT_ON, data_dir};
+use scute_config::store::{KIT_BIN, KIT_DIR, KIT_ENV, KIT_ON, PROMPT_FILE, data_dir};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::RecvTimeoutError;
@@ -61,6 +61,12 @@ const SHELLS: [(&str, Inject, &[(&str, &str)]); 4] = [
     ),
 ];
 
+/// Written with the integrations, for every shell: the Starship preset they point a Starship with no config at.
+const SHARED: [(&str, &str); 1] = [(
+    "starship/agnoster.toml",
+    include_str!("../../../data/shell/starship/agnoster.toml"),
+)];
+
 /// How a shell is made to read our file.
 #[derive(Clone, Copy)]
 enum Inject {
@@ -99,6 +105,7 @@ pub fn install() -> Option<PathBuf> {
     let written = SHELLS
         .iter()
         .flat_map(|(_, _, files)| files.iter())
+        .chain(SHARED.iter())
         .try_for_each(|(path, text)| {
             let path = root.join(path);
             if std::fs::read_to_string(&path).is_ok_and(|t| t == *text) {
@@ -151,13 +158,18 @@ fn integrate(cmd: &mut CommandBuilder) {
         cmd.env(k, v);
     }
     let Some(data) = data_dir() else { return };
+    // The chosen prompt, as the app last wrote it; unset (nothing written yet) is the shells' own default, agnoster.
+    if let Ok(prompt) = std::fs::read_to_string(data.join(PROMPT_FILE)) {
+        cmd.env("SCUTE_PROMPT", prompt);
+    }
     let kit = data.join(KIT_DIR);
     let kit_on = kit.join(KIT_ON).exists();
     let mut path: Vec<PathBuf> = install_see(&data).into_iter().collect();
     if kit_on {
         path.push(kit.join(KIT_BIN));
         // Only what the kit wrote: where the person has their own config, the kit wrote none.
-        for (k, v) in KIT_ENV.iter().filter(|(_, v)| kit.join(v).exists()) {
+        let ours = KIT_ENV.iter().filter(|(_, v)| kit.join(v).exists());
+        for (k, v) in ours.filter(|(k, _)| std::env::var_os(k).is_none()) {
             cmd.env(k, kit.join(v));
         }
         cmd.env("SCUTE_KIT", "1");

@@ -31,7 +31,7 @@
     "zinit": "zinit",
     "powerlevel10k": "Powerlevel10k"
   },
-  "preset": "auto",
+  "preset": "agnoster",
   "prompt": ["directory", "git_branch", "git_status", "cmd_duration", "line_break", "character"],
   "palette": {
     "directory": "accent",

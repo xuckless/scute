@@ -113,7 +113,16 @@ window code, so it also runs on the hosts you log in to.
 ## Your shell
 
 Scute marks prompts (OSC 133) for zsh, bash, fish and nushell through its own startup files, and never edits your
-dotfiles. "Recommendations" in the settings sets up [Starship](https://starship.rs) and
+dotfiles.
+
+A shell with no prompt of its own shows an agnoster prompt in zsh, bash and fish from the first start, with nothing to
+install: folder, git branch (yellow when anything is changed) and a mark when the last command failed. A Starship with
+no config of yours looks the same. A prompt you set up (your own Starship config, an Oh My Zsh theme, Powerlevel10k, a
+`PS1` of your own) stays as it is. `{ "preset": "plain" }` in `shell.json` turns this off. It needs a font with
+Powerline symbols (Scute's own has them). Nushell and Windows PowerShell keep their own prompt, and a Rex session shows
+it once the line from `scee --init` is in your shell's startup file.
+
+"Recommendations" in the settings sets up [Starship](https://starship.rs) and
 [Sheldon](https://sheldon.cli.rs) in one click, each download pinned and checked: a faster stand-in for Oh My Zsh, with
 a prompt that can look like its agnoster theme. Fish and nushell get the prompt but no plugins yet; Windows has no
 shell integration yet.

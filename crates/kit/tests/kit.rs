@@ -316,9 +316,18 @@ fn an_oh_my_zsh_theme_picks_its_twin() {
     let zshrc = "# ZSH_THEME=\"robbyrussell\"\nZSH_THEME=\"agnoster\"\n";
     assert_eq!(omz_theme(zshrc), Some("agnoster"));
     assert!(preset(&kit, zshrc).is_some_and(|p| p.contains("\\ue0b0")));
-    assert!(preset(&kit, "ZSH_THEME=robbyrussell").is_none());
-    kit.preset = "scute".into();
-    assert!(preset(&kit, zshrc).is_none());
+    assert_eq!(kit.preset, "agnoster", "everyone's default");
+    // (setting, .zshrc, whether it picks the agnoster preset)
+    for (name, rc, picked) in [
+        ("agnoster", "ZSH_THEME=robbyrussell", true),
+        ("auto", zshrc, true),
+        ("auto", "ZSH_THEME=robbyrussell", false),
+        ("plain", zshrc, false),
+        ("scute", zshrc, false),
+    ] {
+        kit.preset = name.into();
+        assert_eq!(preset(&kit, rc).is_some(), picked, "{name} {rc}");
+    }
 }
 
 #[test]

@@ -8,6 +8,8 @@ and the project follows [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - Built on Parallax 0.11.
+- A shell with no prompt of its own now shows an agnoster prompt, and so does a Starship with no config of yours. Your
+  own prompt is left as it is; `preset` `plain` in `shell.json` turns it off.
 
 ### Added
 

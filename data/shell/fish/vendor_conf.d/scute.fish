@@ -21,6 +21,110 @@ status is-interactive; or exit 0
 set -q _scute_marks; and exit 0
 set -g _scute_marks 1
 set -g _scute_ran 0
+# Scute's shell folder, and the chosen prompt (`shell.json` `preset`): from Scute, else from the file the app keeps.
+set -g _scute_shell (string replace -r '/fish/vendor_conf\.d/[^/]*$' '' -- (status filename))
+set -g _scute_prompt_name "$SCUTE_PROMPT"
+if test -z "$_scute_prompt_name"; and test -r $_scute_shell/prompt
+    read _scute_prompt_name <$_scute_shell/prompt
+end
+
+# Agnoster, as data/shell/starship/agnoster.toml draws it, in ANSI colours; only ever in place of fish's own prompt.
+# The branch is from one `git status`, cut off after 0.2 s: a huge or slow repository shows none.
+function _scute_agnoster
+    set -l s $status
+    set -l ref
+    set -l head
+    set -l oid
+    set -l ahead 0
+    set -l behind 0
+    set -l dirty
+    set -l unstaged
+    set -l staged
+    set -l d $PWD
+    while test -n "$d"; and not test -e $d/.git
+        set d (string replace -r '/[^/]*$' '' -- $d)
+    end
+    if test -n "$d"
+        set -l limit timeout 0.2
+        command -q timeout; or set limit perl -e 'alarm 1; exec @ARGV'
+        for line in (env GIT_OPTIONAL_LOCKS=0 $limit git -c core.fsmonitor=false status --porcelain=v2 --branch --ignore-submodules=dirty 2>/dev/null | head -n 200)
+            set -l f (string split ' ' -- $line)
+            switch $f[1]
+                case '#'
+                    switch $f[2]
+                        case branch.oid
+                            set oid $f[3]
+                        case branch.head
+                            set head $f[3]
+                        case branch.ab
+                            set ahead (string sub -s 2 -- $f[3])
+                            set behind (string sub -s 2 -- $f[4])
+                    end
+                case 1 2
+                    set dirty 1
+                    test (string sub -s 1 -l 1 -- $f[2]) != .; and set staged ✚
+                    test (string sub -s 2 -l 1 -- $f[2]) != .; and set unstaged ±
+                case u
+                    set dirty 1
+                    set unstaged ±
+                case '*'
+                    set dirty 1
+            end
+        end
+    end
+    if test -n "$head"
+        set -l sign 
+        test $ahead -gt 0; and set sign ↱
+        test $behind -gt 0; and set sign ↰
+        test $ahead -gt 0 -a $behind -gt 0; and set sign ⇅
+        if test "$head" = '(detached)'
+            set head (string sub -l 7 -- $oid)
+            set sign ➦
+        end
+        set ref "$sign $head"
+        test -n "$unstaged$staged"; and set ref "$ref $unstaged$staged"
+    end
+    set_color normal
+    set_color -b black
+    echo -n ' '
+    if test $s -ne 0; or fish_is_root_user
+        if test $s -ne 0
+            set_color red
+            echo -n ✘
+        end
+        if fish_is_root_user
+            set_color yellow
+            echo -n ⚡
+        end
+        set_color normal
+        set_color -b black
+        echo -n ' '
+    end
+    fish_is_root_user; and set_color yellow
+    echo -n $USER
+    set_color normal
+    set_color -b black
+    echo -n @(prompt_hostname)' '
+    set_color -b blue black
+    echo -n ' '(string replace -r '^'(string escape --style=regex -- $HOME)'(?=$|/)' '~' -- $PWD)' '
+    if test -n "$ref"
+        set -l colour green
+        test -n "$dirty"; and set colour yellow
+        set_color -b $colour blue
+        echo -n 
+        set_color black
+        echo -n " $ref "
+        set_color normal
+        set_color $colour
+        echo -n 
+    else
+        set_color normal
+        set_color blue
+        echo -n 
+    end
+    set_color normal
+    echo -n ' '
+end
 
 # Hands a status on to the prompt we wrap.
 function _scute_status
@@ -31,9 +135,21 @@ end
 # marks around whatever fish_prompt is now, wrapping it again whenever a theme has put a new one in its place.
 function _scute_prompt --on-event fish_prompt
     set -l s $status
-    if test "$SCUTE_KIT" = 1; and not set -q _scute_kit
-        set -g _scute_kit 1
-        command -q starship; and starship init fish | source
+    if not set -q _scute_once
+        set -g _scute_once 1
+        test "$SCUTE_KIT" = 1; and command -q starship; and starship init fish | source
+        if test "$_scute_prompt_name" != plain
+            # A Starship with no config of the person's own draws agnoster too.
+            if set -q STARSHIP_SHELL; and not set -q STARSHIP_CONFIG; and not test -e $HOME/.config/starship.toml
+                set -gx STARSHIP_CONFIG $_scute_shell/starship/agnoster.toml
+            end
+            # Fish's own prompt, not one they saved or a theme's: fish says which file it came from.
+            set -l from (functions --details fish_prompt)
+            if string match -q 'embedded:*' -- $from; or string match -q -- "$__fish_data_dir/*" $from
+                functions -e fish_prompt
+                functions -c _scute_agnoster fish_prompt
+            end
+        end
     end
     printf '\e]7;file://%s%s\a' $hostname (string escape --style=url -- $PWD)
     if not functions -q _scute_inner_prompt; or not functions fish_prompt | string match -q '*_scute_inner_prompt*'
