@@ -2384,9 +2384,26 @@ impl Render for Settings {
                 let finding = matches!(self.mode, Mode::FindKey);
                 // Only a section on its own, and one the files hold, can go back to as shipped: never a search, a find, or
                 // a section drawn from elsewhere (Your choices, Recommendations).
-                let resettable = shown
-                    .filter(|s| live::value(cx, s).1.is_some())
-                    .map(str::to_owned);
+                // What the reset puts back: the section's own path and its `also` paths. One that holds other sections
+                // too (Interface's `ui` holds most of them) goes back key by key, leaving theirs.
+                let back: Vec<String> = (self.meta.sections.iter())
+                    .filter(|s| Some(s.path.as_str()) == shown)
+                    .flat_map(|s| s.also.iter().chain([&s.path]))
+                    .flat_map(|root| match live::value(cx, root).1 {
+                        Some(Value::Object(keys))
+                            if (self.meta.sections.iter())
+                                .filter(|o| Some(o.path.as_str()) != shown)
+                                .flat_map(|o| o.also.iter().chain([&o.path]))
+                                .any(|p| under(p, root)) =>
+                        {
+                            (keys.keys().map(|k| join(root, k)))
+                                .filter(|p| Some(self.meta.section(p).0) == shown)
+                                .collect()
+                        }
+                        Some(_) => vec![root.clone()],
+                        None => Vec::new(),
+                    })
+                    .collect();
                 let header = div()
                     .flex_none()
                     .flex()
@@ -2417,7 +2434,7 @@ impl Render for Settings {
                             });
                         }
                     }))
-                    .children(resettable.map(|section| {
+                    .children((!back.is_empty()).then(|| {
                         let me = me.clone();
                         glyph(
                             "reset-section",
@@ -2425,7 +2442,9 @@ impl Render for Settings {
                             "reset",
                             "Reset this section",
                             move |_, cx| {
-                                let _ = me.update(cx, |s, cx| s.reset(&section, cx));
+                                let _ = me.update(cx, |s, cx| {
+                                    back.iter().for_each(|path| s.reset(path, cx))
+                                });
                             },
                         )
                     }))
