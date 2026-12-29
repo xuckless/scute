@@ -99,6 +99,7 @@ pub fn fonts(cx: &mut App) {
 
 pub fn open(cx: &mut App) {
     fonts(cx);
+    parallax::widgets::init(cx);
     crate::pane::bind(cx);
     parallax_system::init(cx);
     // The prompt marks a shell Scute doesn't start (Rex's) sources from the owner's .zshrc.

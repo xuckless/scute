@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 scute-config = { path = "../config" }
 log = "0.4"
+percent-encoding = "2"
 async-channel = "2.5.0"
 base64 = "0.23.1"
 futures-util = "0.3.34"

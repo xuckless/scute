@@ -156,15 +156,17 @@ impl Remote {
         Ok(crate::wire::flavors(&made))
     }
 
-    /// A new Rex window (our tab) with one shell in this block's session.
-    pub async fn new_window(&self, cwd: Option<&Path>) -> Result<(), Error> {
-        self.link
+    /// A new Rex window (our tab) with one shell in this block's session: the session, the shell's block, and the
+    /// session's view with it.
+    pub async fn new_window(&self, cwd: Option<&Path>) -> Result<(String, String, Value), Error> {
+        let of = json!(self.at.session);
+        let made = (self.link)
             .call(
                 "session.new_window",
-                json!({"session_id": self.at.session, "layout": shell(cwd)}),
+                json!({"session_id": of, "layout": shell(cwd)}),
             )
-            .await
-            .map(drop)
+            .await?;
+        self.link.with_view(&of, &made["block_ids"][0]).await
     }
 
     /// Ends the block's shell and everything in it: killed outright on this machine, closed by Rex on another (its
@@ -175,8 +177,11 @@ impl Remote {
             && let Some(pid) = p["child"]["pid"]
                 .as_i64()
                 .and_then(|p| i32::try_from(p).ok())
+            && let Ok(ours) = crate::rex::runtime()
         {
-            let _ = tokio::task::spawn_blocking(move || crate::kill::kill_tree(pid)).await;
+            let _ = ours
+                .spawn_blocking(move || crate::kill::kill_tree(pid))
+                .await;
         }
         // A block whose program is dead may have closed by itself already.
         let at = json!({"session_id": self.at.session, "block_id": self.at.block});

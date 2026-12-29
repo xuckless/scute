@@ -29,9 +29,10 @@ _scute_url() {
 typeset -ga _scute_defaults=('%m%# ' '[%n@%m]%~%# ' '%n@%m %1~ %# ')
 
 # Agnoster, as data/shell/starship/agnoster.toml draws it, in ANSI colours. Set once: what changes per prompt comes
-# through %-escapes and psvar (11 the ref, 12 set when dirty), which zsh never expands again, so a branch name is only
-# ever text, with or without prompt_subst.
-typeset -g _scute_agnoster='%k%f%b%K{0} %(?.%(!.%F{3}⚡%f .).%F{1}✘%(!.%F{3}⚡.)%f )%(!.%F{3}%n%f.%n)@%m %F{0}%K{4} %~ %(11V.%F{4}%(12V.%K{3}.%K{2})%F{0} %11v %k%(12V.%F{3}.%F{2}).%k%F{4})%f%k '
+# through %-escapes and psvar (11 the ref, 12 set when dirty, 13 set once a command has run), which zsh never
+# expands again, so a branch name is only ever text, with or without prompt_subst. Without 13 the first prompt would
+# show the startup files' own status, and macOS's /etc/zshrc ends in a failed test.
+typeset -g _scute_agnoster='%k%f%b%K{0} %(13V.%(?..%F{1}✘%f%(!.. )).)%(!.%F{3}⚡%f .)%(!.%F{3}%n%f.%n)@%m %F{0}%K{4} %~ %(11V.%F{4}%(12V.%K{3}.%K{2})%F{0} %11v %k%(12V.%F{3}.%F{2}).%k%F{4})%f%k '
 
 # The branch for the prompt, from one `git status`, cut off after 0.2 s: a huge or slow repository shows none.
 _scute_git() {
@@ -84,7 +85,7 @@ _scute_precmd() {
 }
 
 _scute_preexec() {
-  _scute_ran=1
+  _scute_ran=1 psvar[13]=1
   _scute_url $1
   builtin print -n -- $'\e]133;C;cmdline_url='"$REPLY"$'\a'
   builtin print -rn -- $'\e]2;'"${1//[[:cntrl:]]/ }"$'\a'

@@ -110,10 +110,13 @@ impl Render for Viewer {
 /// The panel's key context: the window's own keys (Tab, to the next control) are off in it (`bind`).
 const CONTEXT: &str = "Panel";
 
-/// Tab is what the panel shows' own, or its terminal's, never a way out to the window's next control.
+/// Tab is the terminal's program's, or what the panel shows' own, never a way out to the window's next control (which
+/// the widgets make it).
 pub fn bind(cx: &mut App) {
     use parallax::gpui::{KeyBinding, NoAction};
-    cx.bind_keys(["tab", "shift-tab"].map(|k| KeyBinding::new(k, NoAction, Some(CONTEXT))));
+    for context in ["Terminal", CONTEXT] {
+        cx.bind_keys(["tab", "shift-tab"].map(|k| KeyBinding::new(k, NoAction, Some(context))));
+    }
 }
 
 impl TermPane {

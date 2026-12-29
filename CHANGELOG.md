@@ -46,9 +46,16 @@ and the project follows [Semantic Versioning](https://semver.org/).
     longer act on another one.
   - A trust rule could be passed by with another spelling of the host's name.
   - Two saves of the settings at once could spoil the file, and an edit made by hand was written over.
-- The scrollback kept only a few hundred rows, whatever `scroll.scrollback` said. It now keeps about that many (10,000 as shipped);
-  `scroll.scrollbackBytes` at 0 is no limit in bytes.
-- On a Mac, Scute never found Rex, and ran every shell without it.
+- The scrollback kept only a few hundred rows, whatever `scroll.scrollback` said. It now keeps about that many (10,000
+  as shipped); `scroll.scrollbackBytes` at 0 is no limit in bytes.
+- On a Mac, Scute never found Rex, and ran every shell without it; nor did it when started from a Rex pane.
+- Closing one pane of a Rex session on this machine quit Scute.
+- A new tab in a Rex session opened whole was made but not shown, and typing went on in the old one.
+- A program that could not be ended was not always reported.
+- Inspect layout opened an empty panel.
+- A picture or film shown in the line of a pane narrower than it lost its right side.
+- On a Mac, the first prompt of a zsh tab said a command had failed before any had run.
+- A shell outside Rex no longer takes itself for the Rex pane Scute was started from.
 - A coloured prompt on the last row ran down into the strip below it.
 - Shortcuts on a number or symbol key (Tab 1 to 9, text size, Next pane, the shortcuts list) did nothing on Linux, and
   typed stray characters into the shell.

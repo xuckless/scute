@@ -5903,6 +5903,7 @@ dependencies = [
  "futures-util",
  "libc",
  "log",
+ "percent-encoding",
  "portable-pty",
  "scute-config",
  "scute-vt",

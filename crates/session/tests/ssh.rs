@@ -3,8 +3,9 @@
 
 #![cfg(unix)]
 
-use scute_session::{host_of, reach};
+use scute_session::{default_socket, host_of, reach};
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 
 /// The fake: `ssh <opts> deny ...` fails as a refused key would; the socket query prints a path; `-N -L local:remote`
 /// listens on `local` (with python) as a forward would.
@@ -43,6 +44,21 @@ fn reaches_through_a_fake_ssh() {
         "{no}"
     );
     assert!(reach("tcp://x:1", 100).is_err());
+
+    // A Mac's own REX_SERVER spells its folder's space with %20.
+    let encoded = "unix:///Users/me/Library/Application%20Support/rex/server.sock";
+    let plain = Path::new("/Users/me/Library/Application Support/rex/server.sock");
+    assert_eq!(reach(encoded, 100).expect("a local socket"), plain);
+    // SAFETY: as above, the only test in this binary.
+    for (address, path) in [
+        (encoded, plain),
+        (plain.to_str().expect("UTF-8"), plain),
+        // Only an address is encoded: a plain path keeps its `%`.
+        ("/tmp/a%20b/rex.sock", Path::new("/tmp/a%20b/rex.sock")),
+    ] {
+        unsafe { std::env::set_var("REX_SERVER", address) };
+        assert_eq!(default_socket().as_deref(), Some(path), "{address}");
+    }
 
     let typed = [
         ("ssh://me@box", Some(("ssh://me@box", "box"))),
