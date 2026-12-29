@@ -35,7 +35,9 @@ pub fn how(exe: &Path, home: Option<&Path>, appimage: Option<PathBuf>) -> How {
     let scripted = home.is_some_and(|h| {
         SCRIPTED
             .iter()
-            .any(|(os, at)| *os == std::env::consts::OS && exe == h.join(at))
+            .filter(|(os, _)| *os == std::env::consts::OS)
+            // `exe` comes resolved, and a home can be reached through a link (Silverblue's `/home`).
+            .any(|(_, at)| exe == h.join(at) || h.join(at).canonicalize().is_ok_and(|p| p == exe))
     });
     match (appimage, scripted) {
         (Some(file), _) => How::AppImage(file),

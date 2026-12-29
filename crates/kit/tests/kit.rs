@@ -443,4 +443,16 @@ fn updates_compare_versions_and_know_how_a_copy_came() {
             "{exe}"
         );
     }
+    // A home reached through a link: the program's own path comes resolved.
+    let root = scratch("linked-home");
+    let real = root
+        .canonicalize()
+        .expect("scratch")
+        .join("var/me")
+        .join(scripted.trim_start_matches("/home/me/"));
+    std::fs::create_dir_all(real.parent().expect("parent")).expect("dir");
+    std::fs::write(&real, "").expect("program");
+    std::os::unix::fs::symlink(root.join("var/me"), root.join("me")).expect("link");
+    assert_eq!(how(&real, Some(&root.join("me")), None), How::Script);
+    let _ = std::fs::remove_dir_all(&root);
 }
