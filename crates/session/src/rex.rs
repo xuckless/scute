@@ -625,6 +625,9 @@ impl Link {
             }
         }
         writer.abort();
+        // No longer `Connected` before it stops taking requests, so `get` never hands out a link with no outbox. The
+        // panes hear it from `keep`, with the attempt.
+        self.0.state.send_replace(LinkState::Reconnecting { attempt: 0 });
         // Answers to what was in flight are lost with the connection.
         let mut conn = lock(&self.0.conn);
         conn.outbox = None;
