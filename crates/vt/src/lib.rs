@@ -562,6 +562,9 @@ pub struct Term {
     born: std::time::Instant,
 }
 
+/// The most soft-wrapped rows a written link is followed over, each way: the pointer asks on every move.
+const WRAP_REACH: u32 = 8;
+
 /// What a shell's prompt (OSC 133 A) turns off: mouse reports (modes 9, 1000, 1002, 1003) and a held screen (2026). A
 /// program killed before it could (Ctrl+C) leaves them on, and then every move of the mouse is typed at the shell,
 /// which runs the pieces as commands. No shell asks for them at its prompt.
@@ -1406,8 +1409,26 @@ impl Term {
         if n > 0 {
             return Some(String::from_utf8_lossy(&buf[..n]).into_owned());
         }
+        let y = self.viewport_top() + u32::from(row);
         let mut text = String::new();
-        let at = self.read_row(self.viewport_top() + u32::from(row), col, &mut text);
+        let mut at = self.read_row(y, col, &mut text);
+        // A link cut by a soft wrap goes on in the rows beside it, read only while it reaches the row's edge.
+        let (mut first, mut last) = (y, y);
+        while first > 0
+            && y - first < WRAP_REACH
+            && self.wraps(first - 1)
+            && !text[..at].contains(links::edge)
+        {
+            first -= 1;
+            let mut above = String::new();
+            self.read_row(first, 0, &mut above);
+            at += above.len();
+            text.insert_str(0, &above);
+        }
+        while last - y < WRAP_REACH && self.wraps(last) && !text[at..].contains(links::edge) {
+            last += 1;
+            self.read_row(last, 0, &mut text);
+        }
         links::detect(&text, text[..at].chars().count(), schemes)
     }
 
@@ -1514,6 +1535,15 @@ impl Term {
     /// The libghostty terminal, for its key and mouse encoders.
     pub fn ghostty(&self) -> &Terminal<'static> {
         &self.term
+    }
+
+    /// Whether a screen row goes on in the next one (a soft wrap).
+    fn wraps(&self, row: u32) -> bool {
+        self.term
+            .grid_ref(Point::Screen(Coordinate { x: 0, y: row }))
+            .and_then(|r| r.row())
+            .and_then(|r| r.is_wrapped())
+            .unwrap_or(false)
     }
 
     /// A screen row as plain text (for tests, copying and adapters).

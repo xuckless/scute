@@ -5,17 +5,24 @@ const TRAILING: &[char] = &['.', ',', ';', ':', '!', '?', ')', ']', '}', '>', '\
 /// What opens a path written in the open.
 const PATH_STARTS: &[&str] = &["/", "~/", "./", "../"];
 
+/// What a link never runs across.
+pub(crate) fn edge(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '(' | '[' | '<' | '"' | '\'' | '`')
+}
+
 /// The URL (starting with one of `schemes`, such as `https://`) or path in `text` covering its char `col`.
 pub fn detect(text: &str, col: usize, schemes: &[String]) -> Option<String> {
     let chars: Vec<char> = text.chars().collect();
     if chars.get(col).is_none_or(|c| c.is_whitespace()) {
         return None;
     }
-    let edge = |c: &char| c.is_whitespace() || matches!(c, '(' | '[' | '<' | '"' | '\'' | '`');
-    let start = chars[..col].iter().rposition(edge).map_or(0, |i| i + 1);
+    let start = chars[..col]
+        .iter()
+        .rposition(|&c| edge(c))
+        .map_or(0, |i| i + 1);
     let end = chars[col..]
         .iter()
-        .position(edge)
+        .position(|&c| edge(c))
         .map_or(chars.len(), |i| col + i);
     let word: String = chars[start..end].iter().collect();
     let word = word.trim_end_matches(TRAILING);

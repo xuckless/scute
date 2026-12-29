@@ -978,6 +978,20 @@ fn links_in_text() {
             0,
             Some("https://x.y/\u{6587}/rest"),
         ),
+        // Twenty columns: these wrap, and either row gives the whole link.
+        (
+            "see https://example.com/a/b",
+            6,
+            0,
+            Some("https://example.com/a/b"),
+        ),
+        (
+            "see https://example.com/a/b",
+            1,
+            1,
+            Some("https://example.com/a/b"),
+        ),
+        ("a line that wraps to https://x.y", 3, 0, None),
     ];
     for (text, col, row, want) in cells {
         let mut t = Term::new(20, 4, 10, Replies::Drop).unwrap();
