@@ -37,13 +37,14 @@ fn contrast(a: Hsla, b: Hsla) -> f32 {
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
-/// `fg`, moved toward black or white (whichever the ground is not) until it stands `min` apart from `bg`, as
+/// `fg`, moved toward black or white (whichever stands further from the ground) until it stands `min` apart from `bg`, as
 /// Ghostty's `minimum-contrast`.
 fn readable(fg: Hsla, bg: Hsla, min: f32) -> Hsla {
     if min <= 1. || contrast(fg, bg) >= min {
         return fg;
     }
-    let toward = if luminance(bg) > 0.5 { 0. } else { 1. };
+    let end = |l| contrast(Hsla { l, ..fg }, bg);
+    let toward = if end(0.) > end(1.) { 0. } else { 1. };
     let (mut lo, mut hi) = (0f32, 1f32);
     for _ in 0..12 {
         let mid = (lo + hi) / 2.;
@@ -523,5 +524,8 @@ mod tests {
         }
         let white = Hsla::from(rgb(0xffffff));
         assert_eq!(readable(white, bg, 4.5), white);
+        // On a mid grey only black can reach the ratio, though the grey is darker than half.
+        let mid = Hsla::from(rgb(0xaaaaaa));
+        assert!(contrast(readable(white, mid, 4.5), mid) >= 4.49);
     }
 }
