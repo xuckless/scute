@@ -775,7 +775,13 @@ impl Scute {
     }
 
     fn close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(r) = self.followed_remote(window, cx) {
+        // Rex lays a followed split out again without the block. A tab's last pane closes as its tab does
+        // (`tabs.keepClosed`), and with `tabs.endPrograms` off nothing is ended.
+        let split = (self.tabs.get(self.active)).is_some_and(|t| t.root.panes().len() > 1);
+        if split
+            && self.look.ui.tabs.end_programs
+            && let Some(r) = self.followed_remote(window, cx)
+        {
             let (told, ends) = std::sync::mpsc::channel();
             cx.background_executor()
                 .spawn(async move {
