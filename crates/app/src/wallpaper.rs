@@ -35,6 +35,16 @@ pub enum Shown {
     Broken(String),
 }
 
+impl Shown {
+    /// Whether a picture lies under the frame.
+    pub fn is_picture(&self) -> bool {
+        match self {
+            Shown::Picture(..) | Shown::Film(..) => true,
+            Shown::Field | Shown::Broken(_) => false,
+        }
+    }
+}
+
 /// The newest choice of picture: every `show` is one, so an import finishing late cannot
 /// overwrite a click that came after it started (last choice wins, not last finisher).
 static CHOICE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

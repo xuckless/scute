@@ -1,6 +1,7 @@
 //! Drawing the window: the tabs, the bar and its buttons, the rail, what hangs over the window, the body and its
-//! drags, the frame's field and the wallpaper.
+//! drags, and the window's frame around them.
 
+use super::frame::Ground;
 use super::tabdrag::{Shown, shown};
 use super::{ACTIONS, Ask, Drag, MENUS, Menu, Over, Scute, Shut, Split, Spot, Tab, state_of};
 use crate::look::{Room, Screen, hsla, room};
@@ -13,7 +14,6 @@ use parallax::gpui::{
     Render, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledTransform,
     Window, canvas, div, px,
 };
-use parallax::gpui::{ImageSource, img};
 use parallax::icons::icon;
 use parallax::motion::curves::Cubic;
 use parallax::motion::{Timing, Transition};
@@ -21,7 +21,7 @@ use parallax::prelude::*;
 use parallax::widgets::Scaffold;
 use parallax_style::layout_id::LayoutIdExt as _;
 use parallax_style::transition::{Props, TransitionExt as _};
-use scute_config::{Rgb, Side, mix};
+use scute_config::{Rgb, Side};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -34,12 +34,12 @@ enum Press {
     Open(Menu),
 }
 
-fn tone(c: Rgb, a: f32) -> [f32; 4] {
+pub(super) fn tone(c: Rgb, a: f32) -> [f32; 4] {
     let [r, g, b, _] = rgba(c);
     [r, g, b, a]
 }
 
-fn rgba(c: Rgb) -> [f32; 4] {
+pub(super) fn rgba(c: Rgb) -> [f32; 4] {
     [
         f32::from(c.0[0]) / 255.,
         f32::from(c.0[1]) / 255.,
@@ -90,9 +90,9 @@ pub(super) fn spot(spots: &Rc<RefCell<HashMap<Spot, [f32; 4]>>>, key: Spot) -> i
     .absolute()
     .inset_0()
 }
-const SEEN_BODY: usize = 0;
-const SEEN_SHEET: usize = 1;
-const SEEN_PILL: usize = 2;
+pub(super) const SEEN_BODY: usize = 0;
+pub(super) const SEEN_SHEET: usize = 1;
+pub(super) const SEEN_PILL: usize = 2;
 
 impl Render for Scute {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -147,7 +147,7 @@ impl Render for Scute {
             .flex()
             .child(measure(&self.seen, SEEN_SHEET))
             .map(|d| match &self.settings {
-                Some((s, _)) => d.child(s.clone()),
+                Some((s, _)) => d.child(s.clone()).child(self.covers(s.entity_id(), true)),
                 None => d.children(pages),
             });
         let body = self
@@ -156,7 +156,12 @@ impl Render for Scute {
             .children(rail)
             .children(edge)
             .child(pages);
-        let scaffold = self.scaffold(bar, body, window, cx);
+        let (whole, strips) = match self.ground(window, cx) {
+            Ground::Bare => (None, None),
+            Ground::Whole(field) => (Some(field), None),
+            Ground::Around(field) => (None, Some(self.strips(field))),
+        };
+        let scaffold = self.scaffold(bar, body, whole, window);
         let picture = self.picture(window);
         let me = cx.entity().downgrade();
         let toast = crate::toast::layer(&self.look, &self.toast, move |_, cx| {
@@ -166,6 +171,7 @@ impl Render for Scute {
             .id("scute-wallpaper")
             .size_full()
             .children(picture)
+            .children(strips)
             .child(scaffold)
             .children(self.ghost(cx))
             .children(self.follow_tab(cx))
@@ -620,7 +626,16 @@ impl Scute {
             .children(buttons)
             .map(|d| {
                 if top {
-                    d.child(strip.children(tabs.drain(..)))
+                    // The strip's glass is said around it: inside, the tabs scroll and slide.
+                    d.child(
+                        div()
+                            .relative()
+                            .flex()
+                            .flex_initial()
+                            .min_w_0()
+                            .child(self.glass())
+                            .child(strip.children(tabs.drain(..))),
+                    )
                 } else {
                     d
                 }
@@ -667,6 +682,7 @@ impl Scute {
             .rounded(g(bar_ui.radius))
             .corner_shape(CornerShape::Continuous)
             .backdrop(self.look.milk(bar_ui.milk))
+            .child(self.glass())
             .cursor_pointer()
             .when(open, |d| d.bg(self.look.wash(bar_ui.lit)))
             .hover(|d| d.bg(self.look.wash(bar_ui.hover)))
@@ -703,6 +719,7 @@ impl Scute {
         (self.side != Side::Top).then(|| {
             div()
                 .id("rail")
+                .relative()
                 .flex_none()
                 .h_full()
                 .overflow_hidden()
@@ -710,6 +727,7 @@ impl Scute {
                 .opacity(if self.tabs_open { 1. } else { 0. })
                 .role(Role::TabList)
                 .aria_label("Tabs")
+                .child(self.glass())
                 .child(
                     div()
                         .id("rail-tabs")
@@ -862,19 +880,21 @@ impl Scute {
         cx.notify()
     }
 
-    /// The window's frame around the bar and the body: the field (shaders/frame.wgsl) under everything, casting the
-    /// traced shadows of the sheets and the pill.
-    fn scaffold(&self, bar: Div, body: Stateful<Div>, window: &Window, cx: &App) -> Scaffold {
+    /// The window's frame around the bar and the body, on the field where the Scaffold paints it (`Ground::Whole`).
+    fn scaffold(
+        &self,
+        bar: Div,
+        body: Stateful<Div>,
+        field: Option<CustomMaterial>,
+        window: &Window,
+    ) -> Scaffold {
         let ui = &self.look.ui;
-        let frame = self.frame(window, cx);
         // The Scaffold's own ground would cover the field (a backdrop draws under its element's background).
         Scaffold::new("scute-frame")
             .window_chrome(crate::chrome::CHROME)
             .fixed()
             .bg(parallax::gpui::transparent_black())
-            .when_some(frame.map(|m| m.reach(ui.wallpaper.blur)), |s, m| {
-                s.backdrop(m)
-            })
+            .when_some(field, |s, field| s.backdrop(field))
             .map(|s| match crate::chrome::CHROME.draws_bar(window) {
                 // Our bar is the window's title bar.
                 true => s.title_bar_child(bar).child(body),
@@ -898,82 +918,5 @@ impl Scute {
                         .child(div().flex_1().min_h_0().child(body)),
                 ),
             })
-    }
-
-    /// The field's material, from the theme and where the body, the sheets and the pill landed; `None` while its
-    /// shader is not registered.
-    fn frame(&self, window: &Window, cx: &App) -> Option<CustomMaterial> {
-        let (r, light, ui) = (&self.look.roles, self.look.light, &self.look.ui);
-        let b = &ui.backdrop;
-        let unit = window.scale_factor().round().max(1.);
-        let seen = self.seen.get();
-        let bar_h = f32::from(cx.theme().layout.scaffold.title_bar_height);
-        let (ox, oy) = (seen[SEEN_BODY][0], seen[SEEN_BODY][1] - bar_h);
-        let local = |s: usize| {
-            let [x, y, w, h] = seen[s];
-            if w > 0. {
-                [x - ox, y - oy, w, h]
-            } else {
-                [-1e4, -1e4, 0., 0.]
-            }
-        };
-        let side = |[l, d]: [f32; 2]| if light { l } else { d };
-        let light_vignette = [side(b.glow), side(b.vignette)];
-        self.frame_shader.map(|id| {
-            let top_colour = r.frame;
-            let bottom = mix(r.frame, r.ground, b.bottom);
-            let [t0, t1, t2, _] = rgba(top_colour);
-            let [b0, b1, b2, _] = rgba(bottom);
-            CustomMaterial::new(id, hsla(top_colour))
-                .param(0, [t0, t1, t2, unit])
-                .param(1, [b0, b1, b2, 1. / b.size.max(1.)])
-                .param(2, [light_vignette[0], light_vignette[1], b.fps, b.drift])
-                // One ink, one grid (the owner's portfolio): dots in the theme's accent, glyphs in its ink.
-                .param(
-                    3,
-                    tone(mix(top_colour, r.accent, b.dot_tone), b.dot_strength),
-                )
-                .param(4, tone(r.ink, b.glyph_strength))
-                .param(5, [b.dots, b.glyphs, ui.pane.radius, b.shadow])
-                .param(6, local(SEEN_SHEET))
-                .param(7, local(SEEN_PILL))
-        })
-    }
-
-    /// The wallpaper lies under it all, on the frame colour (where a contained picture leaves room); the frame's
-    /// shader reads it as its ground. Pictures dropped on the frame (not on a pane) become the wallpaper.
-    fn picture(&self, window: &Window) -> Option<Div> {
-        let frame_on_show = self.film.as_ref().and_then(|(_, f)| f.clone());
-        match &self.wallpaper {
-            wallpaper::Shown::Picture(file, px_size) | wallpaper::Shown::Film(_, file, px_size) => {
-                let area = window.viewport_size();
-                let places = wallpaper::place(
-                    &self.look.ui.wallpaper,
-                    *px_size,
-                    area,
-                    window.scale_factor(),
-                );
-                let file: std::sync::Arc<std::path::Path> = file.as_path().into();
-                Some(
-                    div()
-                        .absolute()
-                        .size_full()
-                        .bg(hsla(self.look.roles.frame))
-                        .children(places.into_iter().map(move |b| {
-                            let source: ImageSource = match &frame_on_show {
-                                Some(f) => f.clone().into(),
-                                None => file.clone().into(),
-                            };
-                            img(source)
-                                .absolute()
-                                .left(b.origin.x)
-                                .top(b.origin.y)
-                                .w(b.size.width)
-                                .h(b.size.height)
-                        })),
-                )
-            }
-            _ => None,
-        }
     }
 }

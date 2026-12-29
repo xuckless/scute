@@ -177,6 +177,47 @@ pub struct Look {
     pub text: f32,
 }
 
+/// The rays the frame's shadows are traced with, the same from every pixel: toward the light (spread over its disc, a
+/// golden-angle spiral), then over the sky (cosine-weighted). Each is how far it goes sideways per px of height (x, y)
+/// and its share of the light.
+fn rays(s: &scute_config::Shader) -> Vec<[f32; 3]> {
+    /// The golden angle, and the lowest a ray goes: a flatter one would leave the window.
+    const TURN: f32 = 2.399_963_2;
+    const LOWEST: f32 = 0.05;
+    let unit = |v: [f32; 3]| {
+        let long = v.iter().map(|n| n * n).sum::<f32>().sqrt();
+        v.map(|n| n / long)
+    };
+    let cross =
+        |[a, b, c]: [f32; 3], [d, e, f]: [f32; 3]| [b * f - c * e, c * d - a * f, a * e - b * d];
+    let light = unit(s.light);
+    // Off zero for a light straight above, which has no side.
+    let [x, y, z] = cross(light, [0., 0., 1.]);
+    let side = unit([x + 1e-4, y, z]);
+    let up = cross(side, light);
+    let [key, sky] = [s.key_rays, s.sky_rays].map(|n| n.max(1));
+    let toward_light = (0..key).map(|i| {
+        let f = i as f32 + 0.5;
+        let (sin, cos) = (f * TURN).sin_cos();
+        let r = (f / key as f32).sqrt() * s.spread;
+        let at = |n: usize| light[n] + side[n] * r * cos + up[n] * r * sin;
+        (unit([at(0), at(1), at(2)]), s.shares[0] / key as f32)
+    });
+    let over_sky = (0..sky).map(|i| {
+        let f = i as f32 + 0.5;
+        let (sin, cos) = (f * TURN).sin_cos();
+        let u = f / sky as f32;
+        let r = u.sqrt();
+        (
+            [r * cos, r * sin, (1. - u).sqrt()],
+            s.shares[1] / sky as f32,
+        )
+    });
+    (toward_light.chain(over_sky))
+        .map(|([x, y, z], share)| [x / z.max(LOWEST), y / z.max(LOWEST), share])
+        .collect()
+}
+
 impl Look {
     /// The design in the theme it names; the first theme when there is none by that name, and a black one when there
     /// are none at all (the store refuses that, so it is never seen).
@@ -304,8 +345,9 @@ impl Look {
             .or(RAMPS.first())
             .map(|ramp| ramp.map(|g| format!("{g}u")).join(", "))
             .unwrap_or_default();
-        let [lx, ly, lz] = s.light;
-        let [ax, ay, az] = f.lattice;
+        let rays = rays(s);
+        let reach = rays.iter().map(|[x, y, _]| x.hypot(*y)).fold(0., f32::max);
+        let v3 = |[x, y, z]: [f32; 3]| format!("vec3<f32>({}, {}, {})", num(x), num(y), num(z));
         let consts = [
             ("GLYPHS", format!("array<u32, 10>({glyphs})")),
             ("CELL", v2(s.cell)),
@@ -314,21 +356,20 @@ impl Look {
             ("PILL_HEIGHT", num(s.pill_height)),
             ("PILL_RADIUS", num(s.pill_radius)),
             ("PILL_STOPS", num(s.pill_stops)),
+            ("RAY_COUNT", rays.len().to_string()),
             (
-                "LIGHT",
-                format!("vec3<f32>({}, {}, {})", num(lx), num(ly), num(lz)),
+                "RAYS",
+                format!(
+                    "array<vec3<f32>, {}>({})",
+                    rays.len(),
+                    rays.iter().copied().map(v3).collect::<Vec<_>>().join(", ")
+                ),
             ),
-            ("LIGHT_SPREAD", num(s.spread)),
-            ("KEY_RAYS", s.key_rays.max(1).to_string()),
-            ("SKY_RAYS", s.sky_rays.max(1).to_string()),
-            ("SHARES", v2(s.shares)),
+            ("REACH", num(reach)),
             ("GLYPH_GAIN", num(s.glyph_gain)),
             ("GLYPH_TONE", v2(s.glyph_tone)),
             ("COVERAGE", num(s.coverage)),
-            (
-                "LATTICE",
-                format!("vec3<f32>({}, {}, {})", num(ax), num(ay), num(az)),
-            ),
+            ("LATTICE", v3(f.lattice)),
             ("TURN", v2(f.turn)),
             ("LACUNARITY", num(f.lacunarity)),
             ("SHIFT", v2(f.shift)),

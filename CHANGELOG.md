@@ -26,6 +26,9 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The background took a fifth or more of a Mac's GPU for as long as the window was in front. It is painted only where no
+  pane covers it now, and looks the same.
+- The background missed a step now and then, and ran a little slower than `backdrop.fps`.
 - Over a hundred bugs found in a review of the whole app. The ones that lost something or acted in the wrong place:
   - A failed AppImage download deleted the folder the app was in.
   - A second window's tabs replaced the first one's in the saved state. Every window's tabs are kept now, and come back

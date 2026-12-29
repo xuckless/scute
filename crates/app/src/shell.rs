@@ -3,6 +3,7 @@
 
 mod actions;
 mod closed;
+mod frame;
 mod kept;
 mod menus;
 mod rex;
@@ -41,6 +42,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 /// The label of a Rex session of ours; the next ones are `scute-2`, `scute-3`...
 const SESSION: &str = "scute";
@@ -359,10 +361,14 @@ pub struct Scute {
     wallpaper: wallpaper::Shown,
     /// The film under the frame while one plays, and its frame on show.
     film: Option<(wallpaper::Player, Option<std::sync::Arc<RenderImage>>)>,
+    /// When the window opened: the field's time runs from it.
+    born: Instant,
     /// Steps the frame's field (ui.json `backdrop.fps`) while the window is in front.
     _tick: Option<Task<()>>,
     /// Where the body, the sheets and the pill landed last frame (`measure`).
     seen: Rc<Cell<[[f32; 4]; 3]>>,
+    /// What hides the field, so its shader isn't run there.
+    covers: Rc<RefCell<frame::Covers>>,
     /// Claims the shown panes' terminals back whenever this window comes to the front.
     _activation: Option<Subscription>,
     /// The window is being resized (until it rests this long): panes follow it at once instead of gliding.

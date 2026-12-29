@@ -11,7 +11,7 @@
 //
 // params
 //   0  top colour, a unit (device px per block)        1  bottom colour, a 1 / field size (cycles per logical px)
-//   2  x light, y vignette, z time steps per second, w drift (logical px per second)
+//   2  x light, y vignette, z the field's time (seconds, in whole steps), w drift (logical px per second)
 //   3  dot tone rgb, a strength                         4  glyph tone rgb, a strength
 //   5  x dots from, y glyphs from (field density), z the sheet's corner radius, w shadow strength
 //   6  the sheet (x, y, w, h, logical px, in this element)
@@ -19,7 +19,8 @@
 
 // The constants (the glyph ramp, the cell, the light, the field's shape) are written above this file from
 // `ui.json` `backdrop` (look.rs `frame_shader`): GLYPHS, CELL, GLYPH_PIXEL, SHEET_HEIGHT, PILL_HEIGHT, PILL_RADIUS,
-// PILL_STOPS, LIGHT, LIGHT_SPREAD, KEY_RAYS, SKY_RAYS, SHARES (key, sky), GLYPH_TONE (floor, gain over level),
+// PILL_STOPS, RAYS (RAY_COUNT of them, toward the light and over the sky: how far each goes sideways per px of height, and its share of the
+// light), REACH (the furthest of them), GLYPH_TONE (floor, gain over level),
 // GLYPH_GAIN, COVERAGE, LATTICE, TURN, LACUNARITY, SHIFT, WARP, DRIFT, SHEET_CLEAR (1: no shade under a see-through
 // sheet), OPACITY (the frame's own, for a see-through window); and `fn ground` with FIELD: the frame's own colours
 // and 1, or the wallpaper under the frame (blurred, greyed, dimmed toward them) and how strongly the field shows on it.
@@ -74,43 +75,43 @@ fn bayer(b: vec2<u32>) -> f32 {
     return (f32(v) + 0.5) / 64.0;
 }
 
-// How much of a ray from `p` along `dir` (z up) a rounded rect at `height` stops: 0 to 1, with the rect's edge
-// antialiased over one px where the ray crosses its plane.
-fn blocked(p: vec2<f32>, dir: vec3<f32>, rect: vec4<f32>, radius: f32, height: f32) -> f32 {
-    let q = p + dir.xy / max(dir.z, 0.05) * height;
+// The distance from `p` to a rounded rect's edge, less than 0 inside.
+fn from_edge(p: vec2<f32>, rect: vec4<f32>, radius: f32) -> f32 {
     let half = rect.zw * 0.5;
-    let d = sd_rounded_rect(q - rect.xy - half, half, min(radius, min(half.x, half.y)));
-    return clamp(0.5 - d, 0.0, 1.0);
+    return sd_rounded_rect(p - rect.xy - half, half, radius);
 }
 
-// The light that reaches `p` past both shapes: the key light (rays spread over its disc, a golden-angle spiral) and
-// the sky (cosine-weighted rays over the hemisphere). 1 is fully lit.
-fn lit(p: vec2<f32>, sheet: vec4<f32>, sheet_radius: f32, pill: vec4<f32>) -> vec2<f32> {
-    let key_dir = normalize(LIGHT);
-    let side = normalize(cross(key_dir, vec3<f32>(0.0, 0.0, 1.0)) + vec3<f32>(1e-4, 0.0, 0.0));
-    let up = cross(side, key_dir);
-    var key = 0.0;
-    for (var i = 0; i < KEY_RAYS; i++) {
-        let f = f32(i) + 0.5;
-        let r = sqrt(f / f32(KEY_RAYS)) * LIGHT_SPREAD;
-        let a = f * 2.3999632;
-        let dir = normalize(key_dir + side * (r * cos(a)) + up * (r * sin(a)));
-        let stop = max(blocked(p, dir, sheet, sheet_radius, SHEET_HEIGHT),
-            PILL_STOPS * blocked(p, dir, pill, PILL_RADIUS, PILL_HEIGHT));
-        key += 1.0 - stop;
+// How much of a ray from `p` going `ray` sideways per px of height a rounded rect at `height` stops: 0 to 1, with the
+// rect's edge antialiased over one px where the ray crosses its plane.
+fn blocked(p: vec2<f32>, ray: vec2<f32>, rect: vec4<f32>, radius: f32, height: f32) -> f32 {
+    return clamp(0.5 - from_edge(p + ray * height, rect, radius), 0.0, 1.0);
+}
+
+// The light that reaches `p` past both shapes, by the rays toward the light and over the sky. 1 is fully lit.
+fn lit(p: vec2<f32>, sheet: vec4<f32>, sheet_radius: f32, pill: vec4<f32>) -> f32 {
+    let off_sheet = from_edge(p, sheet, sheet_radius);
+    // Under a see-through sheet the field shows as it is: the sheet's shadow falls only beside it.
+    if (SHEET_CLEAR == 1.0 && off_sheet <= 0.0) {
+        return 1.0;
     }
-    var sky = 0.0;
-    for (var i = 0; i < SKY_RAYS; i++) {
-        let f = f32(i) + 0.5;
-        let u = f / f32(SKY_RAYS);
-        let a = f * 2.3999632;
-        let s = sqrt(u);
-        let dir = vec3<f32>(s * cos(a), s * sin(a), sqrt(1.0 - u));
-        let stop = max(blocked(p, dir, sheet, sheet_radius, SHEET_HEIGHT),
-            PILL_STOPS * blocked(p, dir, pill, PILL_RADIUS, PILL_HEIGHT));
-        sky += 1.0 - stop;
+    // Deep under the sheet every ray ends on it, and far from both shapes none does: nothing to trace.
+    if (off_sheet < -0.5 - REACH * SHEET_HEIGHT) {
+        return 0.0;
     }
-    return vec2<f32>(key / f32(KEY_RAYS), sky / f32(SKY_RAYS));
+    let pill_near = from_edge(p, pill, PILL_RADIUS) <= 0.5 + REACH * PILL_HEIGHT;
+    if (off_sheet > 0.5 + REACH * SHEET_HEIGHT && !pill_near) {
+        return 1.0;
+    }
+    var light = 0.0;
+    for (var i = 0; i < RAY_COUNT; i++) {
+        let ray = RAYS[i];
+        var stop = blocked(p, ray.xy, sheet, sheet_radius, SHEET_HEIGHT);
+        if (pill_near) {
+            stop = max(stop, PILL_STOPS * blocked(p, ray.xy, pill, PILL_RADIUS, PILL_HEIGHT));
+        }
+        light += ray.z * (1.0 - stop);
+    }
+    return light;
 }
 
 fn material(i: MaterialInput) -> vec4<f32> {
@@ -118,8 +119,7 @@ fn material(i: MaterialInput) -> vec4<f32> {
     // Blocks of `unit` device pixels, counted from the window's corner.
     let block = floor(i.local * i.scale / unit);
     let to_logical = unit / i.scale;
-    let fps = i.params[2].z;
-    let t = floor(i.time * fps) / max(fps, 1.0);
+    let t = i.params[2].z;
     let zoom = i.params[1].a;
     let drift = i.params[2].w;
     let sheet = i.params[6];
@@ -157,13 +157,8 @@ fn material(i: MaterialInput) -> vec4<f32> {
         }
     }
 
-    let light = lit(i.local, sheet, i.params[5].z, i.params[7]);
     // Mostly the key light: the sky's occlusion alone darkens every narrow gap into a stripe.
-    let shade = 1.0 - i.params[5].w * (1.0 - (SHARES.x * light.x + SHARES.y * light.y));
-    // Under a see-through sheet the field shows as it is: the sheet's shadow falls only beside it.
-    let half = sheet.zw * 0.5;
-    let under = SHEET_CLEAR * step(sd_rounded_rect(i.local - sheet.xy - half, half, i.params[5].z), 0.0);
-    colour *= mix(shade, 1.0, under);
+    colour *= 1.0 - i.params[5].w * (1.0 - lit(i.local, sheet, i.params[5].z, i.params[7]));
     // The colour is worked out in float and shown in 8 bits a channel: a smooth ramp there steps into bands. An
     // ordered dither of half a step per device pixel spreads each step over its neighbours, so no band shows.
     let pixel = vec2<u32>(floor(i.local * i.scale)) & vec2<u32>(7u);

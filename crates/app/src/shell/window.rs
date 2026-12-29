@@ -231,8 +231,10 @@ impl Scute {
         look.apply(cx);
         let side = look.ui.tabs.side;
         let shown = wallpaper::shown(&look.ui.wallpaper);
-        let picture = !matches!(shown, wallpaper::Shown::Field | wallpaper::Shown::Broken(_));
-        let (frame_source, rail_w) = (look.frame_shader(picture), look.g(look.ui.tabs.rail));
+        let (frame_source, rail_w) = (
+            look.frame_shader(shown.is_picture()),
+            look.g(look.ui.tabs.rail),
+        );
         // Only a registered source counts as current, or a failed registration is never retried.
         let frame_shader = cx
             .register_material_shader(&frame_source)
@@ -276,8 +278,10 @@ impl Scute {
             frame_source,
             wallpaper: shown,
             film: None,
+            born: std::time::Instant::now(),
             _tick: None,
             seen: Rc::new(Cell::new([[0.; 4]; 3])),
+            covers: Rc::default(),
             _activation: None,
             resizing: None,
             _bounds: None,
@@ -429,19 +433,20 @@ impl Scute {
         let fps = self.look.ui.backdrop.fps;
         let reduce = cx.theme().motion.reduce_motion.resolve(cx.reduce_motion());
         self._tick = (fps > 0. && !reduce).then(|| {
-            // An hour a step at most: a number past what a timer holds would panic.
-            let step = std::time::Duration::from_secs_f32((1. / fps).min(3600.));
             cx.spawn_in(window, async move |this, cx| {
                 loop {
-                    cx.background_executor().timer(step).await;
-                    let alive = this.update_in(cx, |_, window, cx| {
+                    let left = this.update_in(cx, |s, window, cx| {
                         if window.is_window_active() {
                             cx.notify()
                         }
+                        // Up to the field's next step, not a whole step from now: a timer always wakes a little late,
+                        // and those bits would add up until a step is never drawn.
+                        (1. - s.steps(fps).fract()) / f64::from(fps)
                     });
-                    if alive.is_err() {
-                        break;
-                    }
+                    let Ok(left) = left else { break };
+                    // An hour a step at most: a number past what a timer holds would panic.
+                    let left = std::time::Duration::from_secs_f64(left.min(3600.));
+                    cx.background_executor().timer(left).await;
                 }
             })
         });
@@ -502,13 +507,9 @@ impl Scute {
         self.chords = chords(&self.look);
         window.set_background_appearance(see_through(&self.look.ui.window));
         self.wallpaper = wallpaper::shown(&self.look.ui.wallpaper);
-        let picture = !matches!(
-            self.wallpaper,
-            wallpaper::Shown::Field | wallpaper::Shown::Broken(_)
-        );
         self.play(window, cx);
         self.tick(window, cx);
-        let source = self.look.frame_shader(picture);
+        let source = self.look.frame_shader(self.wallpaper.is_picture());
         if source != self.frame_source {
             match cx.register_material_shader(&source) {
                 Ok(id) => {

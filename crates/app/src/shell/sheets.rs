@@ -154,6 +154,7 @@ impl Scute {
             .corner_shape(CornerShape::Continuous)
             .bg(hsla(r.ground))
             .overflow_hidden()
+            .child(self.covers(view.entity_id(), true))
             .child(
                 div()
                     .flex_none()
@@ -258,6 +259,8 @@ impl Scute {
                 MouseButton::Left,
                 cx.listener(move |s, _, window, cx| s.focus_pane(me.clone(), window, cx)),
             )
+            .child(self.covers(pane.entity_id(), on && !see_through))
+            .children(see_through.then(|| self.glass()))
             .when(pn.header, |d| d.child(header))
             .child(
                 div().relative().flex_1().min_h_0().flex().child(
