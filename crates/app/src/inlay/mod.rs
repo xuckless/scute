@@ -120,6 +120,8 @@ pub enum Life {
     Lost,
     /// The person picked Remove.
     Remove,
+    /// The page went on to another host (a redirect, a followed link): that host's rule, and what it allows.
+    Moved(&'static str, Allow),
 }
 
 /// Where a body goes next: decided by `Body::next`, done by `Shown::enter`.
@@ -152,16 +154,26 @@ impl Body {
             (Body::Unread, Life::Trust(rule, Never)) => Some(Next::KeepOut(rule)),
             (
                 Body::Unread,
-                Life::Click | Life::Fetched(_) | Life::Loaded(..) | Life::Vanished | Life::Lost,
+                Life::Click
+                | Life::Fetched(_)
+                | Life::Loaded(..)
+                | Life::Vanished
+                | Life::Lost
+                | Life::Moved(..),
             ) => None,
 
             (Body::Asking, Life::Trust(_, Let)) => Some(Next::Open),
             (Body::Asking, Life::Trust(_, Ask)) => None,
             (Body::Asking, Life::Trust(rule, Never)) => Some(Next::KeepOut(rule)),
             (Body::Asking, Life::Click) => Some(Next::Allow),
-            (Body::Asking, Life::Fetched(_) | Life::Loaded(..) | Life::Vanished | Life::Lost) => {
-                None
-            }
+            (
+                Body::Asking,
+                Life::Fetched(_)
+                | Life::Loaded(..)
+                | Life::Vanished
+                | Life::Lost
+                | Life::Moved(..),
+            ) => None,
 
             (Body::KeptOut(_), Life::Trust(_, Let)) => Some(Next::Open),
             (Body::KeptOut(_), Life::Trust(_, Ask)) => Some(Next::Ask),
@@ -172,21 +184,32 @@ impl Body {
                 | Life::Fetched(_)
                 | Life::Loaded(..)
                 | Life::Vanished
-                | Life::Lost,
+                | Life::Lost
+                | Life::Moved(..),
             ) => None,
 
             // The click let it in: whatever the rule says now, it opens.
             (Body::Allowed, Life::Trust(..)) => Some(Next::Open),
             (
                 Body::Allowed,
-                Life::Click | Life::Fetched(_) | Life::Loaded(..) | Life::Vanished | Life::Lost,
+                Life::Click
+                | Life::Fetched(_)
+                | Life::Loaded(..)
+                | Life::Vanished
+                | Life::Lost
+                | Life::Moved(..),
             ) => None,
 
             (Body::Fetching(_), Life::Fetched(Ok(pin))) => Some(Next::Arrive(pin)),
             (Body::Fetching(_), Life::Fetched(Err(why))) => Some(Next::Break(why)),
             (
                 Body::Fetching(_),
-                Life::Trust(..) | Life::Click | Life::Loaded(..) | Life::Vanished | Life::Lost,
+                Life::Trust(..)
+                | Life::Click
+                | Life::Loaded(..)
+                | Life::Vanished
+                | Life::Lost
+                | Life::Moved(..),
             ) => None,
 
             // Only the read that was started answers: a late one (a read since replaced) is dropped.
@@ -196,7 +219,12 @@ impl Body {
             },
             (
                 Body::Loading { .. },
-                Life::Trust(..) | Life::Click | Life::Fetched(_) | Life::Vanished | Life::Lost,
+                Life::Trust(..)
+                | Life::Click
+                | Life::Fetched(_)
+                | Life::Vanished
+                | Life::Lost
+                | Life::Moved(..),
             ) => None,
 
             // A file the body stands on is fetched again once, then it is broken.
@@ -210,6 +238,20 @@ impl Body {
             (Body::Broken(_) | Body::Table(_) | Body::Lines(_), Life::Vanished | Life::Lost) => {
                 None
             }
+
+            // A page that is now another host's is held by that host's rule; only a page goes anywhere.
+            (Body::Web(_), Life::Moved(rule, Never)) => Some(Next::KeepOut(rule)),
+            (Body::Web(_), Life::Moved(_, Ask)) => Some(Next::Ask),
+            (Body::Web(_), Life::Moved(_, Let)) => None,
+            (
+                Body::Broken(_)
+                | Body::Picture
+                | Body::Media(_)
+                | Body::Pdf(_)
+                | Body::Table(_)
+                | Body::Lines(_),
+                Life::Moved(..),
+            ) => None,
 
             (
                 Body::Unread
@@ -247,7 +289,8 @@ impl Body {
                 | Life::Loaded(..)
                 | Life::Vanished
                 | Life::Lost
-                | Life::Remove,
+                | Life::Remove
+                | Life::Moved(..),
             ) => None,
         }
     }
@@ -702,14 +745,29 @@ impl Shown {
             Do::Return => return Effect::Reveal(self.row),
             Do::Went(url) => {
                 if let Body::Web(page) = &mut self.body {
-                    match page {
+                    let elsewhere = source(&url) == Source::Url
+                        && host_of(&url) != host_of(&self.show.src);
+                    let follows = match page {
                         // Where its first load ends is the page's doing (a redirect, a slash), not the person's.
-                        web::Web::Opening(s) => *page = web::Web::Open(s.clone()),
-                        web::Web::Open(_) if followed(&self.show.src, &url) => {
-                            self.show.argv = scute_config::scee::with_source(&self.show.argv, &url);
-                            self.show.src = url;
+                        web::Web::Opening(s) => {
+                            *page = web::Web::Open(s.clone());
+                            false
                         }
-                        web::Web::Open(_) | web::Web::Unmade | web::Web::Failed(_) => {}
+                        web::Web::Open(_) => followed(&self.show.src, &url),
+                        web::Web::Unmade | web::Web::Failed(_) => false,
+                    };
+                    if follows {
+                        self.show.argv = scute_config::scee::with_source(&self.show.argv, &url);
+                    }
+                    // It is where it went from here: its rules are that host's, and it stands on no cache file.
+                    if follows || elsewhere {
+                        self.show.src = url;
+                        self.lease = Lease::Own;
+                    }
+                    if elsewhere {
+                        let rules = live::design(cx).trust.rules_for(&self.trust_host());
+                        let (rule, allow) = self.rule(&rules);
+                        self.live(Life::Moved(rule, allow), ui, None, cx);
                     }
                 }
             }
@@ -1445,6 +1503,18 @@ mod tests {
             ("loading", Life::Vanished, None),
             ("loading", Life::Lost, None),
             ("loading", Life::Remove, gone.clone()),
+            (
+                "web",
+                Life::Moved("web_pages", Allow::Never),
+                Some(Next::KeepOut("web_pages")),
+            ),
+            (
+                "web",
+                Life::Moved("web_pages", Allow::Click),
+                Some(Next::Ask),
+            ),
+            ("web", Life::Moved("web_pages", Allow::Show), None),
+            ("picture", Life::Moved("web_pages", Allow::Never), None),
         ]);
         // Every other state ignores a read's answer; only a body on a cache file reacts to the file going.
         let every = [
