@@ -3,7 +3,7 @@
 # included) in a private headless GNOME Shell on its own D-Bus and Wayland display, then a screenshot of it. Nothing of
 # the desktop session is touched. SCUTE_CONFIG=dir copies dir in as the config folder (ui.json patches and so on);
 # SCUTE_KEEP=dir copies the config folder out at the end (to see what was saved). SCUTE_BIN overrides the binary.
-# Needs gnome-shell, dbus-run-session and python3-gobject.
+# Needs gnome-shell, dbus-run-session and python3-gobject; `film` also GStreamer with its PipeWire plugin, and pw-link.
 #
 # Steps drive the window through Mutter's RemoteDesktop on the private bus, in order, before the final screenshot.
 # With steps the window is maximized first; x,y are window pixels (as in the screenshot):
@@ -13,6 +13,9 @@
 #   down:x,y  up       press and let go of the left button (moves in between drag, with shots mid-way)
 #   wait:500           milliseconds
 #   shot:/abs/b.png    a screenshot now, too
+#   film:/abs/dir:3:60  films the window for 3 seconds (60 at most) at 60 frames a second, as /abs/dir/00001.png and on
+#                      (made anew), to judge motion frame by frame. It rolls while the steps after it run; the next film
+#                      waits for it. film:/abs/dir:3:60:x,y,w,h keeps only that part: smaller, and faster to measure.
 #   restart            quits the app and starts it again on the same config folder
 set -euo pipefail
 out=$(realpath -m "${1:?usage: shot.sh out.png [WxH] [seconds] [steps...]}")
@@ -50,7 +53,7 @@ XDG_RUNTIME_DIR=$scratch/run XDG_CONFIG_HOME=$scratch/config XDG_DATA_HOME=$scra
   bash "$SCRATCH/start"
   sleep "$SECS"
   python3 -I - <<PY
-import struct, subprocess, sys, time
+import json, os, shutil, struct, subprocess, sys, time
 from gi.repository import Gio, GLib
 
 bus = Gio.bus_get_sync(Gio.BusType.SESSION)
@@ -109,6 +112,7 @@ if steps:
     def png_size(path):
         with open(path, "rb") as f:
             return struct.unpack(">II", f.read(24)[16:24])
+    reels = []
     probe = "$SCRATCH/probe.png"
     def settle():
         # Maximized, the window fills the work area: its origin is the monitor less the window.
@@ -143,6 +147,53 @@ if steps:
     def button(b, down):
         act("NotifyPointerButton", "(ib)", b, down)
         time.sleep(0.08)
+    def film(folder, secs, fps, part=None):
+        develop()
+        # A second stream of the monitor, which Mutter sends as the shell draws it; the crop leaves the window, or part.
+        shutil.rmtree(folder, ignore_errors=True)
+        os.makedirs(folder)
+        sc = "org.gnome.Mutter.ScreenCast"
+        cast = call(sc, "/org/gnome/Mutter/ScreenCast", sc, "CreateSession", GLib.Variant("(a{sv})", ({},))).unpack()[0]
+        reel = call(sc, cast, sc + ".Session", "RecordMonitor",
+                    GLib.Variant("(sa{sv})", (connector, {}))).unpack()[0]
+        node = []
+        loop = GLib.MainLoop()
+        bus.signal_subscribe(sc, sc + ".Stream", "PipeWireStreamAdded", reel, None, 0,
+                             lambda *a: (node.append(a[5].unpack()[0]), loop.quit()))
+        call(sc, cast, sc + ".Session", "Start")
+        GLib.timeout_add(3000, loop.quit)
+        loop.run()
+        if not node:
+            print("film: no stream", file=sys.stderr)
+            return
+        mw, mh = map(int, "$SIZE".split("x"))
+        x, y, w, h = map(int, part.split(",")) if part else (0, 0, mw - origin[0], mh - origin[1])
+        x, y = x + origin[0], y + origin[1]
+        # The time limit holds even when this script dies; each frame goes to disk as it comes, few wait in between.
+        camera = subprocess.Popen(
+            ["timeout", "-s", "INT", "-k", "20", str(min(float(secs), 60)), "gst-launch-1.0", "-q", "-e", "pipewiresrc", f"path={node[0]}", "stream-properties=p,node.name=film",
+             "do-timestamp=true", "always-copy=true", "!", "videorate", "!", f"video/x-raw,framerate={min(int(fps), 60)}/1", "!",
+             "videocrop", f"left={x}", f"top={y}", f"right={mw - x - w}", f"bottom={mh - y - h}", "!",
+             "queue", "max-size-bytes=50000000", "!", "videoconvert", "!",
+             "video/x-raw,format=RGB", "!", "pngenc", "compression-level=1", "!", "multifilesink",
+             f"location={folder}/%05d.png", "index=1"])
+        reels.append((camera, cast, folder))
+        # No session manager runs here to join the two ends of the stream, so we do.
+        for _ in range(50):
+            time.sleep(0.1)
+            things = [o for o in json.loads(subprocess.check_output(["pw-dump"])) if "info" in o]
+            films = [o["id"] for o in things if (o["info"].get("props") or {}).get("node.name") == "film"]
+            ends = {o["info"]["direction"]: str(o["id"]) for o in things
+                    if o["type"].endswith(":Port") and o["info"]["props"]["node.id"] in node + films}
+            if len(ends) == 2:
+                subprocess.run(["pw-link", ends["output"], ends["input"]])
+                break
+    def develop():
+        while reels:
+            camera, cast, folder = reels.pop()
+            camera.wait()
+            call("org.gnome.Mutter.ScreenCast", cast, "org.gnome.Mutter.ScreenCast.Session", "Stop")
+            print(folder, len(os.listdir(folder)), "frames")
     def point(s):
         x, y = s.split(",")
         return float(x), float(y)
@@ -182,6 +233,8 @@ if steps:
             time.sleep(int(arg) / 1000)
         elif kind == "shot":
             shot(arg)
+        elif kind == "film":
+            film(*arg.split(":"))
         elif kind == "restart":
             subprocess.run(["kill", open("$SCRATCH/app.pid").read().strip()])
             time.sleep(1.5)
@@ -191,6 +244,7 @@ if steps:
         else:
             print(f"unknown step {step}", file=sys.stderr)
         time.sleep(0.15)
+    develop()
     time.sleep(0.5)
 sys.exit(0 if shot("$OUT") else 1)
 PY
