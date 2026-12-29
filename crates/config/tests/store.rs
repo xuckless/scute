@@ -408,6 +408,17 @@ fn atomic_writes_keep_links_and_modes() {
             .is_symlink()
     );
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+    // a link to a file that isn't there yet stays a link too
+    let (target, link) = (dir.join("later/target"), dir.join("dangling"));
+    symlink("later/target", &link).unwrap();
+    write_atomic(&link, b"new").unwrap();
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
     // a missing file (and its folder) is made
     let fresh = dir.join("deep/fresh");
     write_atomic(&fresh, b"hi").unwrap();

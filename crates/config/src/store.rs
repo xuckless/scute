@@ -677,7 +677,18 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     let target = match std::fs::canonicalize(path) {
         Ok(real) => real,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => path.to_path_buf(),
+        // Not there yet: a link to it is still followed, so the link stays one.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut at = path.to_path_buf();
+            // As many links as Linux follows before it calls it a loop.
+            for _ in 0..40 {
+                let Ok(to) = std::fs::read_link(&at) else {
+                    break;
+                };
+                at = at.parent().map_or_else(|| to.clone(), |d| d.join(&to));
+            }
+            at
+        }
         Err(e) => return Err(e),
     };
     if let Some(dir) = target.parent() {
