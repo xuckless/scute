@@ -426,7 +426,7 @@ impl Scute {
     }
 
     /// Whether closing `t` would end a program (not a bare shell) that's running.
-    fn busy(&self, t: &Tab, cx: &App) -> bool {
+    pub(super) fn busy(&self, t: &Tab, cx: &App) -> bool {
         let programs = &self.look.ui.programs;
         t.root
             .panes()
@@ -1048,6 +1048,7 @@ impl Scute {
             .into_iter()
             .partition(|_| goes.next() == Some(true));
         self.tabs = stay;
+        self.forget_tabs();
         let followed = whole.and_then(|s| self.followed.remove_entry(&s));
         self.select(on.min(self.tabs.len() - 1), window, cx);
         let moved = super::Moved {

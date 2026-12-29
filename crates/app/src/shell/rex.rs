@@ -445,6 +445,8 @@ impl Scute {
         {
             window.focus(&t.focused.read(cx).focus.clone(), cx)
         }
+        // A window closed elsewhere takes what was open about its tab.
+        self.forget_tabs();
         self.quiet_unseen(cx);
         cx.notify();
     }

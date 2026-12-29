@@ -348,6 +348,7 @@ impl Scute {
         t.zoomed = false;
         match t.root.split(pane, axis, end, tab.root) {
             None => {
+                self.forget_tabs();
                 if let Some((rex, change)) = told {
                     rex.change(&change);
                 }
