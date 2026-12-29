@@ -37,9 +37,7 @@ pub fn start(cx: &mut App) -> Result<(), serde_json::Error> {
                 if store.save_failure().is_some() {
                     let _ = store.flush();
                 }
-                if cx.global::<Live>().0.stale() {
-                    warn(cx.update_global::<Live, _>(|s, _| s.0.read()));
-                }
+                take_in(cx);
             });
         }
     })
@@ -53,6 +51,13 @@ pub fn install(dir: Option<PathBuf>, cx: &mut App) -> Result<(), serde_json::Err
     warn(bad);
     cx.set_global(Live(store, None));
     Ok(())
+}
+
+/// Reads again what was changed in a file since we last looked.
+fn take_in(cx: &mut App) {
+    if cx.global::<Live>().0.stale() {
+        warn(cx.update_global::<Live, _>(|s, _| s.0.read()));
+    }
 }
 
 fn warn(bad: Vec<String>) {
@@ -73,6 +78,8 @@ pub fn value<'a>(cx: &'a App, path: &str) -> (Option<&'a Value>, Option<&'a Valu
 
 /// Changes one setting everywhere and saves it; the error says why it can't be.
 pub fn set(cx: &mut App, path: &str, value: Value) -> Result<(), String> {
+    // An edit made since the last look comes in first, or writing this change would put the old values back over it.
+    take_in(cx);
     cx.update_global::<Live, _>(|s, _| s.0.set(path, value))?;
     let save = cx.spawn(async move |cx| {
         cx.background_executor().timer(SAVE_AFTER).await;
