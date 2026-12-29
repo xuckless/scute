@@ -15,6 +15,7 @@ use parallax::gpui::{
     StyledImage, Window, div, img, point, px, size,
 };
 use parallax_system::{FilePick, FileSource, pick_files};
+use scute_config::store::data_dir;
 use scute_config::{Fit, Source, Wallpaper};
 use std::hash::Hasher;
 use std::io::Cursor;
@@ -272,17 +273,15 @@ impl Drop for Player {
     }
 }
 
-/// The library: `$XDG_DATA_HOME/scute/wallpapers`, else `~/.local/share/...`, or `%APPDATA%\scute\wallpapers`.
+/// The library: `wallpapers` in our data folder (`~/.local/share/scute`), or `%APPDATA%\scute\wallpapers`.
 pub fn library() -> Option<PathBuf> {
-    let var = |v: &str| {
-        std::env::var_os(v)
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
+    // Windows keeps it in the roaming folder, whatever HOME a launcher sets; elsewhere it is with our data.
+    let own = if cfg!(windows) {
+        std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("scute"))
+    } else {
+        data_dir()
     };
-    var("XDG_DATA_HOME")
-        .or_else(|| var("HOME").map(|h| h.join(".local/share")))
-        .or_else(|| var("APPDATA"))
-        .map(|d| d.join("scute").join("wallpapers"))
+    own.map(|d| d.join("wallpapers"))
 }
 
 /// The pictures in the library, oldest first: each one's shown file (the moving one where there is one).
