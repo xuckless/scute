@@ -567,7 +567,8 @@ pub fn install_tool(tool: &Tool, data: &Path) -> std::io::Result<()> {
 }
 
 /// Fails unless the file at `path` hashes to `want` (sha256, lowercase hex). Hashed as it streams, never whole in
-/// memory; a file that doesn't match is deleted with its folder.
+/// memory; a file that doesn't match is deleted, and only that file: an update is downloaded beside the person's
+/// AppImage.
 /// Downloads `url` to `to` over HTTPS only (redirects too), giving up past ten minutes or 512 MiB.
 fn download(url: &str, to: &Path) -> std::io::Result<()> {
     let fetched = Command::new("curl")
@@ -604,9 +605,7 @@ fn check_hash(path: &Path, want: &str, url: &str) -> std::io::Result<()> {
     if sum == want {
         return Ok(());
     }
-    if let Some(dir) = path.parent() {
-        std::fs::remove_dir_all(dir)?;
-    }
+    std::fs::remove_file(path)?;
     Err(io(format!(
         "{url} is not the file we pinned (sha256 {sum})"
     )))
@@ -957,8 +956,12 @@ mod tests {
         for (name, want, kept) in rows {
             std::fs::create_dir_all(&dir).expect("dir");
             std::fs::write(&file, "abc").expect("file");
+            // An update is downloaded beside the person's AppImage, among their own files.
+            let neighbour = dir.join("theirs.txt");
+            std::fs::write(&neighbour, "theirs").expect("neighbour");
             assert_eq!(check_hash(&file, want, "u").is_ok(), kept, "{name}");
             assert_eq!(file.exists(), kept, "{name}: a wrong file is deleted");
+            assert!(neighbour.exists(), "{name}: nothing else is touched");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
