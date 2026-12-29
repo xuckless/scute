@@ -12,7 +12,6 @@ use crate::live;
 use crate::look::{Look, hsla};
 use crate::menu::{Place, Row};
 use crate::pane::TermPane;
-use parallax::gpui::http_client::Url;
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, CornerShape, CursorStyle, Image, ImageFormat,
@@ -469,20 +468,13 @@ pub fn source(src: &str) -> Source {
         None => Source::Path,
         // An address with no host a browser would find is refused: no host's rules could hold it.
         Some((scheme, _))
-            if SCHEMES.iter().any(|s| scheme.eq_ignore_ascii_case(s)) && host_of(src).is_some() =>
+            if SCHEMES.iter().any(|s| scheme.eq_ignore_ascii_case(s))
+                && scute_config::host_of(src).is_some() =>
         {
             Source::Url
         }
         Some(_) => Source::Refused,
     }
-}
-
-/// The host of an address as a browser reads it, which is what trust rules are kept under: lower case, punycode,
-/// without user info, port or a trailing dot.
-fn host_of(address: &str) -> Option<String> {
-    let url = Url::parse(address).ok()?;
-    let host = url.host_str()?.trim_end_matches('.');
-    (!host.is_empty()).then(|| host.to_owned())
 }
 
 /// Whether a page that now shows `url` was moved there by the person (a followed link), not by its own loading:
@@ -523,7 +515,7 @@ impl Shown {
     /// The host its trust rules are kept under: a page's own, else the one the command ran on.
     fn trust_host(&self) -> String {
         match source(&self.show.src) {
-            Source::Url => host_of(&self.show.src).unwrap_or_default(),
+            Source::Url => scute_config::host_of(&self.show.src).unwrap_or_default(),
             Source::Path | Source::Refused => self.host.clone(),
         }
     }
@@ -769,8 +761,8 @@ impl Shown {
             Do::Return => return Effect::Reveal(self.row),
             Do::Went(url) => {
                 if let Body::Web(page) = &mut self.body {
-                    let elsewhere =
-                        source(&url) == Source::Url && host_of(&url) != host_of(&self.show.src);
+                    let elsewhere = source(&url) == Source::Url
+                        && scute_config::host_of(&url) != scute_config::host_of(&self.show.src);
                     let follows = match page {
                         // Where its first load ends is the page's doing (a redirect, a slash), not the person's.
                         web::Web::Opening(s) => {
@@ -1807,7 +1799,7 @@ mod tests {
             ("http://[::1]:80/", "[::1]"),
         ];
         for (src, want) in hosts {
-            assert_eq!(host_of(src).as_deref(), Some(*want), "{src}");
+            assert_eq!(scute_config::host_of(src).as_deref(), Some(*want), "{src}");
         }
         let links: &[(&str, &str, &str, bool)] = &[
             // name, src, the page's address now, rewrites the command
