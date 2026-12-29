@@ -983,16 +983,40 @@ impl Scute {
     }
 
     /// Opens a new tab on the Rex block `at`, or a new session in `folder`.
-    /// Tab `i` in a window of its own, its panes and sessions as they are; the last tab stays.
+    /// Tab `i` in a window of its own, its panes and sessions as they are; the last tab stays. A tab of a session
+    /// opened whole takes the session's other tabs with it: one window follows a session.
     pub(super) fn move_to_window(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tabs.len() < 2 || i >= self.tabs.len() {
+        let session = |t: &Tab, cx: &App| {
+            (t.root.panes().first()).and_then(|p| p.read(cx).at().map(|(s, _)| s.to_owned()))
+        };
+        let Some(tab) = self.tabs.get(i) else {
+            return;
+        };
+        let (show, whole) = (
+            tab.id,
+            session(tab, cx).filter(|s| self.followed.contains_key(s)),
+        );
+        let goes: Vec<bool> = (self.tabs.iter())
+            .map(|t| t.id == show || (whole.is_some() && session(t, cx) == whole))
+            .collect();
+        if goes.iter().all(|g| *g) {
             return;
         }
-        let tab = self.tabs.remove(i);
-        // The tab on show stays on show: its place is one less when the one that left was before it.
-        let on = self.active - usize::from(i < self.active);
+        // The tab on show stays on show: its place is one less for each that left before it.
+        let on = self.active - goes[..self.active].iter().filter(|g| **g).count();
+        let mut goes = goes.into_iter();
+        let (tabs, stay): (Vec<Tab>, Vec<Tab>) = std::mem::take(&mut self.tabs)
+            .into_iter()
+            .partition(|_| goes.next() == Some(true));
+        self.tabs = stay;
+        let followed = whole.and_then(|s| self.followed.remove_entry(&s));
         self.select(on.min(self.tabs.len() - 1), window, cx);
-        super::window_for(State::default(), Some(tab), cx);
+        let moved = super::Moved {
+            tabs,
+            followed: followed.into_iter().collect(),
+            show,
+        };
+        super::window_for(State::default(), Some(moved), cx);
     }
 
     pub(super) fn tab_in(

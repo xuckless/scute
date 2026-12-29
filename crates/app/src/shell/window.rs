@@ -1,7 +1,7 @@
 //! A window's life: the app opening, the bundled type, a new window and what it starts with, what it hears of the
 //! world, its clocks, the film under the frame, the corner's word, and wearing the design again.
 
-use super::{Over, Scute, Shut, TYPING, Tab};
+use super::{Moved, Over, Scute, Shut, TYPING};
 use crate::live::{self, Live};
 use crate::look::{Look, Room, Screen, room, sized};
 use crate::restore::State;
@@ -134,8 +134,8 @@ struct Opened(Option<String>, Option<String>);
 impl parallax::gpui::Global for Opened {}
 
 /// Opens one more Scute window, as `state` had it (empty: one tab at the default size).
-/// A new window on `state`, or holding `tab` alone (moved from another window, its sessions running on).
-pub(super) fn window_for(state: State, tab: Option<Tab>, cx: &mut App) {
+/// A new window on `state`, or holding only what `moved` from another window, its sessions running on.
+pub(super) fn window_for(state: State, moved: Option<Moved>, cx: &mut App) {
     // The chrome as the display it opens on sizes it. Its density is known only once the window is open: one device
     // pixel per px until then (`Scute::render` sizes it again for the real one).
     let screen = Screen {
@@ -164,7 +164,7 @@ pub(super) fn window_for(state: State, tab: Option<Tab>, cx: &mut App) {
     // This system's frame, the traffic lights where the bar leaves them room.
     let options = crate::chrome::options(options, &ui.window.lights, &ui.bar);
     let opened = cx.open_window(options, move |window, cx| {
-        let app = cx.new(|cx| Scute::with(state, tab, window, cx));
+        let app = cx.new(|cx| Scute::with(state, moved, window, cx));
         cx.new(|cx| Root::new(app, window, cx))
     });
     cx.spawn(async move |_| {
@@ -221,7 +221,12 @@ impl Scute {
     }
 
     /// A window with `state`'s tabs, rail and folders (one new tab when it has none).
-    fn with(state: State, tab: Option<Tab>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn with(
+        state: State,
+        moved: Option<Moved>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let look = Look::new(live::design(cx), Screen::of(window, cx));
         look.apply(cx);
         let side = look.ui.tabs.side;
@@ -283,21 +288,21 @@ impl Scute {
         };
         this.watch(window, cx);
         this.keep_time(window, cx);
-        let moved = tab.is_some();
-        if let Some(tab) = tab {
-            for p in tab.root.panes() {
+        let show = moved.map(|m| {
+            for p in m.tabs.iter().flat_map(|t| t.root.panes()) {
                 this.wire(&p, window, cx);
             }
-            // Its number comes with it; the next tab's is past it.
-            this.next_tab = tab.id;
-            this.tabs.push(tab);
-        }
-        for saved in state.tabs.iter().filter(|_| !moved) {
+            // Their numbers come with them; the next tab's is past them.
+            this.next_tab = m.tabs.iter().map(|t| t.id).max().unwrap_or_default();
+            (this.tabs, this.followed) = (m.tabs, m.followed);
+            m.show
+        });
+        for saved in state.tabs.iter().filter(|_| show.is_none()) {
             this.open_saved(saved, window, cx);
         }
         let launch = crate::args::launch();
-        if moved {
-            this.select(0, window, cx);
+        if let Some(id) = show {
+            this.select(this.at(id).unwrap_or_default(), window, cx);
         } else if launch.folder.is_some() || !launch.command.is_empty() {
             this.launch = Some(launch);
             this.new_tab(None, window, cx);

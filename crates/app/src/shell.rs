@@ -187,6 +187,13 @@ struct Tab {
     muted: bool,
 }
 
+/// Tabs leaving one window for another, with the sessions followed through them and the one to show.
+struct Moved {
+    tabs: Vec<Tab>,
+    followed: HashMap<String, Vec<RexWindow>>,
+    show: u64,
+}
+
 /// What the pointer is dragging: the rail's edge, the gap after child `.1` of the run at path `.0`, or a tab; and the
 /// one frame a dragged tab lands in, drawn `by` from its new place with nothing easing, before it eases in.
 #[derive(Clone, Debug, PartialEq)]
