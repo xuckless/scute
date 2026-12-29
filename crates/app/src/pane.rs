@@ -1121,13 +1121,7 @@ impl TermPane {
     fn rest_hands(&mut self) {
         (self.mouse, self.popup) = (Mouse::Idle(None), Popup::None);
         (self._autoscroll, self._settle, self.look_later) = (None, None, None);
-        (
-            self.status,
-            self.progress,
-            self.ran,
-            self.preedit,
-            self.find,
-        ) = (Status::default(), None, None, None, None);
+        (self.status, self.progress, self.ran, self.preedit) = (Status::default(), None, None, None);
     }
 
     /// Opens the find bar (or gives it the keys again).
