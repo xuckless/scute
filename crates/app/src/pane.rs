@@ -878,10 +878,7 @@ impl TermPane {
                                 }
                                 self.shown_ids += 1;
                                 let (host, opens) = (self.whereabouts().0, show.opens);
-                                let anchor = match opens {
-                                    Opens::Line => self.term.anchor(s.row, s.col),
-                                    Opens::Split => None,
-                                };
+                                let anchor = self.term.anchor(s.row, s.col);
                                 let at = (s.row, s.col);
                                 let shown = Shown::new(self.shown_ids, at, anchor, show, host);
                                 match opens {
@@ -906,6 +903,12 @@ impl TermPane {
                             let term = &self.term;
                             self.shown
                                 .retain(|s| s.anchor.as_ref().is_some_and(|a| !term.on_screen(a)));
+                            // The split stays; the row its command was on is another's now.
+                            if let Some(s) = self.aside.as_mut().map(|a| &mut a.shown)
+                                && s.anchor.as_ref().is_some_and(|a| term.on_screen(a))
+                            {
+                                s.anchor = None;
+                            }
                         }
                         Kind::Rex | Kind::Iterm | Kind::Sixel => {}
                     }
@@ -1121,6 +1124,9 @@ impl TermPane {
             None => self.send(cx, Input::Bytes(b"\x0c".to_vec())),
         }
         self.shown.clear();
+        if let Some(a) = &mut self.aside {
+            a.shown.anchor = None;
+        }
         cx.notify();
     }
 
@@ -1131,6 +1137,9 @@ impl TermPane {
             r.wipe("reset");
         }
         self.shown.clear();
+        if let Some(a) = &mut self.aside {
+            a.shown.anchor = None;
+        }
         self.frame = None;
         // Fresh means fresh: no pre-reset agent state survives on the tab.
         (
@@ -1984,13 +1993,6 @@ impl Render for TermPane {
         // scrolled off follows in the corner (the latest one); the rest off screen stop.
         let me = cx.entity().downgrade();
         let alt = self.term.alternate_screen();
-        let follow = (look.ui.inlay.follow_film && !alt)
-            .then(|| {
-                self.shown
-                    .iter()
-                    .rposition(|s| s.playing() && !s.visible(top, rows_on_screen))
-            })
-            .flatten();
         // Each follows its anchor; one whose rows are gone (trimmed, cleared) goes too.
         let term = &self.term;
         self.shown
@@ -2002,11 +2004,27 @@ impl Render for TermPane {
                 Some(None) => false,
                 None => true,
             });
+        // The split's thing has a command in the history too; with its row gone there is none to rewrite (row 0).
+        if let Some(s) = self.aside.as_mut().map(|a| &mut a.shown) {
+            let at = s.anchor.as_ref().and_then(|a| term.row_of(a));
+            (s.row, s.col) = at.map_or((0, 0), |(row, col)| {
+                (u32::try_from(row).unwrap_or(0), col)
+            });
+        }
+        // Found once the gone ones are out: a position from before would name another.
+        let follow = (look.ui.inlay.follow_film && !alt)
+            .then(|| {
+                self.shown
+                    .iter()
+                    .rposition(|s| s.playing() && !s.visible(top, rows_on_screen))
+            })
+            .flatten();
         let mut pictures = Vec::new();
         let remote = self.remote().cloned();
         let remote = remote.as_ref();
         let ground = frame.as_ref().map(|f| vt(f.bg));
-        for (i, s) in self.shown.iter_mut().enumerate() {
+        let aside = self.aside.iter().map(|a| &a.shown);
+        for s in self.shown.iter().chain(aside) {
             let runs = s
                 .row
                 .checked_sub(top + 1)
@@ -2022,6 +2040,8 @@ impl Render for TermPane {
                     &look,
                 ));
             }
+        }
+        for (i, s) in self.shown.iter_mut().enumerate() {
             let stands = if Some(i) == follow {
                 Some(Stands::Corner(self.area.width))
             } else {

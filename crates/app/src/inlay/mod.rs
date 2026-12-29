@@ -1171,7 +1171,7 @@ pub fn retold(
     look: &Look,
 ) -> Option<AnyElement> {
     let first = s.first.first()?;
-    if s.show.argv == s.first || s.row == 0 || s.row - 1 < top {
+    if s.removed() || s.show.argv == s.first || s.row == 0 || s.row - 1 < top {
         return None;
     }
     let mut text: Vec<char> = Vec::new();
@@ -1180,9 +1180,14 @@ pub fn retold(
         text.extend(run.text.chars());
     }
     let line: String = text.iter().collect();
+    // The command's own word, set off by blanks: not the same letters inside the prompt (`~/scee $ scee x`).
+    let blank = |c: Option<char>| c.is_none_or(char::is_whitespace);
     let col = line
-        .find(first.as_str())
-        .map(|b| line[..b].chars().count())?;
+        .match_indices(first.as_str())
+        .find(|(at, word)| {
+            blank(line[..*at].chars().next_back()) && blank(line[at + word.len()..].chars().next())
+        })
+        .map(|(b, _)| line[..b].chars().count())?;
     Some(
         div()
             .absolute()
