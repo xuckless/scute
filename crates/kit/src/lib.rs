@@ -624,6 +624,12 @@ pub fn remove_tool(tool: &Tool, data: &Path) -> std::io::Result<()> {
             std::fs::remove_file(bin.join(f))?;
         }
     }
+    // Nushell's script was written by this Starship and calls it.
+    if tool.name == STARSHIP {
+        gone(std::fs::remove_file(
+            data.join(KIT).join(NU_AUTOLOAD).join("starship.nu"),
+        ))?;
+    }
     Ok(())
 }
 

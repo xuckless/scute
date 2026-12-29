@@ -322,6 +322,19 @@ fn installs_the_pinned_tools_for_real() {
 }
 
 #[test]
+fn removing_starship_takes_the_script_that_calls_it() {
+    let design = Design::defaults().expect("design");
+    let starship = design.shell.tools.iter().find(|t| t.name == "starship");
+    let data = scratch("nu-script");
+    let script = data.join("kit/nushell/vendor/autoload/starship.nu");
+    std::fs::create_dir_all(script.parent().expect("parent")).expect("dir");
+    std::fs::write(&script, "starship prompt").expect("script");
+    remove_tool(starship.expect("starship is pinned"), &data).expect("remove");
+    assert!(!script.exists());
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+#[test]
 fn an_oh_my_zsh_theme_picks_its_twin() {
     let mut kit = Design::defaults().expect("design").shell;
     let zshrc = "# ZSH_THEME=\"robbyrussell\"\nZSH_THEME=\"agnoster\"\n";
