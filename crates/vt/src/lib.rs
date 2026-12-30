@@ -56,6 +56,16 @@ pub use libghostty_vt::key::OptionAsAlt;
 pub use libghostty_vt::mouse::Shape;
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Where `word` stands in `line`, in chars, set off by blanks: not the same letters inside the prompt
+/// (`~/scee $ scee x`).
+pub fn word_col(line: &str, word: &str) -> Option<usize> {
+    let blank = |c: Option<char>| c.is_none_or(char::is_whitespace);
+    let found = line.match_indices(word).find(|(at, word)| {
+        blank(line[..*at].chars().next_back()) && blank(line[at + word.len()..].chars().next())
+    });
+    found.map(|(at, _)| line[..at].chars().count())
+}
+
 /// Who answers the program's queries (device attributes, cursor reports). A Rex server answers for its own
 /// terminals, so a client that answered too would send every reply twice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1456,9 +1466,23 @@ impl Term {
         links::detect(&text, text[..at].chars().count(), schemes)
     }
 
-    /// The screen row where the command line ending on screen row `row` begins: up over soft wraps, and over lines a
-    /// trailing `\` carried on.
-    pub fn command_start(&self, row: u32) -> u32 {
+    /// The screen row where the command line ending on screen row `row` begins. `word` is its first word and
+    /// `breaks` the line breaks its quotes hold: each is one more line up, until the line with the word.
+    pub fn command_start(&self, row: u32, word: &str, breaks: usize) -> u32 {
+        let mut first = self.line_start(row);
+        for _ in 0..breaks {
+            let mut text = String::new();
+            self.read_row(first, 0, &mut text);
+            if first == 0 || word_col(&text, word).is_some() {
+                break;
+            }
+            first = self.line_start(first - 1);
+        }
+        first
+    }
+
+    /// Where the line ending on screen row `row` begins: up over soft wraps, and over lines a trailing `\` carried on.
+    fn line_start(&self, row: u32) -> u32 {
         let goes_on = |above: u32| {
             let mut text = String::new();
             self.read_row(above, 0, &mut text);

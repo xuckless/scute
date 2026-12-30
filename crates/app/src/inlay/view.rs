@@ -180,19 +180,20 @@ pub fn draw(
         .into_any_element()
 }
 
-/// The command line, rewritten, over the rows it was typed on (`lines`, from its first, ending above the thing),
-/// from where its first word is in the first of them, on `ground`: the screen says what the command now is.
-#[allow(clippy::too_many_arguments)]
+/// The command line, rewritten, over the rows it was typed on (`rows` of the screen, ending above the thing), from
+/// where its first word is in the first of them: the screen says what the command now is. The typed text leaves
+/// `frame`, or it would show behind the new one in a dimmed pane, whose ground is see-through.
 pub fn retold(
     s: &Shown,
-    lines: &[Vec<scute_vt::Run>],
-    (from, cols): (u32, u16),
+    frame: &mut Rc<scute_vt::Frame>,
+    rows: RangeInclusive<usize>,
     (cw, ch): (Pixels, Pixels),
     font_size: Pixels,
-    ground: parallax::gpui::Hsla,
     look: &Look,
 ) -> Vec<AnyElement> {
-    let (Some(first), Some(runs)) = (s.first.first(), lines.first()) else {
+    let (from, cols, ground) = (*rows.start(), usize::from(frame.cols), vt(frame.bg));
+    let typed = frame.rows.get(rows.clone());
+    let (Some(first), Some(runs)) = (s.first.first(), typed.and_then(<[_]>::first)) else {
         return Vec::new();
     };
     if s.removed() || s.show.argv == s.first {
@@ -203,31 +204,51 @@ pub fn retold(
         text.resize(usize::from(run.col), ' ');
         text.extend(run.text.chars());
     }
-    let line: String = text.iter().collect();
-    // The command's own word, set off by blanks: not the same letters inside the prompt (`~/scee $ scee x`).
-    let blank = |c: Option<char>| c.is_none_or(char::is_whitespace);
-    let found = line.match_indices(first.as_str()).find(|(at, word)| {
-        blank(line[..*at].chars().next_back()) && blank(line[at + word.len()..].chars().next())
-    });
-    let Some(col) = found.map(|(b, _)| line[..b].chars().count()) else {
+    let Some(col) = scute_vt::word_col(&text.iter().collect::<String>(), first) else {
+        return Vec::new();
+    };
+    // A copy, as the pane keeps the screen as it is.
+    let Some(typed) = Rc::make_mut(frame).rows.get_mut(rows) else {
         return Vec::new();
     };
     let command = quote(&s.show.argv);
-    let mut rest = command.chars();
-    (0..lines.len())
-        .map(|row| {
+    let mut rest = command.chars().peekable();
+    let lines = typed.len();
+    typed
+        .iter_mut()
+        .enumerate()
+        .map(|(row, runs)| {
             let left = if row == 0 { col } else { 0 };
-            // What doesn't fit stays on the last row, cut at the edge.
-            let room = match row + 1 == lines.len() {
-                true => usize::MAX,
-                false => usize::from(cols).saturating_sub(left),
+            for run in runs.iter_mut() {
+                let kept = left.saturating_sub(usize::from(run.col));
+                if kept < usize::from(run.cols) {
+                    run.text = run.text.chars().take(kept).collect();
+                }
+            }
+            // A line break in quotes ends its row. What doesn't fit stays on the last row, cut at the edge.
+            let last = row + 1 == lines;
+            let room = if last {
+                usize::MAX
+            } else {
+                cols.saturating_sub(left)
             };
-            let part: String = rest.by_ref().take(room).collect();
+            let mut part = String::new();
+            while part.chars().count() < room {
+                match rest.next() {
+                    Some('\n') if last => part.push(' '),
+                    Some('\n') | None => break,
+                    Some(c) => part.push(c),
+                }
+            }
+            // A break right after a full row is the one that row's end already made.
+            if part.chars().count() == room {
+                rest.next_if_eq(&'\n');
+            }
             div()
                 .absolute()
                 .left(cw * left as f32)
                 .right_0()
-                .top(ch * (from as f32 + row as f32))
+                .top(ch * (from + row) as f32)
                 .h(ch)
                 .flex()
                 .items_center()

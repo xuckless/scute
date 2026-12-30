@@ -17,7 +17,7 @@ use job::{Job, Read, cut_words};
 pub use view::{button, draw, retold, rounded, tell};
 
 use crate::live;
-use crate::look::{Look, hsla};
+use crate::look::{Look, hsla, vt};
 use crate::menu::{Place, Row};
 use crate::pane::TermPane;
 use parallax::gpui::prelude::FluentBuilder as _;
@@ -38,6 +38,8 @@ use scute_config::{Allow, InlayUi, TrustRules};
 use scute_session::{Remote, default_socket};
 
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
+use std::rc::Rc;
 
 use std::path::{Path, PathBuf};
 
