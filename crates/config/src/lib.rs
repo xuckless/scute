@@ -529,16 +529,18 @@ pub struct WindowUi {
     pub words: WindowWords,
 }
 
-/// The window buttons as Linux's are drawn: a button's side, the circle on it and the room between two (grid), and
-/// the circle's shade of ink at rest, under the pointer and pressed.
+/// The window buttons as Windows 11 draws them: a button's width (logical px, as tall as the bar), its shade of ink
+/// under the pointer and pressed, how much of a glyph is left while another window is in use, and close's own red with
+/// the glyph on it, and how much of that red is left when pressed.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Caption {
-    pub button: f32,
-    pub circle: f32,
-    pub gap: f32,
-    pub rest: f32,
+    pub width: f32,
     pub hover: f32,
     pub press: f32,
+    pub quiet: f32,
+    pub close: [Rgb; 2],
+    pub close_press: f32,
 }
 
 /// macOS's traffic lights as the system draws them (14 wide and 9 apart since macOS 26; 12 and 8 before), logical px: a button's side, the space between two, and the
