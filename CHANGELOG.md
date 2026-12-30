@@ -83,6 +83,9 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Mac: a window with many tabs comes back with all of them. Some were lost, as macOS refuses terminals made at once.
+- Tabs down the side keep their height however many there are, and scroll, where they shrank to fit.
+- Mac: in full screen the bar starts at the window's edge, not after room for buttons that aren't there.
 - A split's pane without the keys keeps the same glass as the other: only its text dims.
 - A new pane no longer starts with a stray `%` in zsh.
 - The welcome shows in the first window only, not again in each new one.
