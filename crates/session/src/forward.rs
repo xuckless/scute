@@ -345,7 +345,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_machine_says_where_its_rex_listens() {
-        let home = std::env::temp_dir().join(format!("scute-find-{}", std::process::id()));
+        // Not in the temporary folder: a Mac's is so long that no socket fits under it.
+        let home = PathBuf::from(format!("/tmp/scute-find-{}", std::process::id()));
         let (run, state, mac) = (
             home.join("run"),
             home.join(".local/state/rex/run"),
