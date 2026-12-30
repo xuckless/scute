@@ -72,6 +72,8 @@ and the project follows [Semantic Versioning](https://semver.org/).
 - The settings open at once: they no longer wait for the list of fonts, and what they list is found much faster.
 - Dragging a slider no longer writes the shell's prompt files at every step.
 - The words in a menu's filter are in the middle of the field, with room under it.
+- A drawing (SVG) shown with `scee` can no longer load other files, and one that is far too large or deep is refused.
+- Animated GIFs move, and so do drawings with CSS animations.
 - What you do while Rex is reconnecting is no longer lost, your panes are yours again afterwards, and a pane that opens
   at that moment waits for it.
 - An accent typed as the first key after a film, a picture or a table combines.

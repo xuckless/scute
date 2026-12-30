@@ -4016,6 +4016,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "parallax-animated-svg"
+version = "0.11.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "66ceab9c09f45a5f7a9726bf9c42af67376ad099b1050506104bb72c92079d25"
+dependencies = [
+ "kurbo",
+ "log",
+ "parallax",
+ "roxmltree",
+ "svgtypes",
+ "thiserror 2.0.21",
+ "web-time",
+]
+
+[[package]]
 name = "parallax-charts"
 version = "0.11.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5903,6 +5918,7 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "parallax",
+ "parallax-animated-svg",
  "parallax-charts",
  "parallax-inlay",
  "parallax-inlay-pdf",
@@ -5912,6 +5928,7 @@ dependencies = [
  "parallax-notifications",
  "parallax-style",
  "parallax-system",
+ "roxmltree",
  "scute-config",
  "scute-kit",
  "scute-session",

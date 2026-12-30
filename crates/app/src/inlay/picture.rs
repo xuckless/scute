@@ -1,11 +1,14 @@
 //! A picture: png, jpg, webp, gif (moving), svg, bmp and whatever else GPUI's decoders read. `--light`, `--warmth`
 //! and `--colour` grade it with washes over it, so the file is never touched.
 
+use super::svg::PictureFile;
 use crate::look::hsla;
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
-    AnyElement, IntoElement, ObjectFit, ParentElement, Styled, StyledImage, div, img, relative,
+    AnyElement, App, ImageSource, InteractiveElement, IntoElement, ObjectFit, ParentElement,
+    Styled, StyledImage, Window, div, img, relative,
 };
+use parallax_animated_svg::animated_svg;
 use scute_config::scee::Show;
 use std::path::PathBuf;
 
@@ -64,11 +67,15 @@ impl View {
     }
 }
 
-pub fn draw(show: &Show, view: View, look: &crate::look::Look) -> AnyElement {
-    let source = match show.src.contains("://") {
-        true => img(show.src.clone()),
-        false => img(PathBuf::from(&show.src)),
-    };
+/// The picture of shown thing `id`, or why there is none. Nothing while a file is being read.
+pub fn draw(
+    show: &Show,
+    id: u64,
+    view: View,
+    look: &crate::look::Look,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<AnyElement, &'static str> {
     let amount = |flag: &str| {
         show.flag(flag)
             .and_then(|v| v.parse::<f32>().ok())
@@ -89,21 +96,49 @@ pub fn draw(show: &Show, view: View, look: &crate::look::Look) -> AnyElement {
                 .bg(hsla(colour).opacity(a.abs().min(1.) * look.ui.inlay.grade))
         })
     });
-    div()
+    let grey = amount("colour") <= -100.;
+    let (still, moving) = match show.src.contains("://") {
+        true => (img(show.src.clone()), None),
+        false => {
+            let key = (PathBuf::from(&show.src), cx.reduce_motion());
+            let Some(read) = window.use_asset::<PictureFile>(&key, cx) else {
+                return Ok(div().into_any_element());
+            };
+            let read = read?;
+            (img(ImageSource::Render(read.still)), read.moving)
+        }
+    };
+    // Out of the flow: in it, the picture's own shape would set its height, past a split's.
+    let (left, top) = (
+        relative(view.at[0] * (1. - view.zoom)),
+        relative(view.at[1] * (1. - view.zoom)),
+    );
+    let picture = match moving.filter(|_| !grey) {
+        // The engine has no grey: a greyed drawing shows still.
+        Some(drawing) => animated_svg(("drawing", id), drawing)
+            .absolute()
+            .left(left)
+            .top(top)
+            .size(relative(view.zoom))
+            .overflow_hidden()
+            .into_any_element(),
+        None => still
+            // Without an id of its own a moving picture stays on its first frame.
+            .id(("picture", id))
+            .absolute()
+            .left(left)
+            .top(top)
+            .size(relative(view.zoom))
+            .object_fit(ObjectFit::Contain)
+            .when(grey, |i| i.grayscale(true))
+            .into_any_element(),
+    };
+    Ok(div()
         .relative()
         .size_full()
-        .child(
-            // Out of the flow: in it, the picture's own shape would set its height, past a split's.
-            source
-                .absolute()
-                .left(relative(view.at[0] * (1. - view.zoom)))
-                .top(relative(view.at[1] * (1. - view.zoom)))
-                .size(relative(view.zoom))
-                .object_fit(ObjectFit::Contain)
-                .when(amount("colour") <= -100., |i| i.grayscale(true)),
-        )
+        .child(picture)
         .children(washes)
-        .into_any_element()
+        .into_any_element())
 }
 
 #[cfg(test)]
