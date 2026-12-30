@@ -1,7 +1,8 @@
 //! The shell kit: what a host already has (shell, prompt, plugin manager), Starship and Sheldon installed into
 //! Scute's own data folder on one click, and one-click agent setup. Nothing here edits a dotfile of the person's:
 //! the shells Scute starts find the kit through `STARSHIP_CONFIG` and `SHELDON_CONFIG_DIR` (see `scute-session`
-//! `local`), and every change is undone by removing what was added.
+//! `local`), and every change is undone by removing what was added. The one exception is [`dotfile`], on the
+//! person's press.
 
 use scute_config::store::{
     KIT_BIN as BIN, KIT_DIR as KIT, KIT_ENV, KIT_ON as ON, PROMPT_FILE, USER_BINS, program,
@@ -213,6 +214,8 @@ const STARSHIP: &str = "starship";
 /// How long the first fetch of the plugins may take (a slow link, a stalled one); then it is told as failed.
 const FETCH_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 pub use scute_config::store::{data_dir, state_dir};
+pub mod dotfile;
+pub mod rex;
 pub mod update;
 const OFF: &str = "off";
 const DOWNLOADS: &str = "downloads";
