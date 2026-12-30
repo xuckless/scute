@@ -5,7 +5,7 @@ use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use scute_config::store::{KIT_BIN, KIT_DIR, KIT_ENV, KIT_ON, PROMPT_FILE, data_dir};
 use std::io::{Read, Write};
 #[cfg(unix)]
-use std::os::fd::AsRawFd as _;
+use std::os::fd::{AsRawFd as _, BorrowedFd};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
@@ -273,8 +273,12 @@ pub fn open(
     // The merger holds one end while it listens: once it lets go, the reader stops and closes its side.
     #[cfg(unix)]
     let (stopped, stop) = std::io::pipe()?;
+    // A handle of the reader's own to wait on: the master's closes with the writer, and its number is used again.
     #[cfg(unix)]
-    let fd = pair.master.as_raw_fd();
+    let fd = (pair.master.as_raw_fd())
+        // SAFETY: the master is open here, and lent only for this copy.
+        .map(|fd| unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned())
+        .transpose()?;
     let mut writer = pair.master.take_writer().map_err(pty_err)?;
     let master = pair.master;
     let looks = out_tx.clone();
@@ -303,8 +307,8 @@ pub fn open(
                 // Wait for bytes (or their end), or for the merger to let go: a grandchild may hold the terminal open
                 // for ever, and a plain read would wait with it.
                 #[cfg(unix)]
-                if let Some(fd) = fd {
-                    let mut fds = [fd, stopped.as_raw_fd()].map(|fd| libc::pollfd {
+                if let Some(fd) = &fd {
+                    let mut fds = [fd.as_raw_fd(), stopped.as_raw_fd()].map(|fd| libc::pollfd {
                         fd,
                         events: libc::POLLIN,
                         revents: 0,
