@@ -231,6 +231,61 @@ fn integrate(cmd: &mut CommandBuilder, own: bool) {
     }
 }
 
+/// The most a command line and its environment take on macOS (`kern.argmax`).
+#[cfg(target_os = "macos")]
+const ARGS_MOST: usize = 1 << 20;
+
+/// The words process `pid` was started with; none where the system won't say.
+fn command_line(pid: i32) -> Vec<String> {
+    let said = |line: &[u8], most: usize| {
+        line.split(|b| *b == 0)
+            .filter(|w| !w.is_empty())
+            .take(most)
+            .map(|w| String::from_utf8_lossy(w).into_owned())
+            .collect()
+    };
+    #[cfg(not(target_os = "macos"))]
+    return said(
+        &std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default(),
+        usize::MAX,
+    );
+    // macOS has no /proc. KERN_PROCARGS2 gives how many words there are, the file that runs, then the words and the
+    // environment, all ended by zeros; it refuses for another user's process (`sudo`), whose file alone is told.
+    #[cfg(target_os = "macos")]
+    {
+        let mut what = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+        let mut room = vec![0u8; ARGS_MOST];
+        let mut size = room.len();
+        // SAFETY: `what` is three ints and `room` is `size` bytes, both live for the call.
+        let got = unsafe {
+            libc::sysctl(
+                what.as_mut_ptr(),
+                what.len() as libc::c_uint,
+                room.as_mut_ptr().cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if let (0, Some((count, rest))) = (got, room[..size].split_first_chunk::<4>()) {
+            let file = rest.iter().position(|b| *b == 0).unwrap_or(rest.len());
+            return said(
+                &rest[file..],
+                usize::try_from(i32::from_ne_bytes(*count)).unwrap_or(0),
+            );
+        }
+        // SAFETY: `room` is that many bytes and live for the call.
+        let got = unsafe {
+            libc::proc_pidpath(
+                pid,
+                room.as_mut_ptr().cast(),
+                libc::PROC_PIDPATHINFO_MAXSIZE as u32,
+            )
+        };
+        said(&room[..usize::try_from(got).unwrap_or(0)], 1)
+    }
+}
+
 pub fn open(
     command: &[String],
     cwd: Option<&std::path::Path>,
@@ -379,20 +434,13 @@ pub fn open(
                     }
                     // A local shell has no other client to take it back from.
                     Input::Claim => true,
-                    // The terminal's foreground process group leader and its command line, where /proc has it.
+                    // The terminal's foreground process group leader and its command line.
                     Input::Look => {
                         #[cfg(unix)]
                         let leader = master.process_group_leader();
                         #[cfg(not(unix))]
                         let leader: Option<i32> = None;
-                        let line = leader
-                            .and_then(|pid| std::fs::read(format!("/proc/{pid}/cmdline")).ok());
-                        let words: Vec<String> = line
-                            .unwrap_or_default()
-                            .split(|b| *b == 0)
-                            .filter(|w| !w.is_empty())
-                            .map(|w| String::from_utf8_lossy(w).into_owned())
-                            .collect();
+                        let words = leader.map(command_line).unwrap_or_default();
                         let name = "foreground".to_owned();
                         let payload = serde_json::json!(words);
                         looks.send_blocking(Output::Event { name, payload }).is_ok()
@@ -414,4 +462,20 @@ pub fn open(
         remote: None,
         pid,
     })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    #[test]
+    fn a_process_says_what_it_was_started_with() {
+        let mut child = std::process::Command::new("sleep")
+            .args(["5", "0"])
+            .spawn()
+            .unwrap();
+        let words = super::command_line(child.id() as i32);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(words, ["sleep", "5", "0"]);
+        assert!(super::command_line(-1).is_empty());
+    }
 }

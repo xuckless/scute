@@ -833,18 +833,9 @@ impl TermPane {
         if programs.knows(&self.command) {
             return self.command.clone();
         }
-        // The first plain word of the title that is a program (`✳ Claude Code`); a path (`~/Dev/git`) names a folder.
-        let title = self.term.title();
-        let titled = title
-            .split_whitespace()
-            .filter(|w| !w.contains(['/', '\\', ':']))
-            .map(|w| programs.command([w]))
-            .find(|c| programs.knows(c));
-        match (titled, self.command.is_empty()) {
-            (Some(titled), _) => titled,
-            (None, true) => programs.command(title.split_whitespace()),
-            (None, false) => self.command.clone(),
-        }
+        // What runs says what the tab wears. A title only stands in where a script hides its program or nothing is
+        // known of it, and only when it is a program's whole name: words in it are about the work (`Fix the go build`).
+        (programs.named(&self.term.title())).map_or_else(|| self.command.clone(), str::to_owned)
     }
 
     /// Asks which program is in front: on output at most every `programs.lookMs`, at once on a prompt mark.
@@ -873,25 +864,34 @@ impl TermPane {
             let Ok(process) = remote.process().await else {
                 return;
             };
-            // Rex names a process by its script, argv0 or name; a login shell's argv0 starts with `-`.
-            let f = &process["foreground"];
-            let first = f["argv0"].as_str().or(f["name"].as_str());
-            let words = [
-                first.map(|w| w.trim_start_matches('-')),
-                f["script"].as_str(),
-            ];
-            let words: Vec<String> = words.into_iter().flatten().map(str::to_owned).collect();
-            let _ = this.update(cx, |p, cx| p.front(words, stamp, cx));
+            let mut lines = scute_session::command_lines(&process);
+            let known = this.update(cx, |p, _| {
+                let programs = &p.look.ui.programs;
+                programs.knows(&programs.shown(&lines))
+            });
+            // A script hides the program it runs from Rex; the program may have said its own name since.
+            if let Ok(false) = known {
+                let said = remote.program_status().await.unwrap_or_default();
+                let pid = process["foreground"]["pid"].as_i64();
+                let mine = (said.into_iter())
+                    .filter(|s| pid.is_some() && s.owner.as_ref().map(|o| o.pid) == pid);
+                let app = mine.filter_map(|s| s.effective_app).next();
+                let _ = this.update(cx, |p, _| {
+                    let named = app.and_then(|a| p.look.ui.programs.named(&a).map(str::to_owned));
+                    lines.extend(named.map(|n| vec![n]));
+                });
+            }
+            let _ = this.update(cx, |p, cx| p.front(&lines, stamp, cx));
         })
         .detach();
     }
 
-    /// The program in front is the one `words` runs — unless this look was already superseded.
-    fn front(&mut self, words: Vec<String>, stamp: u64, cx: &mut Context<Self>) {
+    /// The program in front is the one these command lines show — unless this look was already superseded.
+    fn front(&mut self, lines: &[Vec<String>], stamp: u64, cx: &mut Context<Self>) {
         if stamp != self.look_gen {
             return;
         }
-        let command = (self.look.ui.programs).command(words.iter().map(String::as_str));
+        let command = self.look.ui.programs.shown(lines);
         if command != self.command {
             self.command = command;
             cx.notify();
@@ -1027,7 +1027,7 @@ impl TermPane {
                 // Synchronous with the stream, so the newest look: an answer still on its way is older.
                 self.look_gen += 1;
                 let stamp = self.look_gen;
-                self.front(words, stamp, cx)
+                self.front(&[words], stamp, cx)
             }
             Output::Event { .. } => {}
             Output::Link(link) => {
