@@ -179,7 +179,7 @@ mod tests {
             (Film, "ctrl+c", false, Heard::Left),
             (Film, "ctrl+left", false, Heard::Left),
             (Film, "mod+t", false, Heard::App("newTab")),
-            (Film, "ctrl+shift+escape", false, Heard::Leave),
+            (Film, "releaseKeys", false, Heard::Leave),
             (Picture, "+", false, look(At::Zoom(i.zoom_step))),
             (Picture, "=", true, look(At::Zoom(i.zoom_step))),
             (Picture, "-", false, look(At::Zoom(1. / i.zoom_step))),
@@ -215,7 +215,7 @@ mod tests {
             (Page, "escape", false, Heard::Left),
             (Page, "ctrl+c", false, Heard::Left),
             (Page, "mod+t", false, Heard::App("newTab")),
-            (Page, "ctrl+shift+escape", false, Heard::Leave),
+            (Page, "releaseKeys", false, Heard::Leave),
             (Nothing, "space", false, Heard::Left),
             (Nothing, "escape", false, Heard::Left),
             (Nothing, "mod+t", false, Heard::App("newTab")),
@@ -227,6 +227,11 @@ mod tests {
                     ..Chord::default()
                 }
                 .by_key(),
+                // Another key on Windows, where Ctrl+Shift+Escape is the Task Manager's.
+                "releaseKeys" => {
+                    let bound = chords.iter().find(|(name, _)| name == key);
+                    bound.unwrap().1.clone()
+                }
                 spec => Chord::parse(spec, Platform::Other).unwrap(),
             };
             let got = hear(&chords, i, takes, &press, held);
