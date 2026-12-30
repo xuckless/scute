@@ -1123,8 +1123,6 @@ mod tests {
         "motion.out.*",
         "motion.inOut.*",
         "motion.speed",
-        "motion.paces.*.*",
-        "motion.paces.*.ease.*",
         "rex.backoffMs.*",
         "rex.resizeBatchMs",
         "rex.pingMs",
@@ -1188,7 +1186,8 @@ mod tests {
         for (path, v) in &seen {
             let (grows, kept) = (
                 GROWS.contains(&path.as_str()),
-                KEPT.contains(&path.as_str()),
+                // Each mode's numbers are times and shares of a size, never a px size of the chrome.
+                KEPT.contains(&path.as_str()) || path.starts_with("motion.paces."),
             );
             assert!(
                 grows != kept,

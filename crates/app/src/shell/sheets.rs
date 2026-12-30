@@ -12,13 +12,13 @@ use parallax::gpui::{
     IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Role, SharedString, Size,
     StatefulInteractiveElement, StyleRefinement, Styled, Window, div, px,
 };
-use std::cell::Cell;
-use std::rc::Rc;
 use parallax::icons::icon;
 use parallax::motion::Transition;
 use parallax::prelude::*;
 use parallax_style::transition::{Props, TransitionExt as _};
 use scute_config::{PaneButton, Rgb, When, contrast, legible};
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// The header buttons (`pane.buttons`) that mean something in a tab of `panes` panes. A zoomed pane's tab still has
 /// the others, so the button that leaves the zoom stays.

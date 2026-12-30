@@ -61,7 +61,7 @@ impl<const N: usize> Tween<N> {
             from: self.at(now),
             to,
             since: now,
-            time: Duration::from_secs_f32(ms.max(0.) / 1000.),
+            time: Duration::from_micros((ms.max(0.) * 1000.) as u64),
             ease,
         };
     }
@@ -214,7 +214,12 @@ impl Stage {
         let mut hasher = DefaultHasher::new();
         t.zoomed.hash(&mut hasher);
         match t.zoomed {
-            true => arrange(&Split::Pane(t.focused.clone()), cx, &mut hasher, &mut present),
+            true => arrange(
+                &Split::Pane(t.focused.clone()),
+                cx,
+                &mut hasher,
+                &mut present,
+            ),
             false => arrange(&t.root, cx, &mut hasher, &mut present),
         }
         let (tab, place, shape) = (t.id, active, hasher.finish());
@@ -236,7 +241,8 @@ impl Stage {
             }
             None => Arrival::Follow,
         };
-        self.on = Some(On { tab, place, shape });        for spot in &present {
+        self.on = Some(On { tab, place, shape });
+        for spot in &present {
             self.ghosts.remove(spot);
         }
         let gone: Vec<Spot> = (self.panes.keys())
@@ -376,11 +382,12 @@ fn numbers(b: Bounds<Pixels>) -> [f32; 4] {
 
 /// A style that takes all the room its parent gives.
 fn fill() -> Style {
-    let mut style = Style::default();
-    style.size = size(relative(1.).into(), relative(1.).into());
-    style.min_size = size(px(0.).into(), px(0.).into());
-    style.flex_grow = 1.;
-    style
+    Style {
+        size: size(relative(1.).into(), relative(1.).into()),
+        min_size: size(px(0.).into(), px(0.).into()),
+        flex_grow: 1.,
+        ..Style::default()
+    }
 }
 
 /// A time and its curve as Parallax's own transitions take them.
@@ -399,7 +406,11 @@ pub(super) enum Moving {
     Ghost(Spot),
     /// A tab's panes, this many tabs to the side (`down`: above and below) of where they are laid out; a tab a whole
     /// place away sits `travel` of the stage off and shows `fade` of itself.
-    Page { away: f32, down: bool, sliding: bool },
+    Page {
+        away: f32,
+        down: bool,
+        sliding: bool,
+    },
 }
 
 /// An element painted somewhere else than it is laid out, or other than at its size, while it moves.
@@ -607,11 +618,18 @@ mod tests {
         }
         let mut back = t;
         back.go([0.], 100., linear, at(50));
-        assert!((back.at(at(50))[0] - 5.).abs() < 0.05, "turns round in place");
+        assert!(
+            (back.at(at(50))[0] - 5.).abs() < 0.05,
+            "turns round in place"
+        );
         assert!((back.at(at(100))[0] - 2.5).abs() < 0.05);
         let mut off = t;
         off.go([3.], 0., linear, at(50));
-        assert_eq!((off.at(at(50)), off.moving(at(50))), ([3.], false), "no time");
+        assert_eq!(
+            (off.at(at(50)), off.moving(at(50))),
+            ([3.], false),
+            "no time"
+        );
         let mut under_way = t;
         under_way.follow([20.], at(50));
         assert_eq!(under_way.at(at(100)), [20.], "a move ends at the new goal");
@@ -625,7 +643,13 @@ mod tests {
         for (name, was, now, gone, want) in [
             ("next", 0, 1, false, 1.),
             ("back two", 3, 1, false, -2.),
-            ("closed, its right neighbour takes its place", 1, 1, true, 1.),
+            (
+                "closed, its right neighbour takes its place",
+                1,
+                1,
+                true,
+                1.,
+            ),
             ("closed the last one", 2, 1, true, -1.),
         ] {
             assert_eq!(travel(was, now, gone), want, "{name}");
@@ -637,11 +661,21 @@ mod tests {
         let whole = [0., 0., 100., 80.];
         for (name, from, new, want) in [
             ("middle", PaneFrom::Middle, [52., 0., 48., 80.], [0.5, 0.5]),
-            ("to the right", PaneFrom::Edge, [52., 0., 48., 80.], [0., 0.5]),
+            (
+                "to the right",
+                PaneFrom::Edge,
+                [52., 0., 48., 80.],
+                [0., 0.5],
+            ),
             ("to the left", PaneFrom::Edge, [0., 0., 48., 80.], [1., 0.5]),
             ("below", PaneFrom::Edge, [0., 42., 100., 38.], [0.5, 0.]),
             ("above", PaneFrom::Edge, [0., 0., 100., 38.], [0.5, 1.]),
-            ("cut from nothing", PaneFrom::Edge, [200., 0., 48., 80.], [0.5, 0.5]),
+            (
+                "cut from nothing",
+                PaneFrom::Edge,
+                [200., 0., 48., 80.],
+                [0.5, 0.5],
+            ),
         ] {
             assert_eq!(grows_from(from, new, [whole].into_iter()), want, "{name}");
         }

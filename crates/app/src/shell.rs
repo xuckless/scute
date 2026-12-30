@@ -399,7 +399,7 @@ pub struct Scute {
     covers: Rc<RefCell<frame::Covers>>,
     /// Claims the shown panes' terminals back whenever this window comes to the front.
     _activation: Option<Subscription>,
-    /// The window is being resized (until it rests this long): panes follow it at once instead of gliding.
+    /// The window is being resized (until it rests this long, when it is saved).
     resizing: Option<Task<()>>,
     _bounds: Option<Subscription>,
     /// Wears the design again whenever a setting changes (`live`).

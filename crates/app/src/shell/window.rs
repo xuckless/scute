@@ -369,7 +369,8 @@ impl Scute {
         }));
         self._bounds = Some(cx.observe_window_bounds(window, |s, window, cx| {
             // The design's own time, not the worn one: with motion off a resize still rests before it is saved.
-            let rest = std::time::Duration::from_secs_f32(live::design(cx).ui.motion.moving / 1000.);
+            let rest =
+                std::time::Duration::from_secs_f32(live::design(cx).ui.motion.moving / 1000.);
             s.resizing = Some(cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(rest).await;
                 let _ = this.update_in(cx, |s, window, cx| {

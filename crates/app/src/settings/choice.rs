@@ -110,7 +110,13 @@ impl Settings {
             (Dress::Page, true) => {
                 let (me, path, was) = (cx.entity().downgrade(), row.path.clone(), now.clone());
                 let choices = (few.iter())
-                    .map(|c| (c.clone(), self.worded(row, c, cx), *c == chosen(row, now, cx)))
+                    .map(|c| {
+                        (
+                            c.clone(),
+                            self.worded(row, c, cx),
+                            *c == chosen(row, now, cx),
+                        )
+                    })
                     .collect();
                 segments(
                     SharedString::from(format!("choice {path}")),
