@@ -388,6 +388,9 @@ pub fn recommendations(
         }
     };
     let facts = facts(&shell, &data, cards);
+    // Set up all has something to do while the kit is not on, or a row still offers to install.
+    let left = kit::state(&data) != kit::State::On
+        || (facts.iter()).any(|(.., act)| matches!(act, Some((_, true, _))));
     let rows = facts
         .into_iter()
         .map(|(id, glyph, name, help, state, act)| {
@@ -438,7 +441,7 @@ pub fn recommendations(
             .child(dismiss("rec-failed-dismiss".into()))
             .into_any_element(),
         ],
-        (Card::Quiet, Cards::Tools(_)) => vec![
+        (Card::Quiet, Cards::Tools(_)) if left => vec![
             line("rec-all".into(), div().into_any_element(), "".into())
                 .child(button(
                     "rec-all-button".into(),
@@ -448,7 +451,7 @@ pub fn recommendations(
                 ))
                 .into_any_element(),
         ],
-        (Card::Quiet, Cards::Agents) => Vec::new(),
+        (Card::Quiet, Cards::Tools(_) | Cards::Agents) => Vec::new(),
     };
     rows.chain(foot).collect()
 }
