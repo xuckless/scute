@@ -374,6 +374,47 @@ fn seeds_grow_fields() {
     assert_eq!(Field::new(7, &o).turn, Field::from_seed(7).turn);
 }
 
+/// A title names a program only when it is one's whole name, not when a word in it happens to be.
+#[test]
+fn the_program_a_title_names() {
+    let design = Design::defaults().unwrap();
+    let table = [
+        ("✳ Claude Code", Some("claude")),
+        ("claude", Some("claude")),
+        ("claude-code", Some("claude")),
+        ("docker-compose", Some("docker-compose")),
+        ("fix-docker-login", None),
+        ("vim ", Some("vim")),
+        ("✳ Fix the go build", None),
+        ("✳ Make docker compose start", None),
+        ("me@host: ~/Dev/git", None),
+        ("~/Dev/node", None),
+        ("✳", None),
+        ("", None),
+    ];
+    for (title, name) in table {
+        assert_eq!(design.ui.programs.named(title), name, "{title}");
+    }
+}
+
+/// Of a process and those that started it, the first we know shows.
+#[test]
+fn the_program_of_a_process_and_its_parents() {
+    let design = Design::defaults().unwrap();
+    let table: [(&[&str], &str); 6] = [
+        (&["less", "git", "zsh", "login"], "git"),
+        (&["scute_config-1f3a", "cargo", "zsh"], "cargo"),
+        (&["git", "claude", "zsh"], "git"),
+        (&["zsh", "login"], "zsh"),
+        (&["my-tool", "zsh"], "my-tool"),
+        (&[], ""),
+    ];
+    for (lines, name) in table {
+        let owned: Vec<Vec<String>> = lines.iter().map(|l| vec![(*l).to_owned()]).collect();
+        assert_eq!(design.ui.programs.shown(&owned), name, "{lines:?}");
+    }
+}
+
 /// Real command lines (from shell marks, `/proc/<pid>/cmdline`, Rex's `process` or a tab title) and the program each
 /// runs, seen through wrappers, runners, paths and versions.
 #[test]
@@ -383,9 +424,11 @@ fn the_program_a_command_line_runs() {
     let table = [
         ("claude", "claude"),
         ("/usr/bin/sh /usr/bin/command claude --resume", "claude"),
-        // All Rex shows of that line (it never gives the arguments): the pane then asks the tab's title.
+        // All Rex shows of that line (it never gives the arguments): the pane then asks the tab's title (`named`).
         ("/usr/bin/sh /usr/bin/command", "sh"),
         ("node /usr/bin/claude", "claude"),
+        ("/Users/me/.local/share/claude/versions/2.1.34 -c", "claude"),
+        ("/opt/things/2.1.34", "2.1.34"),
         ("node /home/me/.npm-global/bin/claude --resume", "claude"),
         ("/usr/bin/node /home/me/.local/bin/codex", "codex"),
         ("codex exec fix it", "codex"),

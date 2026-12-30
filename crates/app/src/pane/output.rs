@@ -198,7 +198,7 @@ impl TermPane {
                 // Synchronous with the stream, so the newest look: an answer still on its way is older.
                 self.look_gen += 1;
                 let stamp = self.look_gen;
-                self.front(words, stamp, cx)
+                self.front(&[words], stamp, cx)
             }
             Output::Event { .. } => {}
             Output::Link(link) => {

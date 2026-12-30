@@ -45,6 +45,42 @@ pub struct Status {
     pub title: Option<String>,
     pub msg: Option<String>,
     pub updated_at: String,
+    /// The process in front when it reported.
+    pub owner: Option<Owner>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Owner {
+    pub pid: i64,
+}
+
+/// The command lines a `process` answer tells of, the best first: the process in front, then the ones that started
+/// it, nearest first. Rex never gives arguments, so each process is told by what it calls itself (one that renames
+/// itself does so as a whole line, `npm run dev`) with its script, then by the file it is.
+pub fn command_lines(process: &Value) -> Vec<Vec<String>> {
+    let ancestors = process["ancestors"].as_array().into_iter().flatten();
+    std::iter::once(&process["foreground"])
+        .chain(ancestors)
+        .flat_map(|p| {
+            let says = |key: &str| p[key].as_str().map(str::to_owned);
+            // A login shell calls itself `-zsh`.
+            let itself = says("argv0").or(says("name"));
+            let itself = itself.map(|w| w.trim_start_matches('-').to_owned());
+            let renamed = (itself.iter())
+                .filter(|w| !w.contains('/'))
+                .flat_map(|w| w.split_whitespace())
+                .map(str::to_owned)
+                .collect();
+            [
+                itself.iter().cloned().chain(says("script")).collect(),
+                renamed,
+                says("invoked_path").into_iter().collect(),
+                says("path").into_iter().collect(),
+            ]
+        })
+        .filter(|line: &Vec<String>| !line.is_empty())
+        .collect()
 }
 
 /// A directory listing (`list_dir`).
@@ -419,5 +455,40 @@ impl Link {
         // Kept before the call, so a connection that is down now declares it when it is back.
         self.declared(payload.clone());
         self.call("client.keymap", payload).await.map(drop)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_process_answer_tells_its_command_lines() {
+        let process = json!({
+            "foreground": {"name": "node", "argv0": "npm run dev", "path": "/opt/node/bin/node"},
+            "ancestors": [
+                {"name": "zsh", "argv0": "-zsh", "path": "/bin/zsh"},
+                {"name": "node", "argv0": "node", "script": "/usr/bin/claude"},
+                {"name": "login"},
+            ],
+        });
+        let lines: Vec<String> = command_lines(&process)
+            .iter()
+            .map(|l| l.join("|"))
+            .collect();
+        let told = [
+            "npm run dev",
+            "npm|run|dev",
+            "/opt/node/bin/node",
+            "zsh",
+            "zsh",
+            "/bin/zsh",
+            "node|/usr/bin/claude",
+            "node",
+            "login",
+            "login",
+        ];
+        assert_eq!(lines, told);
+        assert!(super::command_lines(&json!({})).is_empty());
     }
 }

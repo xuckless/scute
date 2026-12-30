@@ -222,10 +222,13 @@ struct Moved {
     show: u64,
 }
 
-/// What the pointer is dragging: the rail's edge, the gap after child `.1` of the run at path `.0`, or a tab; and the
-/// one frame a dragged tab lands in, drawn `by` from its new place with nothing easing, before it eases in.
+/// What the pointer is dragging: the window by its bare frame, the rail's edge, the gap after child `.1` of the run at
+/// path `.0`, or a tab; and the one frame a dragged tab lands in, drawn `by` from its new place with nothing easing,
+/// before it eases in.
 #[derive(Clone, Debug, PartialEq)]
 enum Drag {
+    /// Pressed, not moved yet: the first move hands it to the system.
+    Window,
     Rail,
     Gap(Vec<usize>, usize),
     /// The gap between a pane and what its `scee` shows beside it.
