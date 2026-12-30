@@ -100,6 +100,12 @@ pub enum Part {
     Recommend,
     #[serde(rename = "@agents")]
     Agents,
+    /// The rows that add `scee`'s line to a shell's startup file.
+    #[serde(rename = "@lines")]
+    Lines,
+    /// Rex: installing it, and whether it is here.
+    #[serde(rename = "@rex")]
+    Rex,
     /// `choices`.
     #[serde(rename = "@choices")]
     Choices,
