@@ -478,11 +478,17 @@ pub struct Lights {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WindowWords {
     /// The first menu on macOS, named after the app.
     pub app: String,
     pub services: String,
+    pub hide: String,
+    pub hide_others: String,
+    pub show_all: String,
     pub quit: String,
+    pub minimize: String,
+    pub zoom: String,
 }
 
 /// One bar button: an action to run or a menu to open, its icon and what it's called.
