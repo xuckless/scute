@@ -1,0 +1,10 @@
+// scute.skink.cc on Cloudflare Workers: static assets only, no Worker code.
+// Deploy (the owner's call): npx wrangler deploy
+{
+  "name": "scute-site",
+  "compatibility_date": "2026-11-01",
+  "assets": { "directory": "./public" },
+  "routes": [{ "pattern": "scute.skink.cc", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false
+}
