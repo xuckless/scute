@@ -2393,6 +2393,8 @@ mod tests {
                 "ctrl+alt+escape",
             ),
             ("copy", "mod+c", "mod+c", "mod+c"),
+            ("interface", "mod+e", "mod+,", "mod+e"),
+            ("shortcuts", "mod+,", "mod+/", "mod+,"),
         ];
         for (action, linux, mac, windows) in rows {
             let on = |system| ui.keys[action].specs_on(system);
