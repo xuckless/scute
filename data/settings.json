@@ -12,7 +12,7 @@
         "roots": ["trust", "ui/paste", "ui/tabs/confirmClose", "shell/offer"]}
     ]},
     {"name": "Looks", "pages": [
-      {"id": "themes", "name": "Themes", "icon": "contrast", "cards": [["@themes"]], "roots": ["themes", "ui/theme", "ui/look"]},
+      {"id": "themes", "name": "Themes", "icon": "contrast", "cards": [["@themes"]], "roots": ["themes", "ui/theme", "ui/look", "ui/appIcon"]},
       {"id": "text", "name": "Text", "icon": "pen",
         "cards": [["ui/type/mono", "ui/type/size", "ui/type/row", "ui/type/ligatures"], ["@sample"]],
         "roots": ["ui/type", "ui/prompt", "ui/cursor"]},
@@ -64,6 +64,7 @@
     ]
   },
   "paths": [
+    ["ui/appIcon/theme", {"name": "App icon follows the theme"}],
     ["ui/update/check", {"name": "Check at start", "help": "Asks GitHub for a newer release each time Scute starts; nothing installs without your click"}],
     ["ui/update/repo", {"name": "Releases from", "help": "The GitHub repository, as owner/name"}],
     ["ui/update/words", {"map": true, "name": "Words"}],
@@ -639,6 +640,7 @@
     ["ui/splits", {"name": "Splitting"}],
     ["ui/splits/step", {"name": "Key resize step", "unit": "%", "shown": 100, "min": 0.01, "max": 0.25, "step": 0.01}],
     ["ui/splits/least", {"name": "Smallest pane share", "unit": "%", "shown": 100, "min": 0.02, "max": 0.45, "step": 0.01}],
+    ["ui/appIcon", {"name": "App icon"}],
     ["ui/update", {"name": "Updates"}],
     ["ui/update/words/have", {"name": "Version row"}],
     ["ui/update/words/unchecked", {"name": "Not checked"}],

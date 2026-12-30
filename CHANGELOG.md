@@ -61,6 +61,8 @@ and the project follows [Semantic Versioning](https://semver.org/).
 - More tabs than fit have an arrow at each end, lit where more wait. The wheel scrolls them.
 - In a split, a pane's arrow button opens it in a tab of its own, right beside this one, still running. Zoom stays in
   the pane's menu and on its shortcut.
+- A cleaner app icon: smooth plates instead of dots, the same drawing at every size. The installers' pictures match.
+- The app icon takes your theme's colours in the welcome, the about page and, on a Mac, in the Dock while Scute runs.
 - Splitting again the same way keeps the panes even, also in a Rex session: thirds, then quarters. Sizes you set yourself stay.
 - In a narrow pane the header's buttons are in one menu, so none is cut off.
 - Short notes such as Copied show at the bottom middle of the window.
@@ -71,6 +73,7 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 - A split's pane without the keys keeps the same glass as the other: only its text dims.
 - A new pane no longer starts with a stray `%` in zsh.
+- The welcome shows in the first window only, not again in each new one.
 - A drawing (SVG) shown with `scee` can no longer load other files, and one that is far too large or deep is refused.
 - Animated GIFs move, and so do drawings with CSS animations. A picture from a web address shows.
 - Starting Scute again opens a new window in the one already running, from the folder you are in. Two at once wrote over

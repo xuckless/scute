@@ -99,6 +99,14 @@ fn file() -> Option<PathBuf> {
 }
 
 impl State {
+    /// What a window opened beside another starts as: empty, and with nothing to greet or tell, as the first one did.
+    pub fn beside() -> State {
+        State {
+            seen: Some(crate::settings::meta().welcome.newest().to_owned()),
+            ..State::default()
+        }
+    }
+
     /// The state as last saved; empty when there is none or it doesn't read.
     pub fn load() -> State {
         // What a crash left half written.

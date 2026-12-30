@@ -115,6 +115,7 @@ pub fn open(cx: &mut App) {
     match live::start(cx) {
         Ok(()) => {
             crate::card::follow(cx);
+            crate::icon::follow(cx);
             crate::update::follow(cx);
             crate::chrome::menus(cx);
             let restore = live::design(cx).ui.restore.clone();

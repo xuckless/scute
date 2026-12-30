@@ -3,27 +3,14 @@
 //! and nothing restarts without one.
 
 use crate::controls::{Act, act};
+use crate::icon;
 use crate::live;
 use crate::look::{Look, hsla};
 use parallax::gpui::{
-    AnyElement, App, BorrowAppContext as _, FontWeight, Global, Image, ImageFormat, Img,
-    IntoElement, ParentElement, Pixels, Styled, div, img, svg,
+    AnyElement, App, BorrowAppContext as _, FontWeight, Global, IntoElement, ParentElement, Styled,
+    div,
 };
 use scute_kit::update::{self as up, How};
-use std::sync::{Arc, LazyLock};
-
-/// The app's mark, one colour, for the welcome and the about page (`assets/brand`, drawn by scripts/brand.py).
-pub const MARK: &[u8] = include_bytes!("../../../assets/brand/scute-one-colour.svg");
-
-/// The mark in its colours, `size` square and sharp at any scale. The file holds no motion, so it is at rest for
-/// everyone.
-pub fn logo(size: Pixels) -> Img {
-    static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
-        let bytes = include_bytes!("../../../assets/brand/scute.svg").to_vec();
-        Arc::new(Image::from_bytes(ImageFormat::SVG, bytes))
-    });
-    img(LOGO.clone()).size(size)
-}
 
 /// Where the update stands; one for the whole app. Every change goes through `Update::next`.
 #[derive(Clone, Debug, PartialEq)]
@@ -196,11 +183,7 @@ pub fn about(look: &Look, cx: &App) -> AnyElement {
     let design = live::design(cx);
     let (w, repo) = (&design.ui.update.words, design.ui.update.repo.clone());
     let (r, ui) = (&look.roles, &look.ui.settings);
-    let mark = svg()
-        .data(MARK)
-        .flex_none()
-        .size(look.g(ui.page.mark))
-        .text_color(hsla(r.accent));
+    let mark = icon::shown(cx).flex_none().size(look.g(ui.page.mark));
     let row = div()
         .h(look.g(ui.page.about))
         .px(look.g(ui.row.pad))

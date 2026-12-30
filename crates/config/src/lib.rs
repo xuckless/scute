@@ -403,6 +403,8 @@ pub struct Ui {
     pub notify: Notify,
     pub toast: ToastUi,
     pub update: UpdateUi,
+    #[serde(rename = "appIcon")]
+    pub app_icon: AppIcon,
     pub restore: Restore,
     pub settings: SettingsUi,
     pub scroll: Scroll,
@@ -1350,6 +1352,13 @@ pub struct Restore {
     pub tabs: bool,
     /// The window, its tabs and folders are looked at this often, and saved if they changed, while it is in front (ms), besides on every change.
     pub every: u64,
+}
+
+/// The app's icon (the Dock's on a Mac, and the one in the interface).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AppIcon {
+    /// It takes the theme's colours, for any theme but the one Scute comes with.
+    pub theme: bool,
 }
 
 /// Scute's own updates: a quiet check at start, and the Updates section in Settings. Nothing updates without a click.

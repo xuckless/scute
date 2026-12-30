@@ -10,6 +10,7 @@ pub mod drop;
 pub mod field;
 pub mod find;
 pub mod grid;
+pub mod icon;
 pub mod inlay;
 pub mod instance;
 pub mod kitty;

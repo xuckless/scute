@@ -26,12 +26,12 @@ impl Ask {
             };
             let state = State {
                 tabs: vec![tab],
-                ..State::default()
+                ..State::beside()
             };
             return (state, launch);
         }
         launch.folder = Some(launch.folder.map_or(cwd.clone(), |f| cwd.join(f)));
-        (State::default(), launch)
+        (State::beside(), launch)
     }
 
     fn open(self, cx: &mut App) {

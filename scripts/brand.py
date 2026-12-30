@@ -4,10 +4,11 @@
 places and words are packaging/installers.json.
 
 Scute is skink's sister: skink's frame and colours (Tokyo Night ground, the teal-blue-violet edge), and inside it a
-prompt, `>_`, whose `>` is two scutes (the overlapping plates of a skink's skin), filled with the backdrop's own
-Bayer-dithered cloud field. Small icons are a drawing of their own: flat plates, no dither.
+prompt, `>_`, whose `>` is two scutes (the overlapping plates of a skink's skin), smooth, the upper one casting a tight
+shadow on the lower. One drawing for every size. Its colours are slots: `COOK` keeps them open, and the app fills them
+from the theme in use (crates/app/src/icon.rs).
 
-Needs fontTools and ImageMagick (with its rsvg delegate). Run it again after changing a number here; nothing it
+Needs fontTools, ImageMagick and librsvg's rsvg-convert. Run it again after changing a number here; nothing it
 writes is edited by hand.
 """
 import json, math, struct, subprocess
@@ -18,7 +19,7 @@ from fontTools.pens.transformPen import TransformPen
 
 ROOT = Path(__file__).resolve().parent.parent
 BRAND, ICONS = ROOT / "assets/brand", ROOT / "packaging/linux/icons"
-ID, NAME = "cc.skink.Scute", "scute"
+ID, NAME, COOK = "cc.skink.Scute", "scute", "scute-cook.svg"
 # skink's: its ground, the edge's stops (data/apps/skink.svg), and its pale ink.
 NIGHT, PALE = "#1A1B26", "#C0CAF5"
 STOPS = [(0, (0x73, 0xDA, 0xCA)), (.55, (0x7A, 0xA2, 0xF7)), (1, (0xBB, 0x9A, 0xF7))]
@@ -26,10 +27,12 @@ GROUND, INK = "#030A22", "#8CCBFF"  # the README picture's (two_way)
 # In a 256 box: the two plates (a segment and its half-width), the gap that shows which lies on top, the cursor.
 PLATES = [((70, 186), (150, 128), 27), ((70, 70), (150, 128), 27)]  # lower first, the upper overlaps it
 GAP, CURSOR = 8, (166, 180, 214, 202)
-EDGE, CELL, BANDS = 8, 6, 14  # frame stroke, dither cell, colour steps
-BAYER = [[0, 32, 8, 40, 2, 34, 10, 42], [48, 16, 56, 24, 50, 18, 58, 26], [12, 44, 4, 36, 14, 46, 6, 38],
-         [60, 28, 52, 20, 62, 30, 54, 22], [3, 35, 11, 43, 1, 33, 9, 41], [51, 19, 59, 27, 49, 17, 57, 25],
-         [15, 47, 7, 39, 13, 45, 5, 37], [63, 31, 55, 23, 61, 29, 53, 21]]
+EDGE = 4  # the frame's stroke
+# How deep the lower plate lies under the upper one: the ground over it, and the shadow's strength and reach.
+DEEP, SHADE, REACH = .24, .5, 20
+# The icon's slots: the ground from top to bottom, the plates' and the edge's three stops, the cursor.
+COLOURS = {"top": "#272A3F", "bottom": "#14151F", "first": "#73DACA", "second": "#7AA2F7", "third": "#BB9AF7",
+           "cursor": PALE}
 
 
 def pts(ps):
@@ -52,13 +55,6 @@ def capsule(a, b, r, grow=0.0, steps=24):
     return pts(arc(bx, by, t - math.pi / 2) + arc(ax, ay, t + math.pi / 2))
 
 
-def near(p, a, b):
-    (px, py), (ax, ay), (bx, by) = p, a, b
-    dx, dy = bx - ax, by - ay
-    k = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)))
-    return math.hypot(px - ax - k * dx, py - ay - k * dy)
-
-
 def colour(t):
     t = max(0.0, min(1.0, t))
     (t0, c0), (t1, c1) = next((STOPS[i], STOPS[i + 1]) for i in range(len(STOPS) - 1) if t <= STOPS[i + 1][0])
@@ -66,61 +62,51 @@ def colour(t):
     return "#" + "".join(f"{round(x + (y - x) * k):02X}" for x, y in zip(c0, c1))
 
 
-def cloud(x, y):
-    """The backdrop's field, in small: a warped sum of waves, 0..1."""
-    u, v = x / 256, y / 256
-    u, v = u + .18 * math.sin(5.1 * v + 1.3), v + .18 * math.sin(4.3 * u + .4)
-    return .5 + .25 * math.sin(6.3 * u + 2.1 * v) + .25 * math.sin(3.7 * v - 4.9 * u + 1.7)
+def fades(name, ends, stops):
+    """A gradient between two points of the 256 box; a stop is where, its colour and how solid it is."""
+    (x1, y1), (x2, y2) = ends
+    return (f'<linearGradient id="{name}" gradientUnits="userSpaceOnUse" x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}">'
+            + "".join(f'<stop offset="{t}" stop-color="{c}" stop-opacity="{o}"/>' for t, c, o in stops) + "</linearGradient>")
 
 
-def dither(density, wide=256, high=256, cell=CELL, span=512):
-    """Bayer cells where `density(x, y)` beats the threshold, one path per colour band along the diagonal, which runs
-    from teal to violet as x + y goes from 0 to `span`."""
-    bands = {}
-    for j in range(high // cell + 1):
-        for i in range(wide // cell + 1):
-            x, y = i * cell + cell / 2, j * cell + cell / 2
-            if density(x, y) > (BAYER[j % 8][i % 8] + .5) / 64:
-                band = min(BANDS - 1, round((x + y) / span * (BANDS - 1)))
-                bands.setdefault(band, []).append(f"M{i * cell} {j * cell}h{cell}v{cell}h-{cell}Z")
-    return "".join(f'<path fill="{colour(b / (BANDS - 1))}" d="{"".join(d)}"/>' for b, d in sorted(bands.items()))
-
-
-def mark(size, frame=True):
-    """The icon's drawing in a 256 box, as SVG; `frame` off gives the bare mark for the wordmark."""
-    small = size <= 64
-    edge = ('<linearGradient id="e" x1="0" y1="0" x2="1" y2="1">'
-            + "".join(f'<stop offset="{t}" stop-color="{colour(t)}"/>' for t, _ in STOPS) + "</linearGradient>")
-    out = f"<defs>{edge}</defs>"
+def art(frame=True):
+    """The icon in a 256 box, as SVG with its colours as `{slots}`; `frame` off gives the bare mark. Plain shapes and
+    gradients only, no filter or mask, so every system's own SVG reader draws it the same."""
+    lower, (a, b, r) = PLATES
+    # Straight away from the upper plate's lower edge: where its shadow falls.
+    (ax, ay), (bx, by) = a, b
+    long = math.hypot(bx - ax, by - ay)
+    away = (-(by - ay) / long, (bx - ax) / long)
+    edge = [((ax + bx) / 2 + away[0] * d, (ay + by) / 2 + away[1] * d) for d in (r, r + REACH)]
+    three = [(0, "{first}", 1), (.55, "{second}", 1), (1, "{third}", 1)]
+    out = "<defs>" + fades("plate", ((50, 44), (190, 214)), three) + fades(
+        "shade", edge, [(0, "#000000", SHADE), (.4, "#000000", SHADE * .3), (1, "#000000", 0)])
     if frame:
-        out += (f'<path d="{squircle()}" fill="{NIGHT}"/>'
-                f'<path d="{squircle(256 - EDGE, at=EDGE / 2)}" fill="none" stroke="url(#e)" stroke-width="{EDGE}"/>')
-    plates = PLATES
-    if small:
-        # Flat: the plates and their gap read at 16 px where cells would not.
-        for a, b, r in plates:
-            out += f'<path d="{capsule(a, b, r, GAP)}" fill="{NIGHT}"/><path d="{capsule(a, b, r + 3)}" fill="url(#e)"/>'
-    else:
-        inside = lambda p, k: near(p, plates[k][0], plates[k][1]) <= plates[k][2]
-        clear = lambda p: all(near(p, a, b) > r + GAP for a, b, r in plates)
-        if frame:
-            # The sheet's faint dots, kept off the plates.
-            out += f'<g opacity=".28">{dither(lambda x, y: .42 * cloud(x, y) * (clear((x, y)) and (x - 128) ** 2 + (y - 128) ** 2 < 104 ** 2))}</g>'
-        for k, (a, b, r) in enumerate(plates):
-            # Dense toward the tip, glassier at the root; the lower plate stops where the upper one's gap starts.
-            on = lambda x, y, k=k, a=a: (inside((x, y), k) and (k == 1 or near((x, y), *plates[1][:2]) > plates[1][2] + GAP)) * (
-                .5 + .55 * min(1.0, math.hypot(x - a[0], y - a[1]) / 90))
-            if k == 1:
-                out += f'<path d="{capsule(a, b, r, GAP)}" fill="{NIGHT}"/>'
-            out += dither(on) + f'<path d="{capsule(a, b, r)}" fill="none" stroke="url(#e)" stroke-width="5"/>'
+        out += (fades("edge", ((0, 0), (256, 256)), three)
+                + fades("ground", ((0, 0), (0, 256)), [(0, "{top}", 1), (1, "{bottom}", 1)]))
+    out += "</defs>"
+    if frame:
+        out += (f'<path d="{squircle()}" fill="url(#edge)"/>'
+                f'<path d="{squircle(256 - 2 * EDGE, at=EDGE)}" fill="url(#ground)"/>')
+    under = capsule(*lower)
     x0, y0, x1, y1 = CURSOR
-    out += f'<rect x="{x0}" y="{y0}" width="{x1 - x0}" height="{y1 - y0}" rx="{(y1 - y0) / 2}" fill="{PALE}"/>'
+    return out + (f'<path d="{under}" fill="url(#plate)"/><path d="{under}" fill="{{bottom}}" fill-opacity="{DEEP}"/>'
+                  f'<path d="{under}" fill="url(#shade)"/><path d="{capsule(a, b, r)}" fill="url(#plate)"/>'
+                  f'<rect x="{x0}" y="{y0}" width="{x1 - x0}" height="{y1 - y0}" rx="{(y1 - y0) / 2}" fill="{{cursor}}"/>')
+
+
+def mark(frame=True):
+    """The icon's drawing in the brand's own colours."""
+    out = art(frame)
+    for slot, c in COLOURS.items():
+        out = out.replace("{" + slot + "}", c)
     return out
 
 
 def svg(w, h, style, body):
+    style = f"<style>{style}{CALM}</style>" if style else ""
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}">'
-            f"<style>{style}{CALM}</style>{body}</svg>\n")
+            f"{style}{body}</svg>\n")
 
 
 CALM = "@media(prefers-reduced-motion:reduce){*{animation:none!important}}"
@@ -146,7 +132,8 @@ MAC = 824 / 1024
 def raster(out, view, wide, high, body, *how):
     """The part `view` of the SVG drawn `wide` by `high`, written as magick's `how` and the file name say."""
     page = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{view}" width="{wide}" height="{high}">{body}</svg>'
-    subprocess.run(["magick", "-background", "none", "svg:-", "-strip", *how, str(out)], input=page.encode(), check=True)
+    drawn = subprocess.run(["rsvg-convert"], input=page.encode(), stdout=subprocess.PIPE, check=True).stdout
+    subprocess.run(["magick", "png:-", "-strip", *how, str(out)], input=drawn, check=True)
 
 
 def png(path, size, body, fill=1.0):
@@ -157,7 +144,7 @@ def png(path, size, body, fill=1.0):
 
 def main():
     BRAND.mkdir(parents=True, exist_ok=True)
-    big = mark(256)
+    big = mark()
     (BRAND / f"{NAME}.svg").write_text(svg(256, 256, "", big))
     text, end = words(TEXT, "Scute", 284, 178, 150)
     (BRAND / f"{NAME}-wordmark.svg").write_text(
@@ -172,11 +159,12 @@ def main():
         f'<rect x="{x0}" y="{y0}" width="{x1 - x0}" height="{y1 - y0}" rx="{(y1 - y0) / 2}"/></g>')))
     two_way()
     (ICONS / f"{ID}.svg").write_text(svg(256, 256, "", big))
+    (BRAND / COOK).write_text(svg(256, 256, "", art()))
     shots = {}
     for s in (16, 24, 32, 48, 64, 128, 256, 512, 1024):
         out = ICONS / f"{s}x{s}" / f"{ID}.png" if s < 1024 else BRAND / "icon-1024.png"
         out.parent.mkdir(parents=True, exist_ok=True)
-        png(out, s, mark(s))
+        png(out, s, big)
         shots[s] = out
     subprocess.run(["magick", *[str(shots[s]) for s in (16, 24, 32, 48, 64, 256)], str(ROOT / f"packaging/{NAME}.ico")],
                    check=True)
@@ -184,7 +172,7 @@ def main():
     mac = {}
     for _, s in kinds:
         mac[s] = BRAND / f".mac-{s}.png"
-        png(mac[s], s, mark(round(s * MAC)), MAC)
+        png(mac[s], s, big, MAC)
     parts = b"".join(k + struct.pack(">I", 8 + len(d)) + d for k, d in ((k, mac[s].read_bytes()) for k, s in kinds))
     for f in mac.values():
         f.unlink()
@@ -205,11 +193,17 @@ def both_ways(hexed):
                 if luminance(c) <= .183)
 
 
-def ground(wide, high, density, span):
-    """Night with the backdrop's field on it, in cells that land on whole pixels at every quarter of a scale."""
-    f = TABLE["field"]
-    return (f'<rect width="{wide}" height="{high}" fill="{NIGHT}"/>'
-            f'<g opacity="{f["opacity"]}">{dither(density, wide, high, f["cell"], span)}</g>')
+def ground(wide, high):
+    """The icon's ground, with a soft light of the edge's first and last colours in two corners."""
+    f, c = TABLE["glow"], COLOURS
+    light = lambda name, x, y, of: (
+        f'<radialGradient id="{name}" gradientUnits="userSpaceOnUse" cx="{x}" cy="{y}" r="{f["reach"] * max(wide, high):.1f}">'
+        f'<stop offset="0" stop-color="{of}" stop-opacity="{f["opacity"]}"/><stop offset="1" stop-color="{of}" stop-opacity="0"/>'
+        f'</radialGradient>')
+    fill = lambda name: f'<rect width="{wide}" height="{high}" fill="url(#{name})"/>'
+    return (f'<defs>{fades("sheet", ((0, 0), (0, high)), [(0, c["top"], 1), (1, c["bottom"], 1)])}'
+            f'{light("dawn", 0, 0, c["first"])}{light("dusk", wide, high, c["third"])}</defs>'
+            + fill("sheet") + fill("dawn") + fill("dusk"))
 
 
 def placed(x, y, size, body):
@@ -217,12 +211,11 @@ def placed(x, y, size, body):
 
 
 def dmg_picture():
-    """The dmg window's ground: the field, thin where the icons are, a plate under each name, and the arrow."""
+    """The dmg window's ground, a plate under each name, and the arrow."""
     d = TABLE["dmg"]
-    (wide, high), (w, h) = d["picture"], d["window"]
+    (wide, high), (w, _) = d["picture"], d["window"]
     label, arrow = d["label"], d["arrow"]
-    away = lambda x, y: min(1.0, max(0.0, math.hypot((x - w / 2) / (w * .52), (y - arrow["y"]) / (h * .5)) - .72))
-    body = ground(wide, high, lambda x, y: .85 * cloud(x * .8, y * .8) * away(x, y), w + h)
+    body = ground(wide, high)
     lw, lh = label["size"]
     for x, y in (d["icons"][name] for name in label["names"]):
         body += (f'<rect x="{x - lw / 2}" y="{y + label["drop"] - lh / 2}" width="{lw}" height="{lh}" rx="{lh / 2}"'
@@ -233,12 +226,8 @@ def dmg_picture():
 
 
 def side(wide, high, mark_at):
-    """The band beside the setup's and the msi's words: the bare mark on the same cells as the field around it."""
-    x0, y0, size = mark_at
-    k = size / 256
-    clear = lambda x, y: all(near(((x - x0) / k, (y - y0) / k), a, b) > r + GAP * 2 for a, b, r in PLATES)
-    field = lambda x, y: cloud(x, y) * clear(x, y) * min(1.0, abs(y - high / 2) / (high / 2)) * (1 - x / wide)
-    return ground(wide, high, field, wide + high) + placed(x0, y0, size, mark(256, frame=False))
+    """The band beside the setup's and the msi's words: the bare mark on the ground."""
+    return ground(wide, high) + placed(*mark_at, mark(frame=False))
 
 
 def msi_picture(part):
@@ -247,7 +236,7 @@ def msi_picture(part):
     (wide, high), band = m[part]["size"], m[part]["side"]
     drawn = {"dialog": lambda: side(band, high, m[part]["mark"]),
              "banner": lambda: f'<rect x="{wide - band}" width="{band}" height="{high}" fill="{NIGHT}"/>'
-                               + placed(*m[part]["mark"], mark(64, frame=False))}[part]()
+                               + placed(*m[part]["mark"], mark(frame=False))}[part]()
     return f'<rect width="{wide}" height="{high}" fill="{m["paper"]}"/>{drawn}'
 
 
@@ -266,12 +255,11 @@ def installers():
     subprocess.run(["magick", *map(str, pages), "-compress", "LZW", str(mac / "background.tiff")], check=True)
     for p in pages:
         p.unlink()
-    bmp = ("-alpha", "off", "-colors", "256", "+dither", "-type", "palette", "-compress", "none")
     s = TABLE["setup"]
     wide, high = s["side"]
     for scale in s["scales"]:
         raster(f"BMP3:{windows}/side-{round(scale * 100)}.bmp", f"0 0 {wide} {high}", round(wide * scale),
-               round(high * scale), side(wide, high, s["mark"]), *bmp)
+               round(high * scale), side(wide, high, s["mark"]), "-alpha", "off", "-type", "truecolor")
     m = TABLE["msi"]
     for part in ("dialog", "banner"):
         wide, high = m[part]["size"]

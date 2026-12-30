@@ -1,7 +1,7 @@
 {
   "about": "Every size, place, colour and word of the dmg, the Windows setup and the msi. Sizes are pixels at 100 %. scripts/brand.py draws the pictures from it and writes packaging/windows/setup.nsh; packaging/mac/dmg.py lays the dmg's window out from it. Change a number here, run scripts/brand.py, look at scripts/installer-mocks.py.",
   "colours": { "ground": "#1A1B26", "ink": "#C0CAF5", "dim": "#8C95BF", "link": "#7AA2F7", "bar": "#7AA2F7", "track": "#2C2F45" },
-  "field": { "cell": 4, "opacity": 0.5 },
+  "glow": { "reach": 0.7, "opacity": 0.22 },
   "dmg": {
     "window": [660, 420], "titlebar": 28, "position": [240, 160], "picture": [960, 640], "scales": [1, 2],
     "icon": 128, "text": 13,

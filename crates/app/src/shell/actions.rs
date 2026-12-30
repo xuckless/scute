@@ -263,7 +263,7 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
         cx.notify()
     }),
     ("newWindow", "New window", "window", |_, _, cx| {
-        window_for(State::default(), None, cx)
+        window_for(State::beside(), None, cx)
     }),
     (
         "moveToWindow",

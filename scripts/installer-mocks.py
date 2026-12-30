@@ -59,7 +59,7 @@ def dmg(scale):
         half = d["icon"] / 2
         (ax, ay), (fx, fy) = (d["icons"][n] for n in d["label"]["names"])
         art = d["icon"] * brand.MAC
-        body += brand.placed(ax - art / 2, bar + ay - art / 2, art, brand.mark(256))
+        body += brand.placed(ax - art / 2, bar + ay - art / 2, art, brand.mark())
         body += (f'<path d="M{fx - 54} {bar + fy - 36}q0-8 8-8h26l10 10h56q8 0 8 8v62q0 8-8 8h-92q-8 0-8-8z" fill="#4FA8E8"/>'
                  f'<path d="M{fx - 54} {bar + fy - 18}h108v54q0 8-8 8h-92q-8 0-8-8z" fill="#74C0F4"/>')
         for x, y, name in ((ax, ay, "Scute"), (fx, fy, "Applications")):

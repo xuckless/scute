@@ -12,7 +12,7 @@ use crate::look::hsla;
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
     AnyElement, AnyView, App, Context, CornerShape, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Size, StatefulInteractiveElement, Styled, div, px, svg,
+    ParentElement, SharedString, Size, StatefulInteractiveElement, Styled, div, px,
 };
 use parallax::icons::icon;
 use parallax::motion::curves::Cubic;
@@ -301,12 +301,7 @@ impl Settings {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(
-                        svg()
-                            .data(crate::update::MARK)
-                            .size(look.g(ui.mark))
-                            .text_color(hsla(look.roles.accent)),
-                    )
+                    .child(crate::icon::shown(cx).size(look.g(ui.mark)))
                     .into_any_element(),
             ],
             Body::Looks { rows } => vec![

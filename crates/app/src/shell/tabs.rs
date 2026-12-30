@@ -1105,7 +1105,7 @@ impl Scute {
             followed: followed.into_iter().collect(),
             show,
         };
-        super::window_for(State::default(), Some(moved), cx);
+        super::window_for(State::beside(), Some(moved), cx);
     }
 
     /// Opens a new tab on the Rex block `at`, or a new session in `folder`.
