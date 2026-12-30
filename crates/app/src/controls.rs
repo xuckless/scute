@@ -270,7 +270,7 @@ pub fn toggle(
 pub fn glyph(
     id: impl Into<ElementId>,
     look: &Look,
-    name: &'static str,
+    name: impl Into<SharedString>,
     label: impl Into<SharedString>,
     press: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {

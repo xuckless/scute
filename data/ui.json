@@ -51,7 +51,7 @@
       "granted": "On", "asking": "Waiting for System Settings", "untold": "macOS doesn't say",
       "ask": "Turn on", "again": "Show it again", "drag": "Drag {app} into the list above, then turn it on there.", "leave": "Not now"}},
   "settings": {"ring": 0.5, "line": 5, "code": 60,
-    "welcome": {"share": 0.86, "most": 220, "least": 116, "words": 58, "gutter": 8, "margin": 4, "radius": 7, "pad": 3, "side": 8, "bar": 9, "mark": 40, "title": 6, "gap": 4, "themes": 62, "rise": 2, "line": 7.5, "stain": 0.2, "body": 0.3, "flat": 0.012},
+    "welcome": {"share": 0.86, "most": 220, "least": 116, "words": 58, "gutter": 8, "held": 100, "margin": 4, "radius": 7, "pad": 3, "side": 8, "bar": 9, "mark": 40, "title": 6, "gap": 4, "themes": 62, "practice": 42, "rise": 2, "line": 7.5, "stain": 0.2, "body": 0.3, "flat": 0.012},
     "row": {"height": 11, "pad": 3, "gap": 4, "radius": 2.25, "hover": 0.05, "name": 49, "nameTight": 30, "nameLong": 88},
     "welcomeRow": {"height": 10, "pad": 3, "gap": 4, "radius": 2.25, "hover": 0.04, "name": 34, "nameTight": 30, "nameLong": 92},
     "rail": {"width": 54, "pad": [3, 2, 2, 3], "row": 8, "inset": 2.5, "radius": 2.25, "gap": 0.5, "head": [4, 1.5]},

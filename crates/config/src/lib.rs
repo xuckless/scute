@@ -684,6 +684,8 @@ pub struct WelcomeUi {
     /// How wide a step's words run beside what it holds, and between the two.
     pub words: f32,
     pub gutter: f32,
+    /// The least room what it holds needs there; with less, the words go over it.
+    pub held: f32,
     /// What the window keeps free around it.
     pub margin: f32,
     pub radius: f32,
@@ -699,6 +701,8 @@ pub struct WelcomeUi {
     pub gap: f32,
     /// The themes' cards: how much of them shows.
     pub themes: f32,
+    /// How tall the stage is where something new is tried.
+    pub practice: f32,
     /// How far a step rises as it comes in.
     pub rise: f32,
     /// The title's line, for one that takes two.

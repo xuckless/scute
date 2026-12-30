@@ -115,6 +115,19 @@ window code, so it also runs on the hosts you log in to.
 Click the split and it takes the keyboard: space plays a film, the arrows skip, a page gets all you type. Escape gives
 the keys back to the terminal (in a page, `releaseKeys`). [Keys](#keys) has them all.
 
+### Agents
+
+AI agents can use `scee` too: it shows the thing beside the terminal they sit in. In Rex they can also talk to each
+other, here and on machines you reach over ssh:
+
+```sh
+scee --agents                                   # who is running, where, and what they are doing
+scee --tell work@studio "text" --with file.log  # sends it, waits, prints the answer
+```
+
+The other side needs only Rex. A message says that it comes from an agent, not from you. "Scute skill", under Shell and
+Rex in the settings, tells Claude Code, Codex and OpenCode about all of this, and takes it back at one press.
+
 ## Your shell
 
 Scute marks prompts (OSC 133) for zsh, bash, fish and nushell through its own startup files, and never edits your
@@ -296,6 +309,10 @@ Scute uses Rex, the terminal session server, when it is running (`rex server sta
 `unix:///run/user/$UID/rex/server.sock`. Without Rex, or when it
 can't be reached, the shell runs in a local PTY behind the same interface, and everything else works the same. Set
 `REX_SERVER` to use another socket.
+
+The sessions menu also lists the machines saved in your ssh config. Pick one: its Rex sessions join the menu, or, without
+Rex there, a shell opens over ssh. To use this computer's terminals from an iPhone or iPad with the Rex app, press "Pair a
+device" under Shell and Rex in the settings, scan the code and check the number.
 
 ## Command line
 

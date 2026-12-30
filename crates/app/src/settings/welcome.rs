@@ -12,7 +12,7 @@ use crate::look::hsla;
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
     AnyElement, AnyView, App, Context, CornerShape, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Size, StatefulInteractiveElement, Styled, div, px,
+    ParentElement, Pixels, SharedString, Size, StatefulInteractiveElement, Styled, div, px,
 };
 use parallax::icons::icon;
 use parallax::motion::curves::Cubic;
@@ -52,7 +52,7 @@ impl Settings {
         let Size { width, height } = size(window, least).map(px);
         let body = (self.tour.steps.iter())
             .find(|s| s.id == *id)
-            .map(|step| self.shown(step, shape, walked, tip, cx));
+            .map(|step| self.shown(step, width, walked, tip, cx));
         let panel = div()
             .w(width)
             .h(height)
@@ -191,7 +191,7 @@ impl Settings {
     fn shown(
         &self,
         step: &Step,
-        shape: Rail,
+        panel: Pixels,
         walked: &Rc<Walked>,
         tip: impl Fn(String, &mut App) -> AnyView + Clone + 'static,
         cx: &mut Context<Self>,
@@ -230,10 +230,12 @@ impl Settings {
         div()
             .size_full()
             .flex()
-            .map(|d| match shape {
-                Rail::Named => d.flex_row().gap(g(ui.gutter)).child(words.w(g(ui.words))),
-                Rail::Icons | Rail::Top => d.flex_col().gap(g(ui.gap)).child(words),
-            })
+            .map(
+                |d| match panel >= g(ui.words + ui.gutter + ui.held + ui.side * 2.) {
+                    true => d.flex_row().gap(g(ui.gutter)).child(words.w(g(ui.words))),
+                    false => d.flex_col().gap(g(ui.gap)).child(words),
+                },
+            )
             .child(held)
             .animate(SharedString::from(format!("step {}", step.id)))
             .fade_in()
@@ -316,6 +318,14 @@ impl Settings {
                 card(self.rows_at(rows, walked, cx)),
             ],
             Body::Rows { rows } => vec![card(self.rows_at(rows, walked, cx))],
+            Body::Practice {
+                trial,
+                sheets,
+                rows,
+            } => vec![
+                self.stage(trial, sheets, cx),
+                card(self.rows_at(rows, walked, cx)),
+            ],
             Body::Notes { notes } => vec![card(notes.iter().map(|n| self.told(n)).collect())],
             Body::Tools { tools } => {
                 vec![card(recommendations(
@@ -405,6 +415,19 @@ mod tests {
                         assert!(paths.contains(path), "{}: no setting {path}", step.id)
                     }
                 }
+                Body::Practice { sheets, rows, .. } => {
+                    for path in rows {
+                        assert!(paths.contains(path), "{}: no setting {path}", step.id)
+                    }
+                    for sheet in sheets {
+                        assert!(
+                            icons["draw"].get(&sheet.icon).is_some(),
+                            "{}: no icon {}",
+                            step.id,
+                            sheet.icon
+                        )
+                    }
+                }
                 Body::Tools { tools } => {
                     for tool in tools {
                         assert!(
@@ -442,18 +465,20 @@ mod tests {
         for (who, got, want) in table {
             assert_eq!(got, want, "{who}");
         }
-        let all = ["new", "looks", "motion", "rex", "access"];
+        let all = [
+            "looks", "tabs", "links", "machines", "agents", "rex", "access",
+        ];
         let table: [(&str, Vec<String>, &[&str]); 4] = [
             ("updated, no Rex", updater("", false, true), &all),
             (
                 "updated, Rex",
                 updater("", true, true),
-                &["new", "looks", "motion", "access"],
+                &["looks", "tabs", "links", "machines", "agents", "access"],
             ),
             (
                 "updated, not a Mac",
                 updater("", false, false),
-                &["new", "looks", "motion", "rex"],
+                &["looks", "tabs", "links", "machines", "agents", "rex"],
             ),
             ("has read it", updater(welcome.newest(), false, true), &[]),
         ];

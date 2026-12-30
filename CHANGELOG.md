@@ -5,6 +5,8 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-30
+
 ### Changed
 
 - Close pane is on Cmd+Option+W (Ctrl+Shift+Alt+W elsewhere), no longer on Backspace, and Delete this session has no
@@ -65,7 +67,8 @@ and the project follows [Semantic Versioning](https://semver.org/).
 - Hold a dragged tab over another one and let go: the two become one tab, side by side.
 - Right-click a folder and choose Open in Scute, in the Mac's Finder, the Windows Explorer, KDE's Dolphin and GNOME's
   Files (which needs nautilus-python). On a Mac you can also drop a folder on the Dock icon.
-- After an update a few pages say what is new and let you try it: themes and glass, how much moves, Rex where you have none.
+- After an update a few short pages let you try what is new right there: wear a theme, hold one tab onto another, open a
+  link beside the terminal, and set up Rex where you have none.
   What's new, in Help, the command menu and Updates and about, shows them again. New people get the whole welcome.
 - Motion, under Layout and motion: Off, Calm or Lively, how fast, and where a new pane grows from. It is Off where your
   system asks for less motion, until you choose.
@@ -100,6 +103,9 @@ and the project follows [Semantic Versioning](https://semver.org/).
 - `scee` run by an AI agent shows the thing beside its terminal. Before, it ended up in the agent's own notes. An agent's
   state shows in its tab again too.
 - An empty `REX_SERVER` counts as none.
+- Mac: a window with many tabs comes back with all of them. Some were lost, as macOS refuses terminals made at once.
+- Tabs down the side keep their height however many there are, and scroll, where they shrank to fit.
+- Mac: in full screen the bar starts at the window's edge, not after room for buttons that aren't there.
 - A split's pane without the keys keeps the same glass as the other: only its text dims.
 - A new pane no longer starts with a stray `%` in zsh.
 - The welcome shows in the first window only, not again in each new one.

@@ -187,7 +187,13 @@ impl Scute {
             Side::Top => self.tabs_view(window, cx),
             Side::Left | Side::Right => Vec::new(),
         };
-        self.bar(&mut tabs, cx).into_any_element()
+        let from = crate::chrome::bar_start(&self.look.ui.window.lights, &self.look.ui.bar, window);
+        let bar = self.bar(&mut tabs, cx);
+        div()
+            .relative()
+            .size_full()
+            .child(bar.absolute().inset_0().left(from).w_auto())
+            .into_any_element()
     }
 
     /// The body's part: down the side the tabs, the sheets, and what hangs over the window.
@@ -473,7 +479,9 @@ impl Scute {
                     .h(g(tb.height))
                     .translate_x(offset)
             })
-            .when(!top, |d| d.h(g(tb.side_height)).translate_y(offset))
+            .when(!top, |d| {
+                d.flex_none().h(g(tb.side_height)).translate_y(offset)
+            })
             .opacity(if gone { 0. } else { 1. })
             .child(tab)
             .transition(Props::TRANSLATE | Props::OPACITY, self.tab_motion(tid, cx))

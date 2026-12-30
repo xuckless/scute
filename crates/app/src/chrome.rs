@@ -95,6 +95,15 @@ pub fn lights_room(lights: &Lights, bar: &Bar) -> Pixels {
 /// beside it, so there the button only stays lit and the page has a cross in its corner.
 pub const BAR_CROSS: bool = cfg!(target_os = "macos");
 
+/// Where our bar starts, from where the Scaffold puts it: past the traffic lights, and in full screen, where macOS takes
+/// them away, back at the bar's own inset.
+pub fn bar_start(lights: &Lights, bar: &Bar, window: &Window) -> Pixels {
+    match cfg!(target_os = "macos") && window.is_fullscreen() {
+        true => px(bar.inset) - lights_room(lights, bar),
+        false => px(0.),
+    }
+}
+
 /// The room our bar leaves at its end. Elsewhere the window buttons follow it; on macOS they are at the start, and
 /// the last button would touch the window's edge, so the bar pads itself by its inset.
 pub fn bar_end(bar: &Bar) -> Pixels {

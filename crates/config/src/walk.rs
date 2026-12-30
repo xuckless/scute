@@ -406,6 +406,12 @@ pub enum Body {
     Looks { rows: Vec<String> },
     /// These settings' rows alone.
     Rows { rows: Vec<String> },
+    /// Something new to try on a small stage, then these settings' rows.
+    Practice {
+        trial: Trial,
+        sheets: [Sheet; 2],
+        rows: Vec<String>,
+    },
     /// What is new, line by line.
     Notes { notes: Vec<Note> },
     /// These Recommendations, by tool name.
@@ -418,6 +424,24 @@ pub enum Body {
     Permission,
     /// Your choices.
     Choices,
+}
+
+/// What a person tries on the welcome's stage.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Trial {
+    /// The second sheet's tab, dragged onto the first's.
+    Tabs,
+    /// This web address, pressed in the first sheet: the second opens beside it.
+    Link(String),
+}
+
+/// A small terminal on that stage, and its tab.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Sheet {
+    pub name: String,
+    pub icon: String,
+    pub lines: Picture,
 }
 
 /// Choices that belong together, under one switch.
