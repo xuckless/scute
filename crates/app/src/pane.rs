@@ -19,7 +19,7 @@ use crate::drop::Put;
 use crate::field::{Field, FieldEvent};
 use crate::find::Find;
 use crate::grid::paint;
-use crate::inlay::{Effect, Shown, Stands};
+use crate::inlay::{Asked, Effect, Shown, Source, Stands, source};
 use crate::look::{Look, caps, pressed, to_vt};
 use crate::menu::{Place, Row};
 use crate::metrics::{Face, Metrics};

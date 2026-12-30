@@ -1,5 +1,5 @@
 //! A tab dragged by the pointer. Along its row the others slide aside to make room for it; over a pane of the tab on
-//! show it lands beside that pane, as a split; far from the tabs (or out of the window) it leaves for a window of its
+//! show it lands beside that pane, as a split; held over the middle of another tab it joins that one, side by side; far from the tabs (or out of the window) it leaves for a window of its
 //! own. Nothing changes until it is let go: the row only looks moved, and the tab eases into its place on landing.
 
 use super::{Axis, Drag, End, Scute, Spot};
@@ -7,6 +7,7 @@ use parallax::gpui::{
     Context, DispatchPhase, EntityId, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent,
     Pixels, Point, Styled, Window, canvas,
 };
+use std::time::{Duration, Instant};
 
 /// Where a dragged tab goes if it is let go now.
 #[derive(Clone, Debug, PartialEq)]
@@ -15,6 +16,14 @@ pub(super) enum Aim<P> {
     Held,
     /// Into the row, at this place.
     Row(usize),
+    /// Into the row too, but over the middle of the tab at place `on` since then: resting there, it joins it.
+    Over {
+        place: usize,
+        on: usize,
+        since: Instant,
+    },
+    /// Into the tab at this place of the row, side by side with what it shows.
+    Onto(usize),
     /// Beside this pane of the tab on show, on this edge of it.
     Beside(P, Edge),
     /// Far from the tabs: a window of its own.
@@ -73,7 +82,20 @@ impl TabDrag {
     pub(super) fn beside(&self, pane: EntityId) -> Option<Edge> {
         match self.aim {
             Aim::Beside(p, edge) if p == pane => Some(edge),
-            Aim::Beside(..) | Aim::Held | Aim::Row(_) | Aim::Away => None,
+            Aim::Beside(..)
+            | Aim::Held
+            | Aim::Row(_)
+            | Aim::Over { .. }
+            | Aim::Onto(_)
+            | Aim::Away => None,
+        }
+    }
+
+    /// The tab it would join, by its `Tab::id`.
+    pub(super) fn onto(&self) -> Option<u64> {
+        match self.aim {
+            Aim::Onto(on) => self.row.get(on).copied(),
+            Aim::Held | Aim::Row(_) | Aim::Over { .. } | Aim::Beside(..) | Aim::Away => None,
         }
     }
 }
@@ -87,6 +109,10 @@ pub(super) struct Reach<'a, P> {
     pub start: f32,
     pub far: Option<f32>,
     pub window: [f32; 2],
+    /// How much of a tab, around its middle, takes another, and how long the pointer rests there first; none when tabs
+    /// don't join.
+    pub onto: Option<(f32, Duration)>,
+    pub now: Instant,
 }
 
 /// Where the tab pressed at `press`, its place in the row `from`, would land with the pointer at `at`. Once it has
@@ -138,7 +164,40 @@ pub(super) fn aim<P: Clone>(
     let before = (rests.iter().enumerate())
         .filter(|(j, b)| *j != from && mid(b) < own)
         .count();
-    Aim::Row(before)
+    // Over a tab as it is drawn now: past its middle it has slid away to make room, and the row takes the dragged one.
+    let on = r.onto.and_then(|(share, rest)| {
+        let on = (rests.iter().enumerate()).position(|(j, b)| {
+            let mut b = *b;
+            match shown(j, from, &Aim::<P>::Row(before), 0., rests, a) {
+                Shown::Slid(by) => b[a] += by,
+                Shown::Still | Shown::Lifted(_) | Shown::Gone => {}
+            }
+            j != from && inside(b) && (at[a] - mid(&b)).abs() <= b[a + 2] * share / 2.
+        })?;
+        Some((on, rest))
+    });
+    match (on, was) {
+        (None, _) => Aim::Row(before),
+        (Some((on, _)), Aim::Onto(was)) if on == *was => Aim::Onto(on),
+        (Some((on, rest)), Aim::Over { on: was, since, .. }) if on == *was => {
+            match r.now.duration_since(*since) >= rest {
+                true => Aim::Onto(on),
+                false => Aim::Over {
+                    place: before,
+                    on,
+                    since: *since,
+                },
+            }
+        }
+        (
+            Some((on, _)),
+            Aim::Held | Aim::Row(_) | Aim::Over { .. } | Aim::Onto(_) | Aim::Beside(..) | Aim::Away,
+        ) => Aim::Over {
+            place: before,
+            on,
+            since: r.now,
+        },
+    }
 }
 
 /// What a tab in the row does while one is dragged: where it is drawn from its place (along the row), and whether it
@@ -172,15 +231,20 @@ pub(super) fn shown<P>(
     let (first, last) = (place(0), place(rests.len().saturating_sub(1)));
     match (i == from, aim) {
         (true, Aim::Held) => Shown::Still,
-        (true, Aim::Row(_)) => Shown::Lifted(moved.clamp(
+        (true, Aim::Row(_) | Aim::Over { .. }) => Shown::Lifted(moved.clamp(
             first.0 - start,
             (last.0 + last.1 - start - size).max(first.0 - start),
         )),
-        (true, Aim::Beside(..) | Aim::Away) => Shown::Gone,
-        (false, Aim::Held) => Shown::Still,
-        (false, Aim::Row(to)) if from < i && i <= *to => Shown::Slid(-step),
-        (false, Aim::Row(to)) if *to <= i && i < from => Shown::Slid(step),
-        (false, Aim::Row(_)) => Shown::Still,
+        (true, Aim::Onto(_) | Aim::Beside(..) | Aim::Away) => Shown::Gone,
+        // The one it would join stands where it is pointed at.
+        (false, Aim::Held | Aim::Onto(_)) => Shown::Still,
+        (false, Aim::Row(to) | Aim::Over { place: to, .. }) if from < i && i <= *to => {
+            Shown::Slid(-step)
+        }
+        (false, Aim::Row(to) | Aim::Over { place: to, .. }) if *to <= i && i < from => {
+            Shown::Slid(step)
+        }
+        (false, Aim::Row(_) | Aim::Over { .. }) => Shown::Still,
         // It left the row: the ones after it close the gap.
         (false, Aim::Beside(..) | Aim::Away) if i > from => Shown::Slid(-step),
         (false, Aim::Beside(..) | Aim::Away) => Shown::Still,
@@ -246,6 +310,11 @@ impl Scute {
         if ev.pressed_button != Some(MouseButton::Left) {
             return self.tab_let_go(window, cx);
         }
+        self.aim_tab([ev.position.x.into(), ev.position.y.into()], window, cx)
+    }
+
+    /// Where the dragged tab would land with the pointer at `at`, now; asked again once it has rested over a tab.
+    fn aim_tab(&mut self, at: [f32; 2], window: &mut Window, cx: &mut Context<Self>) {
         self.drop_stale_drag();
         let Some(Drag::Tab(d)) = &self.drag else {
             return;
@@ -274,9 +343,27 @@ impl Scute {
                 let size = window.viewport_size();
                 [size.width.into(), size.height.into()]
             },
+            onto: (tb.drop_split).then_some((tb.join_middle, Duration::from_millis(tb.join_ms))),
+            now: Instant::now(),
         };
-        let at = [ev.position.x.into(), ev.position.y.into()];
         let next = aim(&d.aim, (d.from, d.press, at), &d.rests, &reach);
+        // A pointer at rest says nothing: the time does. One that has moved on meanwhile has another `since`.
+        if let Aim::Over { since, .. } = next
+            && since == reach.now
+        {
+            let rest = Duration::from_millis(tb.join_ms);
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(rest).await;
+                let _ = this.update_in(cx, |s, window, cx| {
+                    if let Some(Drag::Tab(d)) = &s.drag
+                        && matches!(d.aim, Aim::Over { since: now, .. } if now == since)
+                    {
+                        s.aim_tab(d.at, window, cx)
+                    }
+                });
+            })
+            .detach();
+        }
         if let Some(Drag::Tab(d)) = &mut self.drag {
             (d.at, d.aim) = (at, next);
         }
@@ -293,7 +380,7 @@ impl Scute {
         let along = self.along();
         match d.aim {
             Aim::Held => {}
-            Aim::Row(to) => {
+            Aim::Row(to) | Aim::Over { place: to, .. } => {
                 let moved = d.at[along] - d.press[along];
                 let Shown::Lifted(moved) = shown(
                     d.from,
@@ -318,6 +405,14 @@ impl Scute {
                 });
             }
             Aim::Beside(pane, edge) => self.land_beside(d.from, pane, edge, window, cx),
+            Aim::Onto(on) => {
+                // The tab it joins comes to the front first, so it lands there as it would beside a pane on show.
+                self.select(on, window, cx);
+                let beside = (self.tabs.get(on)).map(|t| t.focused.entity_id());
+                if let Some(pane) = beside {
+                    self.land_beside(d.from, pane, Edge::Right, window, cx)
+                }
+            }
             Aim::Away => self.move_to_window(d.from, window, cx),
         }
         self.save(window, cx);
@@ -409,6 +504,8 @@ mod tests {
             start: 4.,
             far: Some(48.),
             window: [700., 500.],
+            onto: None,
+            now: Instant::now(),
         };
         // (what, was, from, pointer, want); every press at the middle of tab 0 (50, 15) unless said.
         let rows: &[(&str, Aim<u8>, usize, [f32; 2], Aim<u8>)] = &[
@@ -522,6 +619,98 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_resting_over_another_joins_it() {
+        let (then, rest) = (Instant::now(), Duration::from_millis(400));
+        let over = |place, on, since| Aim::<u8>::Over { place, on, since };
+        let (soon, late) = (then + rest / 2, then + rest);
+        // (what, was, pointer, now, want): tab 0 dragged from its middle, half of each tab taking it.
+        let rows = [
+            (
+                "it comes over a tab",
+                Aim::Row(0),
+                [140., 15.],
+                then,
+                over(0, 1, then),
+            ),
+            (
+                "not there long enough",
+                over(0, 1, then),
+                [150., 15.],
+                soon,
+                over(0, 1, then),
+            ),
+            (
+                "long enough",
+                over(0, 1, then),
+                [150., 15.],
+                late,
+                Aim::Onto(1),
+            ),
+            (
+                "it stays while it is there",
+                Aim::Onto(1),
+                [140., 15.],
+                late,
+                Aim::Onto(1),
+            ),
+            (
+                "past its middle the row takes it",
+                over(0, 1, then),
+                [165., 15.],
+                late,
+                Aim::Row(1),
+            ),
+            (
+                "from one it would join too",
+                Aim::Onto(1),
+                [165., 15.],
+                late,
+                Aim::Row(1),
+            ),
+            (
+                "on to the next tab: anew",
+                Aim::Onto(1),
+                [260., 15.],
+                late,
+                over(1, 2, late),
+            ),
+            (
+                "over a tab's edge it is the row's",
+                Aim::Onto(1),
+                [115., 15.],
+                late,
+                Aim::Row(0),
+            ),
+            (
+                "down to a pane",
+                Aim::Onto(1),
+                [40., 250.],
+                late,
+                Aim::Beside(7, Edge::Left),
+            ),
+            (
+                "over its own place",
+                Aim::Row(0),
+                [60., 15.],
+                late,
+                Aim::Row(0),
+            ),
+        ];
+        for (what, was, at, now, want) in rows {
+            let reach = Reach {
+                along: 0,
+                panes: &PANE,
+                start: 4.,
+                far: Some(48.),
+                window: [700., 500.],
+                onto: Some((0.5, rest)),
+                now,
+            };
+            assert_eq!(aim(&was, (0, [50., 15.], at), &ROW, &reach), want, "{what}");
+        }
+    }
+
+    #[test]
     fn the_row_makes_room_and_the_tab_lands_in_it() {
         // (what, tab, from, aim, moved, want)
         let rows: &[(&str, usize, usize, Aim<u8>, f32, Shown)] = &[
@@ -599,6 +788,22 @@ mod tests {
                 Shown::Gone,
             ),
             ("away it is gone", 1, 1, Aim::Away, 0., Shown::Gone),
+            (
+                "joining a tab it is gone",
+                0,
+                0,
+                Aim::Onto(1),
+                90.,
+                Shown::Gone,
+            ),
+            (
+                "the one it joins stays",
+                1,
+                0,
+                Aim::Onto(1),
+                90.,
+                Shown::Still,
+            ),
             (
                 "the ones after close the gap",
                 2,

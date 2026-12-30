@@ -7,6 +7,9 @@ use super::*;
 pub(super) enum Mouse {
     /// No button of ours is down; the link under the pointer, if one underlines.
     Idle(Option<Link>),
+    /// Left went down on this web address, in this cell, and a release there opens it: the pointer has not left the
+    /// cell by more than one, which would make it a selection.
+    OnLink { to: String, cell: (u16, u16) },
     /// This button went down over the grid and isn't up yet: its moves and its release are ours, wherever they
     /// land. Another button meanwhile is not heard.
     Pressed(Press),
@@ -19,7 +22,7 @@ impl Mouse {
     pub(super) fn grid_moved(&mut self) {
         match self {
             Mouse::Idle(link) => *link = None,
-            Mouse::Pressed(_) | Mouse::Bar => {}
+            Mouse::OnLink { .. } | Mouse::Pressed(_) | Mouse::Bar => {}
         }
     }
 
@@ -31,6 +34,13 @@ impl Mouse {
             // One button at a time: a second one while the first is held, or while the bar is, is not heard.
             (Pointer::Down(_), Mouse::Pressed(q)) => (Mouse::Pressed(*q), false),
             (Pointer::Down(_), Mouse::Bar) => (Mouse::Bar, false),
+            (Pointer::Down(_), Mouse::OnLink { .. }) => (self.clone(), false),
+            (Pointer::Up(Press::Left), Mouse::OnLink { .. }) => (Mouse::Idle(None), true),
+            (Pointer::Up(Press::Middle | Press::Right), Mouse::OnLink { .. }) => {
+                (self.clone(), false)
+            }
+            // Off its cell (a move inside it never gets here): the press begins a selection after all.
+            (Pointer::Move, Mouse::OnLink { .. }) => (Mouse::Pressed(Press::Left), true),
             (Pointer::Up(p), Mouse::Pressed(q)) if p == *q => (Mouse::Idle(None), true),
             // A release of a button that never went down here.
             (Pointer::Up(_), Mouse::Pressed(q)) => (Mouse::Pressed(*q), false),
@@ -174,6 +184,16 @@ impl TermPane {
                     return self.go(&link.to_url, cx);
                 }
             }
+            (Pointer::Move, Mouse::OnLink { cell, .. }) => {
+                let (col, row) = self.cell_under(at);
+                if row == cell.1 && col.abs_diff(cell.0) <= 1 {
+                    return;
+                }
+            }
+            (Pointer::Up(Press::Left), Mouse::OnLink { to, .. }) => {
+                let to = to.clone();
+                self.go(&to, cx)
+            }
             (Pointer::Down(Press::Right), Mouse::Idle(_)) if ours => {
                 self.mouse = self.mouse.after(what).0;
                 let link = self.link_under(at).map(|l| l.to_url);
@@ -195,8 +215,18 @@ impl TermPane {
             (Pointer::Move, Mouse::Bar) => return self.drag_bar(at, cx),
             (Pointer::Down(_) | Pointer::Up(_) | Pointer::Move, _) => {}
         }
+        let pressed = (what == Pointer::Down(Press::Left) && matches!(self.mouse, Mouse::Idle(_)))
+            .then(|| self.link_under(at))
+            .flatten()
+            .filter(|l| self.opens(&l.to_url, m));
         let (next, heard) = self.mouse.after(what);
-        self.mouse = next;
+        self.mouse = match pressed {
+            Some(link) => Mouse::OnLink {
+                to: link.to_url,
+                cell: self.cell_under(at),
+            },
+            None => next,
+        };
         if !heard {
             return;
         }
@@ -408,6 +438,10 @@ mod tests {
             })
         };
         let idle = || Mouse::Idle(None);
+        let on_link = || Mouse::OnLink {
+            to: "https://example.org".into(),
+            cell: (3, 1),
+        };
         // (name, state, event, state after, the terminal hears it)
         let rows = [
             (
@@ -491,6 +525,34 @@ mod tests {
             (
                 "drag is heard",
                 Mouse::Pressed(Left),
+                Move,
+                Mouse::Pressed(Left),
+                true,
+            ),
+            (
+                "second button over a pressed link",
+                on_link(),
+                Down(Right),
+                on_link(),
+                false,
+            ),
+            (
+                "left release opens the link, and is heard",
+                on_link(),
+                Up(Left),
+                idle(),
+                true,
+            ),
+            (
+                "another button's release keeps the link pressed",
+                on_link(),
+                Up(Middle),
+                on_link(),
+                false,
+            ),
+            (
+                "dragged off a pressed link, it selects",
+                on_link(),
                 Move,
                 Mouse::Pressed(Left),
                 true,

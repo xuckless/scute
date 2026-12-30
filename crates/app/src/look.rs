@@ -1241,6 +1241,8 @@ mod tests {
         "settings.segment.most",
         "settings.segment.letters",
         "settings.page.long",
+        "tabs.joinMs",
+        "tabs.joinMiddle",
         "tabs.keepClosed",
         "tabs.reopen",
         "bar.stripAt",

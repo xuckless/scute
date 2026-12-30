@@ -4,9 +4,8 @@
 //! every host, GUI or not. Outside Scute (or in tmux, which keeps the sequence out) it prints the thing plainly.
 
 use scute_config::Command;
-use scute_config::scee::{Kind, OPENS, Opens, Show, flag_in};
+use scute_config::scee::{Kind, OPENS, Opens, Show, choose, flag_in};
 use scute_config::store::{Store, config_dir};
-use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
@@ -27,42 +26,6 @@ const WORDS: &[(Kind, &str)] = &[
     (Kind::Page, "a text"),
     (Kind::Diff, "a diff"),
 ];
-
-/// The command that shows `src`: `--as` names its inlay, else a folder lists, else the ending decides, else a URL
-/// is a page. Among commands with the same inlay the one with endings wins (it is the kind's own).
-fn choose<'a>(
-    commands: &'a BTreeMap<String, Command>,
-    src: &str,
-    is_dir: bool,
-    as_kind: Option<&str>,
-) -> Option<&'a Command> {
-    let by_inlay = |name: &str| {
-        let mut all = commands.values().filter(|c| c.inlay == name);
-        let first = all.clone().next();
-        all.find(|c| !c.ends.is_empty()).or(first)
-    };
-    let url = src.starts_with("http://") || src.starts_with("https://");
-    // Only a URL has a query or a fragment: in a file's name `?` and `#` are letters.
-    let name = match url {
-        true => src.split(['?', '#']).next().unwrap_or(src),
-        false => src,
-    };
-    let ext = Path::new(name)
-        .extension()
-        .map(|e| e.to_string_lossy().to_ascii_lowercase());
-    // A URL can only be shown as what the app fetches itself: pictures, films, songs, pages.
-    let by_end = || {
-        ext.as_ref()
-            .and_then(|e| commands.values().find(|c| c.ends.contains(e)))
-            .filter(|c| !url || ["image", "film", "audio", "web"].contains(&c.inlay.as_str()))
-    };
-    match (as_kind, is_dir) {
-        (Some(k), _) => by_inlay(k),
-        (None, true) => by_inlay("files"),
-        _ => by_end().or_else(|| url.then(|| by_inlay("web")).flatten()),
-    }
-    .filter(|c| Kind::named(&c.inlay).is_some())
-}
 
 /// A number flag's value from the command line, kept in its range, or its default. Non-finite
 /// spellings (`NaN`, `inf` — `f64::parse` takes both) fall back like any unparseable value.
@@ -370,6 +333,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     #[test]
     fn chooses_the_kind() {

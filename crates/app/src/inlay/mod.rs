@@ -68,6 +68,17 @@ pub struct Shown {
     lease: Lease,
     /// How far the rows of a table or a text are scrolled.
     scroll: ScrollHandle,
+    asked: Asked,
+}
+
+/// Who asked for a shown thing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// A program: `scee`'s sequence, which anything that prints can send.
+    Program,
+    /// The person, with a press on its link: a rule that waits for a click has had it, and a page with no engine to
+    /// show it goes to the browser.
+    Person,
 }
 
 /// The cache file a shown thing stands on. Its pin keeps eviction off it while it shows; a file that vanishes anyway
@@ -545,6 +556,7 @@ impl Shown {
         anchor: Option<scute_vt::Anchor>,
         show: Show,
         host: String,
+        asked: Asked,
     ) -> Shown {
         let body = match source(&show.src) {
             Source::Refused => Body::Broken(REFUSED.into()),
@@ -563,7 +575,17 @@ impl Shown {
             stamp: 0,
             lease: Lease::Own,
             scroll: ScrollHandle::new(),
+            asked,
         }
+    }
+
+    /// Whether it is showing `url`, or on its way to.
+    pub fn shows(&self, url: &str) -> bool {
+        let failed = matches!(
+            self.body,
+            Body::Broken(_) | Body::Removed | Body::Web(web::Web::Failed(_))
+        );
+        !failed && self.show.src == url
     }
 
     /// The host its trust rules are kept under: a page's own, else the one the command ran on.
@@ -576,11 +598,15 @@ impl Shown {
 
     /// The trust rule this kind of thing is held by: (its `trust.json` name, what it allows).
     fn rule(&self, rules: &TrustRules) -> (&'static str, Allow) {
-        match (self.show.kind, source(self.origin())) {
+        let (name, allow) = match (self.show.kind, source(self.origin())) {
             (Kind::Web, Source::Url) => ("web_pages", rules.web_pages),
             (Kind::Film | Kind::Audio, Source::Url) => ("video", rules.video),
             (_, Source::Url) => ("remote_images", rules.remote_images),
             (_, Source::Path | Source::Refused) => ("local_files", rules.local_files),
+        };
+        match (self.asked, allow) {
+            (Asked::Person, Allow::Click) => (name, Allow::Show),
+            (Asked::Person, Allow::Show | Allow::Never) | (Asked::Program, _) => (name, allow),
         }
     }
 
@@ -955,6 +981,17 @@ impl Shown {
                     end.into(),
                 );
                 self.scroll.set_offset(point(now.x, px(-down)));
+            }
+            Do::Fail(said)
+                if self.asked == Asked::Person
+                    && matches!(
+                        self.body,
+                        Body::Web(web::Web::Opening(_) | web::Web::Unmade)
+                    )
+                    && web::missing(&said) =>
+            {
+                cx.open_url(&self.show.src);
+                self.live(Life::Remove, ui, None, cx)
             }
             Do::Fail(said) => {
                 let kind = self.show.kind.name();

@@ -108,7 +108,14 @@ impl TermPane {
                                 let (host, opens) = (self.whereabouts().0, show.opens);
                                 let anchor = self.term.anchor(s.row, s.col);
                                 let at = (s.row, s.col);
-                                let shown = Shown::new(self.shown_ids, at, anchor, show, host);
+                                let shown = Shown::new(
+                                    self.shown_ids,
+                                    at,
+                                    anchor,
+                                    show,
+                                    host,
+                                    Asked::Program,
+                                );
                                 match opens {
                                     Opens::Line => self.shown.push(shown),
                                     Opens::Split => self.show_aside(shown, cx),

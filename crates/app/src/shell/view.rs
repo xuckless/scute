@@ -4,7 +4,7 @@
 use super::frame::{BESIDE_SHEET, Frame, Ground, In, Shows, only};
 use super::motion::{Move, Moving, ease};
 use super::sheets::Stands;
-use super::tabdrag::{Shown, shown};
+use super::tabdrag::{Aim, Shown, shown};
 use super::{ACTIONS, Ask, Drag, MENUS, Menu, Over, Scute, Shut, Split, Spot, Tab, state_of};
 use crate::look::{Room, Screen, hsla, now, room};
 use crate::menu::Place;
@@ -427,6 +427,7 @@ impl Scute {
             .map(|d| Self::tab_moves(d, tid, cx))
             .child(spot(&self.spots, Spot::Tab(tid)))
             .when(on, |d| d.child(self.pill()))
+            .children(self.joining(tid))
             .child(tile)
             .child(
                 named
@@ -530,14 +531,20 @@ impl Scute {
         let (t, [x, y, w, h]) = (self.tabs.get(d.from)?, *d.rests.get(d.from)?);
         let along = self.along();
         let moved = d.at[along] - d.press[along];
-        let [left, top] = match shown(d.from, d.from, &d.aim, moved, &d.rests, along) {
-            Shown::Lifted(by) => {
-                let mut o = [x, y];
+        let sits = shown(d.from, d.from, &d.aim, moved, &d.rests, along);
+        let [left, top, w, h] = match (sits, &d.aim) {
+            // Over the half of the tab it would join, as its splits will stand.
+            (Shown::Gone, Aim::Onto(on)) => {
+                let [x, y, w, h] = *d.rests.get(*on)?;
+                [x + w / 2., y, w / 2., h]
+            }
+            (Shown::Lifted(by), _) => {
+                let mut o = [x, y, w, h];
                 o[along] += by;
                 o
             }
-            Shown::Gone => [d.at[0] - d.press[0] + x, d.at[1] - d.press[1] + y],
-            Shown::Still | Shown::Slid(_) => return None,
+            (Shown::Gone, _) => [d.at[0] - d.press[0] + x, d.at[1] - d.press[1] + y, w, h],
+            (Shown::Still | Shown::Slid(_), _) => return None,
         };
         let (r, ui) = (&self.look.roles, &self.look.ui);
         let tb = &ui.tabs;
@@ -580,6 +587,26 @@ impl Scute {
                 .transition(Props::SCALE, cx.theme().motion.hover.clone())
                 .starting_style(|s| s.scale(1.)),
         )
+    }
+
+    /// The shade over tab `tid` while the dragged one would join it, as over a pane it would land beside.
+    fn joining(&self, tid: u64) -> Option<impl IntoElement + use<>> {
+        let onto = match &self.drag {
+            Some(Drag::Tab(d)) => d.onto(),
+            Some(
+                Drag::Landing { .. } | Drag::Window | Drag::Rail | Drag::Gap(..) | Drag::Aside(_),
+            )
+            | None => None,
+        };
+        let tb = &self.look.ui.tabs;
+        (onto == Some(tid)).then(|| {
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(self.look.g(tb.radius))
+                .corner_shape(CornerShape::Continuous)
+                .bg(hsla(self.look.roles.accent).opacity(tb.drop_tint))
+        })
     }
 
     /// The milky pill the active tab wears; it slides from tab to tab.

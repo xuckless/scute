@@ -202,13 +202,14 @@ impl Render for TermPane {
             Popup::Menu { at, link } => (Some(*at), link.clone(), false),
             Popup::Ask { .. } => (None, None, true),
         };
-        let is_path = menu_link
-            .as_deref()
-            .is_some_and(|l| self.local_path(l).is_some());
+        let about = menu_link.as_deref().map(|l| match source(l) {
+            Source::Url => About::Web,
+            Source::Path | Source::Refused if self.local_path(l).is_some() => About::Path,
+            Source::Path | Source::Refused => About::Other,
+        });
         let link_rows = LINK_MENU
             .iter()
-            .filter(|_| menu_link.is_some())
-            .filter(|(.., path)| !path || is_path)
+            .filter(|(.., on)| about.is_some_and(|a| on.contains(&a)))
             .map(|(label, action, glyph, _)| (*label, *action, *glyph))
             .chain(menu_link.as_ref().map(|_| ("", "", "")));
         let menu = menu_at.map(|at| {
@@ -323,7 +324,7 @@ impl Render for TermPane {
         };
         let link = match &self.mouse {
             Mouse::Idle(link) => link.as_ref(),
-            Mouse::Pressed(_) | Mouse::Bar => None,
+            Mouse::OnLink { .. } | Mouse::Pressed(_) | Mouse::Bar => None,
         };
         let marks =
             found
@@ -466,9 +467,12 @@ impl Render for TermPane {
                                                 // mid-drag): the first move with no button down is that release.
                                                 let lost = match (&p.mouse, ev.pressed_button) {
                                                     (Mouse::Pressed(q), None) => Some(*q),
-                                                    (Mouse::Bar, None) => Some(Press::Left),
+                                                    (Mouse::OnLink { .. } | Mouse::Bar, None) => {
+                                                        Some(Press::Left)
+                                                    }
                                                     (
                                                         Mouse::Idle(_)
+                                                        | Mouse::OnLink { .. }
                                                         | Mouse::Pressed(_)
                                                         | Mouse::Bar,
                                                         _,
@@ -491,7 +495,12 @@ impl Render for TermPane {
                                                         cx.notify()
                                                     }
                                                     (Mouse::Idle(None), false)
-                                                    | (Mouse::Pressed(_) | Mouse::Bar, _) => {}
+                                                    | (
+                                                        Mouse::OnLink { .. }
+                                                        | Mouse::Pressed(_)
+                                                        | Mouse::Bar,
+                                                        _,
+                                                    ) => {}
                                                 }
                                                 if !matches!(p.mouse, Mouse::Idle(_))
                                                     || (p.term.mouse_tracking() && over)
@@ -558,12 +567,33 @@ impl Render for TermPane {
     }
 }
 
-/// The menu's rows over a link: (label, action, icon, only for a path). Above `MENU`.
-pub(super) const LINK_MENU: &[(&str, &str, &str, bool)] = &[
-    ("Open link", "openLink", "globe", false),
-    ("Copy link", "copyLink", "copy", false),
-    ("Copy path", "copyPath", "copy", true),
-    ("Show here", "showHere", "eye", true),
+/// What the link under a menu is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum About {
+    Web,
+    /// A path on this machine.
+    Path,
+    Other,
+}
+
+/// The menu's rows over a link: (label, action, icon, the links it is for). Above `MENU`.
+pub(super) const LINK_MENU: &[(&str, &str, &str, &[About])] = &[
+    ("Open here", "openHere", "eye", &[About::Web]),
+    ("Open in browser", "openInBrowser", "globe", &[About::Web]),
+    (
+        "Open link",
+        "openLink",
+        "globe",
+        &[About::Path, About::Other],
+    ),
+    (
+        "Copy link",
+        "copyLink",
+        "copy",
+        &[About::Web, About::Path, About::Other],
+    ),
+    ("Copy path", "copyPath", "copy", &[About::Path]),
+    ("Show here", "showHere", "eye", &[About::Path]),
 ];
 
 /// The question a paste that could run commands asks: (label, what it does).

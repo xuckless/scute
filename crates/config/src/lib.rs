@@ -1506,13 +1506,27 @@ pub struct Mouse {
     pub autoscroll: f32,
 }
 
+/// Where a web address in the terminal opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LinksIn {
+    /// In the split beside the terminal, as `scee` shows it.
+    Split,
+    /// In the system's browser.
+    Browser,
+}
+
 /// Links in the terminal: the program's own (OSC 8) and URLs or paths written as text.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Links {
     /// The modifier held to open a link with a click (`ctrl`, `alt`, `shift`, `super`, `mod`).
     pub open: String,
-    /// When a link underlines under the pointer: `held` (with the modifier) or `always`.
+    /// A plain click opens a web address too, where the program doesn't use the mouse itself.
+    pub click: bool,
+    /// Where a web address opens.
+    pub opens: LinksIn,
+    /// When a link underlines under the pointer: `held` (when a click would open it) or `always`.
     pub hover: String,
     /// What a URL written as text starts with.
     pub schemes: Vec<String>,
@@ -1897,8 +1911,11 @@ pub struct Tabs {
     pub drag_from: f32,
     /// How much bigger a dragged tab is drawn, lifted off the row.
     pub lift: f32,
-    /// A tab let go over a pane of the tab on show lands beside it, as a split.
+    /// A tab let go over a pane of the tab on show lands beside it, as a split, and one held over another tab joins it.
     pub drop_split: bool,
+    /// How long it is held there first, ms, and how much of that tab, around its middle, takes it (0..1).
+    pub join_ms: u64,
+    pub join_middle: f32,
     /// The landing place shown over that pane: the accent at this alpha, this many grid steps in from its edges.
     pub drop_tint: f32,
     pub drop_inset: f32,

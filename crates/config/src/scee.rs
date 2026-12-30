@@ -3,7 +3,10 @@
 //! hold `:`. Unknown keys are ignored, so later versions can add them. Also the pure half of the inlays: tables
 //! (csv, tsv, json) parsed and sorted, a command's flags read and rewritten.
 
+use crate::Command;
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
+use std::collections::BTreeMap;
+use std::path::Path;
 
 /// What kind of thing is shown. Each kind is drawn by one inlay in the app; its wire name is the `inlay` a command
 /// in `commands.json` names.
@@ -185,6 +188,42 @@ impl Show {
         out.extend_from_slice(rest);
         out
     }
+}
+
+/// The command that shows `src`: `--as` names its inlay, else a folder lists, else the ending decides, else a URL
+/// is a page. Among commands with the same inlay the one with endings wins (it is the kind's own).
+pub fn choose<'a>(
+    commands: &'a BTreeMap<String, Command>,
+    src: &str,
+    is_dir: bool,
+    as_kind: Option<&str>,
+) -> Option<&'a Command> {
+    let by_inlay = |name: &str| {
+        let mut all = commands.values().filter(|c| c.inlay == name);
+        let first = all.clone().next();
+        all.find(|c| !c.ends.is_empty()).or(first)
+    };
+    let url = src.starts_with("http://") || src.starts_with("https://");
+    // Only a URL has a query or a fragment: in a file's name `?` and `#` are letters.
+    let name = match url {
+        true => src.split(['?', '#']).next().unwrap_or(src),
+        false => src,
+    };
+    let ext = Path::new(name)
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase());
+    // A URL can only be shown as what the app fetches itself: pictures, films, songs, pages.
+    let by_end = || {
+        ext.as_ref()
+            .and_then(|e| commands.values().find(|c| c.ends.contains(e)))
+            .filter(|c| !url || ["image", "film", "audio", "web"].contains(&c.inlay.as_str()))
+    };
+    match (as_kind, is_dir) {
+        (Some(k), _) => by_inlay(k),
+        (None, true) => by_inlay("files"),
+        _ => by_end().or_else(|| url.then(|| by_inlay("web")).flatten()),
+    }
+    .filter(|c| Kind::named(&c.inlay).is_some())
 }
 
 /// The command with its thing to show (the first word that is neither a flag nor a flag's value) replaced by `src`:

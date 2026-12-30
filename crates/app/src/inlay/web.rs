@@ -220,11 +220,16 @@ pub(crate) fn file_url(path: &str) -> String {
     out
 }
 
+/// Whether a failure says that the engine isn't there at all.
+pub fn missing(said: &str) -> bool {
+    let lower = said.to_lowercase();
+    MISSING_ENGINE.iter().any(|m| lower.contains(m))
+}
+
 /// A failure in words, with the install hint for `kind` from `ui.json` when the engine isn't there at all. The one
 /// place failures turn into words.
 pub fn why(kind: &str, said: &str, look: &Look) -> String {
-    let lower = said.to_lowercase();
-    match MISSING_ENGINE.iter().any(|m| lower.contains(m)) {
+    match missing(said) {
         true => look
             .ui
             .inlay
