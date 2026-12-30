@@ -26,6 +26,9 @@ parallax-style = "0.11"
 serde_json = "1.0.157"
 serde = { version = "1.0.230", features = ["derive"] }
 parallax-inlay = "0.11"
+# SVG drawings with CSS animations (inlay/svg.rs); roxmltree reads an untrusted one before it is drawn.
+parallax-animated-svg = "0.11.2"
+roxmltree = "0.21"
 parallax-inlay-video = "0.11"
 parallax-inlay-web-view = "0.11"
 parallax-inlay-pdf = "0.11"
