@@ -1777,6 +1777,8 @@ pub struct Prompt {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InlayUi {
+    /// How long a page's load that brought nothing waits for another before it is a refused download, ms.
+    pub download_ms: u64,
     /// Where `scee` shows things when its command line (`--in`) doesn't say.
     pub opens: scee::Opens,
     /// The terminal's share of the pane when a split opens beside it for a shown thing (0..1).
