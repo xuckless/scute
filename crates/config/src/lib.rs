@@ -391,9 +391,9 @@ pub enum Keys {
         #[serde(rename = "else")]
         other: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        mac: Option<String>,
+        mac: Option<Box<Keys>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        windows: Option<String>,
+        windows: Option<Box<Keys>>,
     },
 }
 
@@ -418,7 +418,10 @@ impl Keys {
                     "windows" => windows,
                     _ => &None,
                 };
-                vec![own.as_ref().unwrap_or(other).as_str()]
+                match own {
+                    Some(own) => own.specs_on(system),
+                    None => vec![other.as_str()],
+                }
             }
         }
         .into_iter()
@@ -2481,7 +2484,7 @@ mod tests {
     #[test]
     fn each_system_has_its_own_chords() {
         let ui = Design::defaults().unwrap().ui;
-        // (action, Linux, macOS, Windows)
+        // (action, Linux, macOS (each of its chords), Windows)
         let rows = [
             ("nextTab", "mod+tab", "ctrl+tab", "mod+tab"),
             (
@@ -2498,14 +2501,14 @@ mod tests {
                 "ctrl+alt+escape",
             ),
             ("copy", "mod+c", "mod+c", "mod+c"),
-            ("interface", "mod+e", "mod+,", "mod+e"),
+            ("interface", "mod+e", "mod+, mod+e", "mod+e"),
             ("shortcuts", "mod+,", "mod+/", "mod+,"),
         ];
         for (action, linux, mac, windows) in rows {
             let on = |system| ui.keys[action].specs_on(system);
             assert_eq!(
                 (on("linux"), on("macos"), on("windows")),
-                (vec![linux], vec![mac], vec![windows]),
+                (vec![linux], mac.split(' ').collect(), vec![windows]),
                 "{action}"
             );
         }
