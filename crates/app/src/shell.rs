@@ -19,7 +19,7 @@ use closed::Closed;
 pub(crate) use actions::{ACTIONS, clash};
 use actions::{MENUS, TYPING};
 use tabs::state_of;
-pub use window::{fonts, open};
+pub use window::{another, fonts, open};
 use window::{grid_chords, next_theme, window_for};
 
 use crate::field::Field;
