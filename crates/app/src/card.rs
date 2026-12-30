@@ -113,6 +113,7 @@ fn repaint(cx: &mut App) {
     scute_session::prefer(scute_session::Prefer {
         shell: design.shell.command.clone(),
         server: design.ui.rex.server.clone(),
+        places: kit::rex::source(&design.shell.rex).map_or_else(Vec::new, |s| s.places.clone()),
     });
     let roles = Look::new(design, Screen::PLAIN).roles;
     let Some(data) = kit::data_dir() else { return };

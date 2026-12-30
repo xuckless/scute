@@ -2074,6 +2074,8 @@ pub struct RexKit {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RexSetupWords {
     pub name: String,
+    /// The row's name where there is none yet: what Install fetches.
+    pub server: String,
     pub icon: String,
     pub help: String,
     pub looking: String,
@@ -2090,6 +2092,10 @@ pub struct RexSetupWords {
     pub terms: String,
     pub at: String,
     pub folder: String,
+    pub ours: String,
+    pub remove: String,
+    pub removing: String,
+    pub kept: String,
 }
 
 /// What a fetched Rex file is for.
@@ -2098,8 +2104,11 @@ pub struct RexSetupWords {
 pub enum RexHow {
     /// A shell script we run.
     Script,
-    /// An installer or disk image the system opens, for the person to finish.
+    /// An installer the system opens, for the person to finish.
     Open,
+    /// The address is a release list: the file it names is checked against its sha256 and unpacked into
+    /// `~/.local/bin`.
+    Archive,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2107,11 +2116,17 @@ pub struct RexSource {
     /// HTTPS only; plain HTTP is taken from this computer alone.
     pub url: String,
     pub how: RexHow,
+    /// The script's arguments.
     pub args: Vec<String>,
+    /// The release list's name for the archive.
+    pub file: String,
     /// What to do in the window that opened.
     pub then: String,
-    /// Apps that are Rex too, where no `rex` program is found.
-    pub apps: Vec<String>,
+    /// Where `rex` is when it is not on the PATH: inside Rex's app, or where an installer puts it.
+    pub places: Vec<String>,
+    /// `rex`'s own commands that start the server by itself and stop doing so, run where it has them.
+    pub boot: Vec<String>,
+    pub unboot: Vec<String>,
 }
 
 /// Recommendations' row for agents: what it's called, its icon and hover help, and what it says set up or not.

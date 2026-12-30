@@ -2,21 +2,23 @@
 
 use crate::Error;
 use crate::rex::default_socket;
-use scute_config::store::program;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{PoisonError, RwLock};
 
-/// Which program new shells run, and where this machine's Rex listens; an empty one is the machine's own.
+/// Which program new shells run, and where this machine's Rex listens (an empty one is the machine's own), and
+/// where its program is besides the PATH.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Prefer {
     pub shell: String,
     pub server: String,
+    pub places: Vec<String>,
 }
 
 static PREFER: RwLock<Prefer> = RwLock::new(Prefer {
     shell: String::new(),
     server: String::new(),
+    places: Vec::new(),
 });
 
 pub fn prefer(now: Prefer) {
@@ -30,6 +32,11 @@ pub(crate) fn preferred() -> Prefer {
         .clone()
 }
 
+/// This machine's `rex`.
+pub(crate) fn rex_program() -> Option<std::path::PathBuf> {
+    scute_config::store::rex_program(&preferred().places)
+}
+
 /// This machine's Rex server, as `rex` itself tells of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Server {
@@ -40,7 +47,7 @@ pub enum Server {
 
 /// `rex server <what>`, addressed to the server Scute uses and never starting one.
 fn server(what: &[&str]) -> Command {
-    let mut cmd = Command::new(program("rex").unwrap_or_else(|| "rex".into()));
+    let mut cmd = Command::new(rex_program().unwrap_or_else(|| "rex".into()));
     cmd.arg("server").args(what).arg("--autostart=false");
     if let Some(socket) = default_socket() {
         cmd.arg("--server").arg(address(&socket));
