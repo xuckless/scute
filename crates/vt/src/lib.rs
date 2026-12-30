@@ -1307,6 +1307,11 @@ impl Term {
         Ok(Some((index + 1, total)))
     }
 
+    /// How many matches the search holds now, as of the last feed (`found`).
+    pub fn find_total(&self) -> usize {
+        (self.search.as_ref()).map_or(0, |s| s.total_matches().unwrap_or(0))
+    }
+
     /// Closes the search; its highlights go.
     pub fn find_clear(&mut self) {
         self.search = None;

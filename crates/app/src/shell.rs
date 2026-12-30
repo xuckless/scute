@@ -578,7 +578,7 @@ impl Scute {
         cx: &mut Context<Self>,
     ) -> Entity<TermPane> {
         let (look, chords) = (self.look.clone(), grid_chords(&self.chords));
-        let pane = cx.new(|cx| TermPane::new(opening, look, chords, cx));
+        let pane = cx.new(|cx| TermPane::new(opening, look, chords, window, cx));
         self.wire(&pane, window, cx);
         pane
     }

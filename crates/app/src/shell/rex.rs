@@ -121,7 +121,7 @@ impl Scute {
                 .any(|p| p.read(cx).remote().is_some_and(|r| session_of(r) == of))
         };
         if self.tabs.iter().all(on_it) {
-            let at = self.server(cx).map(|k| (k, String::new(), None));
+            let at = Some((link.socket().to_owned(), String::new(), None));
             self.tab_in(at, None, window, cx);
         }
         Self::tell_rex(
@@ -592,11 +592,17 @@ impl Scute {
         }
     }
 
-    /// The Rex server this window's panes use, else this machine's when it runs; `None` without Rex.
+    /// The Rex server acted on: the focused pane's, else another of this window's panes', else this machine's when
+    /// it runs; `None` without Rex.
     pub(super) fn server(&self, cx: &App) -> Option<PathBuf> {
-        (self.tabs.iter().flat_map(|t| t.root.panes()))
-            .find_map(|p| p.read(cx).remote().map(|r| r.link.socket().to_owned()))
-            .or_else(|| default_socket().filter(|s| s.exists()))
+        (self
+            .tabs
+            .get(self.active)
+            .map(|t| t.focused.clone())
+            .into_iter())
+        .chain(self.tabs.iter().flat_map(|t| t.root.panes()))
+        .find_map(|p| p.read(cx).remote().map(|r| r.link.socket().to_owned()))
+        .or_else(|| default_socket().filter(|s| s.exists()))
     }
 
     /// Opens the sessions menu with its field doing `ask`, starting from `text`, and reads the sessions again: this

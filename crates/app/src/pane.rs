@@ -139,6 +139,14 @@ enum Mouse {
 }
 
 impl Mouse {
+    /// The text moved under the pointer (output, a new size): the link it underlined is found again at its next move.
+    fn grid_moved(&mut self) {
+        match self {
+            Mouse::Idle(link) => *link = None,
+            Mouse::Pressed(_) | Mouse::Bar => {}
+        }
+    }
+
     /// What a press, a release or a move makes of the mouse, and whether the terminal hears of it. Every pair is
     /// written out: a new state or event gets its rows here (and in the test's table).
     fn after(&self, what: Pointer) -> (Mouse, bool) {
@@ -255,7 +263,7 @@ pub struct TermPane {
     caret_on: bool,
     /// Scrolls the view while a selection drag is past the top or bottom edge.
     _autoscroll: Option<Task<()>>,
-    /// Whether the pane had the keys at its last draw, so a change is told to a program that asked (mode 1004).
+    /// Whether the pane has the keys, as the last focus event said.
     had_focus: bool,
     _pump: Task<()>,
     _blink: Task<()>,
@@ -355,6 +363,7 @@ impl TermPane {
         opening: Opening,
         look: Look,
         chords: Rc<Vec<(String, Chord)>>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let replies = Replies::Drop;
@@ -426,6 +435,11 @@ impl TermPane {
             }
         });
         let blink = Self::blink(look.ui.prompt.blink, cx);
+        let focus = cx.focus_handle();
+        cx.on_focus(&focus, window, |p, _, cx| p.keys_came_or_went(true, cx))
+            .detach();
+        cx.on_blur(&focus, window, |p, _, cx| p.keys_came_or_went(false, cx))
+            .detach();
         let mut pane = Self {
             term,
             caret_on: true,
@@ -437,7 +451,7 @@ impl TermPane {
             frame: None,
             header: Header::Own,
             _hold: None,
-            focus: cx.focus_handle(),
+            focus,
             look,
             chords,
             zoom: 1.0,
@@ -675,7 +689,6 @@ impl TermPane {
         self.chords = chords;
         self.look = look;
         self.limits(cx);
-        self.frame = None;
         cx.notify();
     }
 
@@ -898,14 +911,25 @@ impl TermPane {
         }
     }
 
+    /// A program that asked (mode 1004) hears when this pane gains or loses the keys.
+    fn keys_came_or_went(&mut self, focused: bool, cx: &mut Context<Self>) {
+        self.had_focus = focused;
+        // Seen, once, as the keys arrive: marking it unread while it has them holds until they come back.
+        self.unread &= !focused;
+        match self.term.encode_focus(focused) {
+            Ok(bytes) if !bytes.is_empty() => self.send(cx, Input::Bytes(bytes)),
+            Ok(_) => {}
+            Err(e) => log::warn!("focus: {e:?}"),
+        }
+        cx.notify();
+    }
+
     /// One message from the session.
     fn take(&mut self, out: Output, cx: &mut Context<Self>) {
         match out {
             Output::Bytes(b) => {
                 // The text moves under the pointer: the link it underlined is found again at its next move.
-                if let Mouse::Idle(Some(_)) = self.mouse {
-                    self.mouse = Mouse::Idle(None);
-                }
+                self.mouse.grid_moved();
                 self.look(false, cx);
                 self.caret_on = true;
                 self.streamed = Instant::now();
@@ -1799,6 +1823,7 @@ impl TermPane {
         if (cols, rows) == self.grid {
             return;
         }
+        self.mouse.grid_moved();
         // The first size is the program's from the start; later ones settle.
         let first = self.grid == (0, 0);
         self.grid = (cols, rows);
@@ -1987,17 +2012,6 @@ impl Render for TermPane {
         let look = self.look.clone();
         let this = cx.entity().downgrade();
         let mouse = this.clone();
-        // A program that asked (mode 1004) hears when this pane gains or loses the keys.
-        if focused != self.had_focus {
-            self.had_focus = focused;
-            // Seen, once, as the keys arrive: marking it unread while it has them holds until they come back.
-            self.unread &= !focused;
-            match self.term.encode_focus(focused) {
-                Ok(bytes) if !bytes.is_empty() => self.send(cx, Input::Bytes(bytes)),
-                Ok(_) => {}
-                Err(e) => log::warn!("focus: {e:?}"),
-            }
-        }
         let top = self.term.viewport_top();
         let rows_on_screen = u32::from(self.grid.1);
         // The cursor glides to its new cell (`prompt.glide` ms); it jumps under reduce motion.
@@ -2274,7 +2288,15 @@ impl Render for TermPane {
         };
         let wash = crate::look::hsla(look.roles.accent).opacity(look.ui.find.highlight);
         let found = if self.find.is_some() {
-            self.term.found()
+            let found = self.term.found();
+            // Output since the search (`found` reads it): the count follows, and the place in it is no longer known.
+            let total = self.term.find_total();
+            if let Some(f) = &mut self.find
+                && f.total != total
+            {
+                (f.total, f.at) = (total, None);
+            }
+            found
         } else {
             Vec::new()
         };
