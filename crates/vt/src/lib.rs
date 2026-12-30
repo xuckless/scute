@@ -64,7 +64,9 @@ pub enum Replies {
     Drop,
 }
 
-/// A sequence Scute reads, and the screen row it arrived on (counted from the top of the scrollback).
+/// A sequence Scute reads, and the screen row it arrived on (counted from the top of the scrollback). For
+/// `Kind::Erased` the row is the erased screen's top one instead: what stood there or below is gone, however far
+/// later output has moved it since.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Signal {
     pub kind: Kind,
@@ -774,7 +776,10 @@ impl Term {
                     if kind == Kind::Prompt && body.first() == Some(&b'A') {
                         self.term.vt_write(PROMPT_ENDS);
                     }
-                    let (col, row) = self.cursor_on_screen();
+                    let (col, mut row) = self.cursor_on_screen();
+                    if kind == Kind::Erased {
+                        row -= u32::from(self.term.cursor_y().unwrap_or(0));
+                    }
                     signals.push(Signal {
                         kind,
                         body,

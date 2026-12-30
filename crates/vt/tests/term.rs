@@ -930,6 +930,15 @@ fn an_erased_main_screen_is_told() {
         let erased = t.feed(bytes).iter().any(|s| s.kind == Kind::Erased);
         assert_eq!((erased, t.on_screen(&a)), (*told, *on), "{what}");
     }
+    // Output after the erase, in the same piece, moves the erased row into the history: the signal still says
+    // where the screen was.
+    let mut t = Term::new(10, 4, 100, Replies::Drop).unwrap();
+    t.feed(b"a\r\nb");
+    let a = t.anchor(1, 0).unwrap();
+    let signals = t.feed(b"\x1b[H\x1b[2J1\r\n2\r\n3\r\n4\r\n5\r\n6");
+    let top = signals.iter().find(|s| s.kind == Kind::Erased).unwrap().row;
+    assert!(!t.on_screen(&a));
+    assert!(t.row_of(&a).unwrap().0 >= i64::from(top));
 }
 
 #[test]

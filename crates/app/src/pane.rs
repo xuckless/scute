@@ -34,7 +34,7 @@ use scute_vt::keys::Stroke;
 use scute_vt::links::path_and_place;
 use scute_vt::scan::{Kind, fields};
 use scute_vt::{
-    Frame, Leave, News, Pasted, Pointer, Press, Progress, Replies, Scroll, Surface, Term,
+    Anchor, Frame, Leave, News, Pasted, Pointer, Press, Progress, Replies, Scroll, Surface, Term,
 };
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -962,11 +962,15 @@ impl TermPane {
                         // `clear` or Ctrl+L: what showed on the screen's rows goes with them; the history keeps its own.
                         Kind::Erased => {
                             let term = &self.term;
-                            self.shown
-                                .retain(|s| s.anchor.as_ref().is_some_and(|a| !term.on_screen(a)));
+                            // Judged by where the screen was when it was erased: the same output may have scrolled on.
+                            let above = |a: &Anchor| {
+                                term.row_of(a)
+                                    .is_some_and(|(row, _)| row < i64::from(s.row))
+                            };
+                            self.shown.retain(|s| s.anchor.as_ref().is_some_and(above));
                             // The split stays; the row its command was on is another's now.
                             if let Some(s) = self.aside.as_mut().map(|a| &mut a.shown)
-                                && s.anchor.as_ref().is_some_and(|a| term.on_screen(a))
+                                && !s.anchor.as_ref().is_some_and(above)
                             {
                                 s.anchor = None;
                             }
