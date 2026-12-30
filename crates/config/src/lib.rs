@@ -1937,6 +1937,8 @@ pub struct Pane {
     pub zoom: f32,
     /// The header row above the terminal.
     pub header: bool,
+    /// Narrower than this (grid), its buttons are in the pane's menu, under one button.
+    pub fold: f32,
     /// A pane without focus dims, to `dim` (0..1).
     pub rest_dim: bool,
     pub dim: f32,

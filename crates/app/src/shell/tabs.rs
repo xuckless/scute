@@ -1037,7 +1037,40 @@ impl Scute {
         cx.notify();
     }
 
-    /// Opens a new tab on the Rex block `at`, or a new session in `folder`.
+    /// The active pane, running on, in a tab of its own right after this one, on show: what a browser's "Open in New
+    /// Tab" is to a link. A tab's only pane is there already.
+    pub(super) fn pane_to_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (i, Some(pane)) = (self.active, self.focused(window, cx)) else {
+            return;
+        };
+        if self.tabs[i].root.panes().len() == 1 {
+            return;
+        }
+        if let Some(r) = self.followed_remote(window, cx) {
+            let before = self.window_after(i, cx);
+            let told = async move { r.to_window(before.as_deref()).await };
+            return Self::tell_rex(told, cx);
+        }
+        let t = &mut self.tabs[i];
+        t.root.remove(pane.entity_id());
+        t.zoomed = false;
+        if let Some(next) = t.root.panes().into_iter().next() {
+            t.focused = next;
+        }
+        self.next_tab += 1;
+        let tab = Tab {
+            id: self.next_tab,
+            root: Split::Pane(pane.clone()),
+            focused: pane,
+            zoomed: false,
+            name: None,
+            muted: self.tabs[i].muted,
+        };
+        self.tabs.insert(i + 1, tab);
+        self.select(i + 1, window, cx);
+        self.save(window, cx);
+    }
+
     /// Tab `i` in a window of its own, its panes and sessions as they are; the last tab stays. A tab of a session
     /// opened whole takes the session's other tabs with it: one window follows a session.
     pub(super) fn move_to_window(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1075,6 +1108,7 @@ impl Scute {
         super::window_for(State::default(), Some(moved), cx);
     }
 
+    /// Opens a new tab on the Rex block `at`, or a new session in `folder`.
     pub(super) fn tab_in(
         &mut self,
         at: Option<(std::path::PathBuf, String, Option<String>)>,

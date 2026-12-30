@@ -388,7 +388,6 @@ pub enum When {
 pub struct Note {
     pub icon: String,
     pub name: String,
-    pub text: String,
 }
 
 /// What a step shows under its title, with what that needs.

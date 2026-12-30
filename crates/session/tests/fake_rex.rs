@@ -727,3 +727,40 @@ fn a_new_window_says_what_to_show() {
     assert_eq!(view["revision"], 3);
     let _ = std::fs::remove_file(path);
 }
+
+/// A block goes to a window of its own beside a shell that then closes, and the window to its place in the row.
+#[test]
+fn a_block_moves_to_a_window_of_its_own() {
+    let path = socket("to-window");
+    let seen = serve(path.clone(), Fake::default());
+    let backend = Backend::Rex {
+        socket: path.clone(),
+        label: "lane-rex-fake".into(),
+        on: On::Focused,
+        tuning: tuning(),
+    };
+    let pane = open(&backend, 80, 24).expect("open");
+    let remote = pane.remote.clone().expect("a Rex pane");
+    tokio::runtime::Runtime::new()
+        .expect("runtime")
+        .block_on(remote.to_window(Some("w9")))
+        .expect("moved");
+    let session = &remote.at.session;
+    for (method, want) in [
+        (
+            "session.move_block",
+            json!({"session_id": session, "block_id": "block:1", "anchor_block_id": "block:2"}),
+        ),
+        (
+            "block.close",
+            json!({"session_id": session, "block_id": "block:2"}),
+        ),
+        (
+            "session.move_window",
+            json!({"session_id": session, "window_id": "w2", "before_window_id": "w9"}),
+        ),
+    ] {
+        assert_eq!(requests(&seen, method, 1)[0]["payload"], want, "{method}");
+    }
+    let _ = std::fs::remove_file(path);
+}

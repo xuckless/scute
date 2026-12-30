@@ -53,6 +53,9 @@ const SESSION: &str = "scute";
 /// A session on one server: its socket and its id, as two servers number theirs alike.
 type RexSession = (PathBuf, String);
 
+/// What the row of tabs was when the active one was last brought in sight: its room, that tab, its place, and how many.
+type StripSeen = (Size<Pixels>, Option<u64>, usize, usize);
+
 /// How far a Rex session opened whole is followed.
 enum Followed {
     /// After a restart, until Rex says how it is now: the panes opened for it at the start, by the block each was on.
@@ -90,6 +93,16 @@ enum End {
     After,
 }
 
+/// The shares of a run's split `i` and of the one that comes beside it: an even run stays even, and in one a person has
+/// sized the two take half of what the one had.
+fn beside(shares: &[f32], i: usize) -> f32 {
+    let was = shares[i];
+    match shares.iter().all(|s| (s - was).abs() < f32::EPSILON) {
+        true => was,
+        false => was / 2.,
+    }
+}
+
 /// A tab's panes: one, or a run of splits along an axis, each with its weight (its share of the run) and a split again.
 enum Split {
     Pane(Entity<TermPane>),
@@ -105,7 +118,7 @@ impl Split {
     }
 
     /// Puts `new` (a pane, or a whole tab's splits) on the `end` side of the pane `at` along `axis`: into the run
-    /// `at` is in when that run goes the same way (taking half of `at`'s share), else into a new run of the two.
+    /// `at` is in when that run goes the same way (`beside` says their shares), else into a new run of the two.
     /// Gives `new` back when `at` isn't here.
     fn split(&mut self, at: EntityId, axis: Axis, end: End, new: Split) -> Option<Split> {
         match self {
@@ -124,13 +137,14 @@ impl Split {
                 for i in 0..kids.len() {
                     if *along == axis && matches!(&kids[i].1, Split::Pane(p) if p.entity_id() == at)
                     {
-                        kids[i].0 /= 2.;
-                        let half = kids[i].0;
+                        let shares: Vec<f32> = kids.iter().map(|(s, _)| *s).collect();
+                        let share = beside(&shares, i);
+                        kids[i].0 = share;
                         let to = match end {
                             End::Before => i,
                             End::After => i + 1,
                         };
-                        kids.insert(to, (half, new));
+                        kids.insert(to, (share, new));
                         return None;
                     }
                     new = kids[i].1.split(at, axis, end, new)?;
@@ -348,8 +362,8 @@ pub struct Scute {
     tabs_open: bool,
     /// Where the tabs are scrolled to, when more are there than fit.
     strip: ScrollHandle,
-    /// The room the tabs had when last drawn: in another, the active one is brought back in sight.
-    strip_room: Rc<Cell<Size<Pixels>>>,
+    /// In any other, the active tab is brought back in sight.
+    strip_room: Rc<Cell<Option<StripSeen>>>,
     /// The side rail's width, and whether its edge is being dragged.
     rail_w: Pixels,
     /// Each program's own icon, looked up once by name (`app_icon`); `None` when it has none and wears our glyph.
@@ -823,7 +837,9 @@ impl Scute {
                 let saved =
                     Saved::Pane((here.as_ref()).map_or(String::new(), |f| f.display().to_string()));
                 let called = place.clone();
-                let open = move || r.split_pane(across, after, &new, &called, &tuning);
+                let open = move |cols, rows| {
+                    r.split_pane(across, after, &new, &called, (cols, rows), &tuning)
+                };
                 let opening = Opening {
                     open: Box::new(open),
                     place,
