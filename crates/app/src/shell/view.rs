@@ -214,9 +214,16 @@ impl Scute {
             .flex()
             .child(measure(&self.seen, SEEN_SHEET))
             .map(|d| match &self.settings {
-                Some((s, _)) => d
-                    .child(s.clone())
-                    .child(self.covers(s.entity_id(), Shows::Nothing)),
+                Some((s, _)) => {
+                    let previews = s.read(cx).previews();
+                    let shows = match previews {
+                        true => Shows::Blur,
+                        false => Shows::Nothing,
+                    };
+                    d.child(s.clone())
+                        .child(self.covers(s.entity_id(), shows))
+                        .children(previews.then(|| self.glass(In::Body)))
+                }
                 None => d.children(pages),
             });
         self.body(cx)

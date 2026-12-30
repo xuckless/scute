@@ -38,7 +38,7 @@
   "toast": {"ms": 2500, "corner": "bottomRight", "width": 70, "margin": 4, "words": {"copied": "Copied", "putCopy": "Copied here", "putMove": "Moved here", "notPut": "Files not copied or moved", "noRex": "This terminal is not in Rex", "typingLost": "Typing lost", "historyLost": "History didn't load", "notSaved": "Settings not saved", "notEnded": "Session not ended", "updateOut": "A new Scute is out"}},
   "notify": {"desktop": true, "attention": true, "finishedAfter": 30, "finished": "Finished after {} s", "waiting": "Waiting for you", "reply": "Reply", "choiceRows": 14},
   "restore": {"window": true, "tabs": true, "every": 10000},
-  "settings": {"welcomeWidth": 160, "welcomeMark": 24, "ring": 0.5, "line": 5,
+  "settings": {"welcomeWidth": 168, "welcomeMark": 24, "ring": 0.5, "line": 5,
     "row": {"height": 11, "pad": 3, "gap": 4, "radius": 2.25, "hover": 0.05, "name": 49, "nameTight": 30, "nameLong": 88},
     "welcomeRow": {"height": 9, "pad": 3, "gap": 2, "radius": 2, "hover": 0.04, "name": 56, "nameTight": 32, "nameLong": 130},
     "rail": {"width": 54, "pad": [3, 2, 2, 3], "row": 8, "inset": 2.5, "radius": 2.25, "gap": 0.5, "head": [4, 1.5]},

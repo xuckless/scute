@@ -132,7 +132,7 @@ impl Settings {
             (Value::String(s), _) => s.clone(),
             (v, _) => v.to_string(),
         };
-        let times = self.times(&self.meta.meta(path));
+        let times = super::numbers::times(&self.meta.meta(path));
         let at = path.to_owned();
         let typing = self.field(
             &text,
