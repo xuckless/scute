@@ -132,15 +132,16 @@ const IN_SCUTE: &[(&str, Option<&str>)] = &[
 /// `scee --init <shell>`: the one line to add to a shell's own startup file on a host where Scute doesn't start the
 /// shell (ssh, Rex). It reads Scute's integration from where the app writes it, and only inside Scute (SCUTE, or
 /// LC_TERMINAL, which ssh passes on by default) or Rex (REX_SERVER). Nushell's `source` needs the file at parse time,
-/// so its line is unguarded: the file only switches on nushell's own marks.
+/// so its line is unguarded: the file only switches on nushell's own marks. The `if` leaves a status of 0 outside
+/// Scute, so a startup file that ends with the line doesn't greet the first prompt with a failure.
 const INIT: &[(&str, &str)] = &[
     (
         "zsh",
-        r#"[[ ( -n $SCUTE$REX_SERVER || $LC_TERMINAL == Scute ) && -r ${XDG_DATA_HOME:-$HOME/.local/share}/scute/shell/zsh/scute.zsh ]] && source ${XDG_DATA_HOME:-$HOME/.local/share}/scute/shell/zsh/scute.zsh"#,
+        r#"if [[ ( -n $SCUTE$REX_SERVER || $LC_TERMINAL == Scute ) && -r ${XDG_DATA_HOME:-$HOME/.local/share}/scute/shell/zsh/scute.zsh ]]; then source ${XDG_DATA_HOME:-$HOME/.local/share}/scute/shell/zsh/scute.zsh; fi"#,
     ),
     (
         "bash",
-        r#"[[ ( -n $SCUTE$REX_SERVER || $LC_TERMINAL == Scute ) && -r ${XDG_DATA_HOME:-$HOME/.local/share}/scute/shell/bash/scute.bash ]] && _scute_rc=1 source ${XDG_DATA_HOME:-$HOME/.local/share}/scute/shell/bash/scute.bash"#,
+        r#"if [[ ( -n $SCUTE$REX_SERVER || $LC_TERMINAL == Scute ) && -r ${XDG_DATA_HOME:-$HOME/.local/share}/scute/shell/bash/scute.bash ]]; then _scute_rc=1 source ${XDG_DATA_HOME:-$HOME/.local/share}/scute/shell/bash/scute.bash; fi"#,
     ),
     (
         "fish",

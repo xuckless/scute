@@ -10,7 +10,7 @@ use crate::settings::Open;
 use crate::wallpaper;
 use parallax::gpui::{
     App, AppContext, Bounds, Context, Task, Window, WindowBackgroundAppearance, WindowBounds,
-    WindowOptions, px, size,
+    WindowOptions, WindowVisibility, px, size,
 };
 use parallax::prelude::*;
 use parallax::widgets::Root;
@@ -78,6 +78,7 @@ const FONTS: &[(&str, &[u8])] = &[
     ),
     // Noto Color Emoji's CBDT build, renamed so an installed COLRv1 one (which GPUI can't draw) never wins. macOS
     // can't read CBDT and uses its own emoji.
+    #[cfg(not(target_os = "macos"))]
     (
         "ScuteEmoji.ttf",
         include_bytes!("../../../../assets/fonts/ScuteEmoji.ttf"),
@@ -86,7 +87,7 @@ const FONTS: &[(&str, &[u8])] = &[
 
 /// Adds the bundled type to the app's text system.
 pub fn fonts(cx: &mut App) {
-    // One at a time: a font this system can't read (the CBDT emoji on macOS) must not take the others with it.
+    // One at a time: a font this system can't read must not take the others with it.
     for (name, font) in FONTS {
         if let Err(e) = cx
             .text_system()
@@ -163,6 +164,8 @@ pub(super) fn window_for(state: State, moved: Option<Moved>, cx: &mut App) {
         window_min_size: Some(size(least_w, least_h)),
         window_background: background,
         app_id: Some("cc.skink.Scute".into()),
+        // A terminal is watched from beside another window too: no 30 frames a second for one that isn't in front.
+        inactive_frame_interval: None,
         ..Default::default()
     };
     // This system's frame, the traffic lights where the bar leaves them room.
@@ -408,8 +411,8 @@ impl Scute {
         .detach();
     }
 
-    /// The window's clocks: the film under the frame, the field's steps and the save every `restore.every`, each
-    /// working while the window is in front.
+    /// The window's clocks: the film under the frame, the field's steps and the save every `restore.every`. The
+    /// field plays while any of the window shows, the others while it is in front.
     fn keep_time(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.play(window, cx);
         self.tick(window, cx);
@@ -443,7 +446,8 @@ impl Scute {
             cx.spawn_in(window, async move |this, cx| {
                 loop {
                     let left = this.update_in(cx, |s, window, cx| {
-                        if window.is_window_active() {
+                        // Behind another window too, as long as any of this one shows: a field that stops looks stuck.
+                        if window.visibility() == WindowVisibility::Visible {
                             s.step(cx)
                         }
                         // Up to the field's next step, not a whole step from now: a timer always wakes a little late,

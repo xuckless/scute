@@ -64,7 +64,9 @@ pub enum Replies {
     Drop,
 }
 
-/// A sequence Scute reads, and the screen row it arrived on (counted from the top of the scrollback).
+/// A sequence Scute reads, and the screen row it arrived on (counted from the top of the scrollback). For
+/// `Kind::Erased` the row is the erased screen's top one instead: what stood there or below is gone, however far
+/// later output has moved it since.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Signal {
     pub kind: Kind,
@@ -570,7 +572,7 @@ pub struct Term {
     born: std::time::Instant,
 }
 
-/// The most soft-wrapped rows a written link is followed over, each way: the pointer asks on every move.
+/// The most rows a written link or a command line is followed over, each way: the pointer asks on every move.
 const WRAP_REACH: u32 = 8;
 
 /// What a shell's prompt (OSC 133 A) turns off: mouse reports (modes 9, 1000, 1002, 1003) and a held screen (2026). A
@@ -774,7 +776,10 @@ impl Term {
                     if kind == Kind::Prompt && body.first() == Some(&b'A') {
                         self.term.vt_write(PROMPT_ENDS);
                     }
-                    let (col, row) = self.cursor_on_screen();
+                    let (col, mut row) = self.cursor_on_screen();
+                    if kind == Kind::Erased {
+                        row -= u32::from(self.term.cursor_y().unwrap_or(0));
+                    }
                     signals.push(Signal {
                         kind,
                         body,
@@ -1302,6 +1307,11 @@ impl Term {
         Ok(Some((index + 1, total)))
     }
 
+    /// How many matches the search holds now, as of the last feed (`found`).
+    pub fn find_total(&self) -> usize {
+        (self.search.as_ref()).map_or(0, |s| s.total_matches().unwrap_or(0))
+    }
+
     /// Closes the search; its highlights go.
     pub fn find_clear(&mut self) {
         self.search = None;
@@ -1444,6 +1454,21 @@ impl Term {
             self.read_row(last, 0, &mut text);
         }
         links::detect(&text, text[..at].chars().count(), schemes)
+    }
+
+    /// The screen row where the command line ending on screen row `row` begins: up over soft wraps, and over lines a
+    /// trailing `\` carried on.
+    pub fn command_start(&self, row: u32) -> u32 {
+        let goes_on = |above: u32| {
+            let mut text = String::new();
+            self.read_row(above, 0, &mut text);
+            self.wraps(above) || text.trim_end().ends_with('\\')
+        };
+        let mut first = row;
+        while first > 0 && row - first < WRAP_REACH && goes_on(first - 1) {
+            first -= 1;
+        }
+        first
     }
 
     /// The pointer shape the program asked for (OSC 22), by its CSS name; `None` for the default.

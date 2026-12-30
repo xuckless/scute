@@ -214,8 +214,14 @@ impl Scute {
             .map(|d| match settings {
                 Some(s) => {
                     self.stage.borrow_mut().hide();
+                    let previews = s.read(cx).previews();
+                    let shows = match previews {
+                        true => Shows::Blur,
+                        false => Shows::Nothing,
+                    };
                     d.child(s.clone())
-                        .child(self.covers(s.entity_id(), Shows::Nothing))
+                        .child(self.covers(s.entity_id(), shows))
+                        .children(previews.then(|| self.glass(In::Body)))
                 }
                 None => d.children(self.pages(cx)),
             });
@@ -362,7 +368,12 @@ impl Scute {
         let landed = match &self.drag {
             Some(Drag::Landing { tab, by }) if *tab == tid => Some(by[self.along()]),
             Some(
-                Drag::Landing { .. } | Drag::Tab(_) | Drag::Rail | Drag::Gap(..) | Drag::Aside(_),
+                Drag::Landing { .. }
+                | Drag::Tab(_)
+                | Drag::Window
+                | Drag::Rail
+                | Drag::Gap(..)
+                | Drag::Aside(_),
             )
             | None => None,
         };
@@ -456,7 +467,8 @@ impl Scute {
             .into_any_element()
     }
 
-    /// A tab's coloured tile: its program's icon, or its mark, pinging when it wants attention.
+    /// A tab's coloured tile: its program's icon, or its mark, pinging when it wants attention. The ping draws the
+    /// window again on every frame, for as long as an agent works: it rests while the app isn't in front.
     fn tab_tile(&self, i: usize, t: &Tab, cx: &App) -> impl IntoElement + use<> {
         let p = t.focused.read(cx);
         let command = p.program();
@@ -466,7 +478,7 @@ impl Scute {
             &command,
             self.look.ui.programs.state(state_of(p)),
             own,
-            ("ping", i),
+            cx.active_window().map(|_| ("ping", i).into()),
         )
     }
 
@@ -479,9 +491,10 @@ impl Scute {
                 debug_assert_eq!(d.tab == tid, d.from == i);
                 shown(i, d.from, &d.aim, moved, &d.rests, along)
             }
-            Some(Drag::Landing { .. } | Drag::Rail | Drag::Gap(..) | Drag::Aside(_)) | None => {
-                Shown::Still
-            }
+            Some(
+                Drag::Landing { .. } | Drag::Window | Drag::Rail | Drag::Gap(..) | Drag::Aside(_),
+            )
+            | None => Shown::Still,
         }
     }
 
@@ -491,9 +504,8 @@ impl Scute {
         match &self.drag {
             Some(Drag::Tab(d)) if d.tab == tid => now(),
             Some(Drag::Landing { .. }) => now(),
-            Some(Drag::Tab(_) | Drag::Rail | Drag::Gap(..) | Drag::Aside(_)) | None => {
-                cx.theme().motion.fast_spatial.clone()
-            }
+            Some(Drag::Tab(_) | Drag::Window | Drag::Rail | Drag::Gap(..) | Drag::Aside(_))
+            | None => cx.theme().motion.fast_spatial.clone(),
         }
     }
 
@@ -910,8 +922,8 @@ impl Scute {
         }
     }
 
-    /// The body under the bar: the keys, the system's menu bar, the drags of the rail's edge and a split's gap, and
-    /// the typing while something is open over the window.
+    /// The body under the bar: the keys, the system's menu bar, the drags of the window, the rail's edge and a split's
+    /// gap, and the typing while something is open over the window.
     fn body(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let ui = &self.look.ui;
         div()
@@ -928,6 +940,19 @@ impl Scute {
             // A pick from the system's menu bar is the same action a key or our own menu runs.
             .on_action(
                 cx.listener(|s, run: &crate::chrome::Run, window, cx| s.act(run.0, window, cx)),
+            )
+            // Bare frame, where the field plays, moves the window: whatever takes presses has taken this one by now. The
+            // bar is the Scaffold's title bar, which moves it too.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, _, window, _| {
+                    if s.drag.is_none()
+                        && matches!(s.over, Over::None)
+                        && !window.default_prevented()
+                    {
+                        s.drag = Some(Drag::Window)
+                    }
+                }),
             )
             .on_mouse_move(
                 cx.listener(|s, ev: &MouseMoveEvent, window, cx| s.dragged(ev, window, cx)),
@@ -950,13 +975,22 @@ impl Scute {
             .child(measure(&self.seen, SEEN_BODY))
     }
 
-    /// The pointer moved over the body: a split's gap or the rail's edge being dragged follows it.
+    /// The pointer moved over the body: a split's gap or the rail's edge being dragged follows it, and so does the
+    /// window, by the frame.
     fn dragged(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         // A release outside the window never arrives: a move with no button down ends the drag, as a release does.
         match (
             self.drag.clone(),
             ev.pressed_button == Some(MouseButton::Left),
         ) {
+            (Some(Drag::Window), false) => {
+                self.drag = None;
+                return;
+            }
+            (Some(Drag::Window), true) => {
+                self.drag = None;
+                return window.start_window_move();
+            }
             (Some(Drag::Rail | Drag::Gap(..) | Drag::Aside(_)), false) => {
                 return self.drag_ended(window, cx);
             }
@@ -989,6 +1023,7 @@ impl Scute {
                 self.keep_sizes(cx);
                 self.save(window, cx);
             }
+            Some(Drag::Window) => self.drag = None,
             // A tab is let go where `follow_tab` hears it, over the bar or out of the window too.
             Some(Drag::Tab(_) | Drag::Landing { .. }) | None => {}
         }

@@ -1,8 +1,8 @@
-//! A number: its slider and its field, and how it is written. The welcome keeps the one well it has.
+//! A number: its slider and its field, and how it is written.
 
 use super::Settings;
 use super::mode::{Event, Mode};
-use crate::controls::{Dress, reach, slider, well};
+use crate::controls::{reach, slider};
 use crate::live;
 use crate::look::hsla;
 use parallax::gpui::{
@@ -36,6 +36,11 @@ fn settled(meta: &Meta, step: f64, v: f64) -> f64 {
         .min(meta.max.unwrap_or(f64::INFINITY))
 }
 
+/// How many times its value a number is shown and typed as (100 for a share in percent).
+pub(super) fn times(meta: &Meta) -> f64 {
+    meta.shown.unwrap_or(1.)
+}
+
 impl Settings {
     /// A number at `path`; one that JSON can't hold (not finite) is refused on the row, never written as nothing.
     pub(super) fn put_number(&mut self, path: &str, v: f64, cx: &mut Context<Self>) {
@@ -45,14 +50,6 @@ impl Settings {
                 self.notes.insert(path.to_owned(), "Not a number".into());
                 cx.notify()
             }
-        }
-    }
-
-    /// How many times its value a number is shown and typed as; the welcome shows it as it is.
-    pub(super) fn times(&self, meta: &Meta) -> f64 {
-        match self.dress() {
-            Dress::Page => meta.shown.unwrap_or(1.),
-            Dress::Welcome => 1.,
         }
     }
 
@@ -79,7 +76,7 @@ impl Settings {
         if let Mode::Edit { path: p, typing } = &self.mode
             && p == path
         {
-            let text = trim(v * self.times(&self.meta.meta(path)));
+            let text = trim(v * times(&self.meta.meta(path)));
             typing.field.update(cx, |f, cx| f.set_text(&text, cx))
         }
     }
@@ -90,10 +87,10 @@ impl Settings {
 
     /// The number at `path` as it is typed.
     pub(super) fn typed(&self, path: &str, cx: &App) -> String {
-        trim(self.span(path, cx).0 * self.times(&self.meta.meta(path)))
+        trim(self.span(path, cx).0 * times(&self.meta.meta(path)))
     }
 
-    /// A number on a page: a slider where settings.json gives its range, then its field.
+    /// A number: a slider where settings.json gives its range, then its field.
     pub(super) fn number(&self, row: &Row, cx: &mut Context<Self>) -> AnyElement {
         let (look, path) = (&self.look, row.path.clone());
         let (v, [min, max, _]) = self.span(&path, cx);
@@ -165,7 +162,7 @@ impl Settings {
     fn number_field(&self, row: &Row, v: f64, cx: &mut Context<Self>) -> AnyElement {
         let (look, path) = (&self.look, row.path.clone());
         let (r, ui) = (&look.roles, &look.ui.settings.number);
-        let shown = trim(v * self.times(&row.meta));
+        let shown = trim(v * times(&row.meta));
         let shown = match &row.meta.unit {
             Some(u) => format!("{shown} {u}"),
             None => shown,
@@ -331,82 +328,6 @@ impl Settings {
                 cx.background_executor().timer(every).await;
             }
         })
-    }
-
-    /// The welcome's number: its value over a fill showing where it sits in its range; drag sideways or turn the wheel
-    /// to change it, press to type it.
-    pub(super) fn scrubber(
-        &self,
-        row: &Row,
-        now: &Value,
-        shipped: Option<&Value>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let look = &self.look;
-        let v = now.as_f64().unwrap_or(0.);
-        let from = shipped.and_then(Value::as_f64);
-        let from = from.or_else(|| self.offered(&row.path)?.as_f64());
-        let (min, max, step) = range(&row.meta, from.unwrap_or(v));
-        let t = ((v - min) / (max - min).max(f64::EPSILON)).clamp(0., 1.) as f32;
-        let path = row.path.clone();
-        // A share is shown as it is here, with no unit.
-        let shown = match (&row.meta.unit, row.meta.shown) {
-            (Some(u), None) => format!("{} {u}", trim(v)),
-            (Some(_), Some(_)) | (None, _) => trim(v),
-        };
-        well(SharedString::from(format!("number {}", path)), look)
-            .w(look.g(24.))
-            .overflow_hidden()
-            .justify_end()
-            .cursor_ew_resize()
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .bottom_0()
-                    .w(parallax::gpui::relative(t))
-                    .bg(hsla(look.roles.accent).opacity(0.18)),
-            )
-            .child(div().relative().child(shown))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener({
-                    let path = path.clone();
-                    move |s, ev: &parallax::gpui::MouseDownEvent, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        s.go(
-                            Event::Open(Mode::Scrub {
-                                path: path.clone(),
-                                from: f32::from(ev.position.x),
-                                was: v,
-                                moved: false,
-                            }),
-                            cx,
-                        )
-                    }
-                }),
-            )
-            .on_scroll(
-                cx.listener(move |s, ev: &parallax::gpui::ScrollEvent, window, cx| {
-                    let d = ev
-                        .delta
-                        .pixel_delta(window.line_height(), window.viewport_size())
-                        .y;
-                    if d == px(0.) {
-                        return;
-                    }
-                    cx.stop_propagation();
-                    let now = live::value(cx, &path)
-                        .0
-                        .and_then(Value::as_f64)
-                        .unwrap_or(v);
-                    let up = if d > px(0.) { step } else { -step };
-                    s.put_number(&path, ((now + up) / step).round() * step, cx)
-                }),
-            )
-            .into_any_element()
     }
 }
 

@@ -8,8 +8,8 @@ use crate::look::pressed;
 use crate::settings::MODIFIERS;
 use crate::shell::Axis;
 use parallax::gpui::{
-    App, AppContext as _, Context, Entity, EntityInputHandler as _, FocusHandle, IntoElement,
-    KeyDownEvent, ParentElement, Render, Styled, Task, WeakEntity, Window, div,
+    App, AppContext as _, Context, ElementInputHandler, Entity, FocusHandle, IntoElement,
+    KeyDownEvent, ParentElement, Render, Styled, Task, WeakEntity, Window, canvas, div,
 };
 use parallax::prelude::*;
 use scute_config::Platform;
@@ -85,14 +85,18 @@ impl Render for Viewer {
                 crate::inlay::draw(shown, stands, p.cell_size, &p.look, &me, remote, window, cx);
             p.reach(Reach::Drawn, cx);
             p.settle_focus(window, cx);
-            Some((drawn, p.aside.as_ref()?.focus.clone()))
+            let a = p.aside.as_ref()?;
+            // A page's typing is its own: none of it may end in the terminal.
+            let typing = (a.shown.takes() != Takes::Page).then(|| cx.entity());
+            Some((drawn, a.focus.clone(), typing))
         });
         let (capture, bubble) = (self.pane.clone(), self.pane.clone());
         div()
             .relative()
             .size_full()
             .key_context(CONTEXT)
-            .children(drawn.ok().flatten().map(|(drawn, focus)| {
+            .children(drawn.ok().flatten().map(|(drawn, focus, typing)| {
+                let keys = focus.clone();
                 div()
                     .size_full()
                     .track_focus(&focus)
@@ -103,6 +107,24 @@ impl Render for Viewer {
                         let _ = bubble.update(cx, |p, cx| p.stray_key(ev, window, cx));
                     })
                     .child(drawn)
+                    // The terminal's text input stands ready here too: the key that goes back to it (`stray_key`) may
+                    // begin an accent, which only the input method can finish.
+                    .children(typing.map(|pane| {
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, cx| {
+                                // The panel's own, or that of a thing in it.
+                                if let Some(at) = window.focused(cx)
+                                    && keys.contains(&at, window)
+                                {
+                                    let text = ElementInputHandler::new(bounds, pane);
+                                    window.handle_input(&at, text, cx)
+                                }
+                            },
+                        )
+                        .absolute()
+                        .size_full()
+                    }))
             }))
     }
 }
@@ -279,16 +301,26 @@ impl TermPane {
         if page || MODIFIERS.contains(&ev.keystroke.key.as_str()) {
             return;
         }
+        // Text goes on to the input method, and the keys follow it once it is whole (`typed_in_panel`): an accent is two
+        // keys, and leaving between them would end it.
+        if self.types(&ev.keystroke) {
+            return;
+        }
+        self.take_keys(window, cx);
+        self.key_down(ev, cx);
+        cx.stop_propagation();
+    }
+
+    /// Text was put in: from the panel, the keys after it are the terminal's too.
+    pub(super) fn typed_in_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if (self.aside.as_ref()).is_some_and(|a| a.focus.contains_focused(window, cx)) {
+            self.take_keys(window, cx);
+        }
+    }
+
+    fn take_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reach(Reach::Back, cx);
         window.focus(&self.focus, cx);
-        // The window's text input was not the terminal's when this key came, so its character is put in here.
-        match &ev.keystroke.key_char {
-            Some(text) if self.types(&ev.keystroke) => {
-                self.replace_text_in_range(None, text, window, cx)
-            }
-            Some(_) | None => self.key_down(ev, cx),
-        }
-        cx.stop_propagation();
     }
 }
 

@@ -42,11 +42,13 @@ impl Settings {
         let ui = self.row_ui();
         let path = row.path.clone();
         let id = |tag: &str| SharedString::from(format!("{tag} {path}"));
-        let control = self.control(row, now, shipped, cx);
+        let control = self.control(row, now, cx);
         let indent = STEP * depth as f32;
         let heading = matches!(row.kind, Kind::Group | Kind::List);
         // The names make one column and each control starts right after it, never across the window.
+        // Its help shows over the name alone: over the control it would hide what is being changed.
         let name = div()
+            .id(id("name"))
             .flex_none()
             .w(look.g((ui.name - indent).max(0.)))
             .map(|d| match self.dress() {
@@ -59,6 +61,10 @@ impl Settings {
                 false => d.text_color(hsla(r.ink)),
             })
             .child(row.name.clone());
+        let name = match row.meta.help.clone() {
+            Some(help) => self.tipped(name, help),
+            None => name,
+        };
         // Only what ships can go back; something the person added is taken away instead.
         let changed = shipped.is_some_and(|s| s != now);
         let body = div()
@@ -76,13 +82,10 @@ impl Settings {
                     .items_center()
                     .children(self.tools(row, shipped, parent, changed, cx)),
             );
-        let mut line = line(id("row"), look, &ui)
+        let line = line(id("row"), look, &ui)
             .pl(look.g(ui.pad + indent))
             .child(name)
             .child(body);
-        if let Some(help) = row.meta.help.clone() {
-            line = self.tipped(line, help);
-        }
         div()
             .flex()
             .flex_col()
@@ -131,13 +134,7 @@ impl Settings {
     }
 
     /// The control a row's kind asks for, or the field it is typed in.
-    pub(super) fn control(
-        &self,
-        row: &Row,
-        now: &Value,
-        shipped: Option<&Value>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(super) fn control(&self, row: &Row, now: &Value, cx: &mut Context<Self>) -> AnyElement {
         let look = &self.look;
         let r = &look.roles;
         let path = row.path.clone();
@@ -162,8 +159,8 @@ impl Settings {
             | Mode::Reset => None,
         };
         match (row.kind, typing) {
-            // A page's number is typed in its own field, between its minus and plus.
-            (Kind::Number, _) if dress == Dress::Page => self.number(row, cx),
+            // A number is typed in its own field, between its minus and plus.
+            (Kind::Number, _) => self.number(row, cx),
             (_, Some(field)) => div().w(look.g(64.)).child(field).into_any_element(),
             (Kind::Group | Kind::List, None) => div().into_any_element(),
             (Kind::Switch, None) => {
@@ -177,7 +174,6 @@ impl Settings {
                     Dress::Welcome => switch(id("sw"), look, on, set),
                 }
             }
-            (Kind::Number, None) => self.scrubber(row, now, shipped, cx),
             (Kind::Colour, None) => self.colour_well(row, now, cx),
             (Kind::Choice | Kind::Font, None) => self.choice(row, now, cx),
             (Kind::Bezier, None) => {
@@ -267,9 +263,9 @@ impl Settings {
             v => v.to_string(),
         };
         let kind = row.kind;
-        let (text, ink) = match (text.is_empty(), self.dress()) {
-            (true, Dress::Page) => (row.meta.empty.clone(), r.ink3),
-            (true, Dress::Welcome) | (false, _) => (text, r.ink),
+        let (text, ink) = match text.is_empty() {
+            true => (row.meta.empty.clone(), r.ink3),
+            false => (text, r.ink),
         };
         // The welcome's text wells stay plain.
         let after = Some(&row.meta.icon).filter(|i| !i.is_empty() && self.dress() == Dress::Page);

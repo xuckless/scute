@@ -374,7 +374,10 @@ impl Scute {
     fn landing_zone(&self, pane: EntityId, cx: &App) -> Option<impl IntoElement + use<>> {
         let edge = match &self.drag {
             Some(Drag::Tab(d)) => d.beside(pane)?,
-            Some(Drag::Landing { .. } | Drag::Rail | Drag::Gap(..) | Drag::Aside(_)) | None => {
+            Some(
+                Drag::Landing { .. } | Drag::Window | Drag::Rail | Drag::Gap(..) | Drag::Aside(_),
+            )
+            | None => {
                 return None;
             }
         };
