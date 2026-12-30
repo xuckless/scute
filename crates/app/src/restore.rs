@@ -38,12 +38,38 @@ pub struct SavedTab {
     pub panes: Saved,
 }
 
+/// How the window stood on its screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Mode {
+    #[default]
+    Windowed,
+    Maximized,
+    Fullscreen,
+}
+
+fn mode<'de, D: Deserializer<'de>>(from: D) -> Result<Mode, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Written {
+        Maximized(bool),
+        Mode(Mode),
+    }
+    Ok(match Written::deserialize(from)? {
+        Written::Maximized(true) => Mode::Maximized,
+        Written::Maximized(false) => Mode::Windowed,
+        Written::Mode(mode) => mode,
+    })
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
     /// The window's size, logical px (its size before, while maximized).
     pub window: Option<[f32; 2]>,
-    pub maximized: bool,
+    /// Read from `maximized`, a yes or no, in a state saved by an older Scute.
+    #[serde(alias = "maximized", deserialize_with = "mode")]
+    pub mode: Mode,
     /// The choices are still to be shown: no state file yet, or one from before there were any.
     #[serde(default = "yes")]
     pub greet: bool,
@@ -127,8 +153,24 @@ pub fn real(folder: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{Saved, State};
+    use super::{Mode, Saved, State};
     use serde_json::json;
+
+    #[test]
+    fn how_the_window_stood_reads_back() {
+        // what the file says, how the window opens
+        let rows = [
+            (json!({}), Mode::Windowed),
+            (json!({"mode": "maximized"}), Mode::Maximized),
+            (json!({"mode": "fullscreen"}), Mode::Fullscreen),
+            (json!({"maximized": true}), Mode::Maximized),
+            (json!({"maximized": false}), Mode::Windowed),
+        ];
+        for (file, mode) in rows {
+            let state: State = serde_json::from_value(file.clone()).expect("a state file");
+            assert_eq!(state.mode, mode, "{file}");
+        }
+    }
 
     #[test]
     fn a_state_file_reads_and_writes_by_its_tabs() {

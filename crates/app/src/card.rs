@@ -4,17 +4,20 @@
 //! over a full-screen program, never without the `Offers` global (the twin and tests don't install it), never when
 //! `shell.json` `offer` is off.
 
+pub mod rex;
+
 use crate::controls::{self, Dress};
 use crate::live::{self, Live};
 use crate::look::{Look, Screen, hsla};
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
-    AnyElement, AnyView, App, BorrowAppContext as _, CornerShape, Global, InteractiveElement,
-    IntoElement, ObjectFit, ParentElement, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage as _, div, img,
+    AnyElement, AnyView, App, BorrowAppContext as _, CornerShape, Div, Global, InteractiveElement,
+    IntoElement, ObjectFit, ParentElement, SharedString, Stateful, StatefulInteractiveElement,
+    Styled, StyledImage as _, div, img,
 };
 use parallax::icons::icon;
 use scute_config::{RowUi, ShellKit};
+use scute_kit::dotfile::{self, Line, Startup};
 use scute_kit::{self as kit, Answer};
 use std::collections::HashMap;
 use std::path::Path;
@@ -42,6 +45,9 @@ pub enum Job {
     /// One recommended tool, by its name in `shell.json` `tools`.
     Install(String),
     RemoveTool(String),
+    /// `scee`'s line into a shell's startup file, and out again.
+    AddLine(Startup),
+    RemoveLine(Startup),
 }
 
 /// What happens to the card.
@@ -104,12 +110,23 @@ fn repaint(cx: &mut App) {
         cx.update_global::<Offers, _>(|o, _| o.found.clear());
     }
     let design = live::design(cx);
+    scute_session::prefer(scute_session::Prefer {
+        shell: design.shell.command.clone(),
+        server: design.ui.rex.server.clone(),
+    });
     let roles = Look::new(design, Screen::PLAIN).roles;
-    if let Some(data) = kit::data_dir()
-        && let Err(e) = kit::repaint(&design.shell, &roles, &data)
-    {
+    let Some(data) = kit::data_dir() else { return };
+    if let Err(e) = kit::repaint(&design.shell, &roles, &data) {
         log::warn!("starship palette: {e}");
     }
+    let shell = design.shell.clone();
+    cx.background_executor()
+        .spawn(async move {
+            if let Err(e) = kit::replugin(&shell, &data) {
+                log::warn!("shell plugins: {e}");
+            }
+        })
+        .detach();
 }
 
 /// The one place the card changes: the new state, then what it asks for, then a redraw.
@@ -191,6 +208,8 @@ fn work(job: Job, cx: &mut App) {
             Job::RemoveAgents => home().and_then(|h| kit::remove_agents(&h, &data)),
             Job::Install(name) => tool(name).and_then(|t| kit::install_tool(t, &data)),
             Job::RemoveTool(name) => tool(name).and_then(|t| kit::remove_tool(t, &data)),
+            Job::AddLine(startup) => startup.add(),
+            Job::RemoveLine(startup) => startup.remove(),
         }
         .map_err(|e| e.to_string())
     });
@@ -318,6 +337,7 @@ pub fn row(
             .rounded(g(m.corner))
             .corner_shape(squircle)
             .backdrop(look.milk(m.milk))
+            .shadow(look.shadows().md)
             .text_size(size)
             .children(rows)
             .into_any_element(),
@@ -334,6 +354,38 @@ pub enum Cards<'a> {
     Tools(&'a [String]),
     /// The agents' row alone (the welcome's agents step).
     Agents,
+    /// A row for each shell's startup file that `scee`'s line can go in.
+    Lines,
+}
+
+/// A row up to its name: in the names' column on a page; in the welcome after its icon, and what the row says or offers
+/// then stands at the card's far edge.
+fn named(
+    id: SharedString,
+    look: &Look,
+    (dress, ui): (Dress, &RowUi),
+    glyph: AnyElement,
+    text: SharedString,
+) -> Stateful<Div> {
+    let row = controls::line(id, look, ui);
+    let name = div().text_color(hsla(look.roles.ink)).child(text.clone());
+    match dress {
+        Dress::Page => row.child(name.flex_none().w(look.g(ui.name))),
+        Dress::Welcome => row
+            .child(
+                div()
+                    .flex_none()
+                    .size(look.g(4.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(glyph),
+            )
+            // A row with no name says something of the one above, from where its name starts.
+            .when(!text.is_empty(), |d| {
+                d.child(name.flex_1().min_w_0().truncate())
+            }),
+    }
 }
 
 /// Recommendations' rows, among the settings' own: each tool (or agents) with its name, state and its one button; then
@@ -366,28 +418,14 @@ pub fn recommendations(
         let press = Box::new(|cx: &mut App| go(Event::Dismiss, cx));
         controls::pressed(id, look, (words.later.clone(), false), press)
     };
-    // A row's icon, its name in the names' column, then what the caller adds.
-    let line = |id: SharedString, glyph: AnyElement, text: SharedString| {
-        let row = crate::controls::line(id, look, ui);
-        let name = div().flex_none().text_color(hsla(r.ink));
-        match dress {
-            Dress::Page if text.is_empty() => row,
-            Dress::Page => row.child(name.w(look.g(ui.name)).child(text)),
-            Dress::Welcome => row
-                .child(
-                    div()
-                        .flex_none()
-                        .size(look.g(4.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(glyph),
-                )
-                // What it says or offers stands at the card's far edge, one under the other.
-                .child(name.flex_1().min_w_0().truncate().child(text)),
-        }
+    let line = |id: SharedString, glyph: AnyElement, text: SharedString| match dress {
+        Dress::Page if text.is_empty() => controls::line(id, look, ui),
+        Dress::Page | Dress::Welcome => named(id, look, (dress, ui), glyph, text),
     };
     let facts = facts(&shell, &data, cards);
+    // Set up all has something to do while the kit is not on, or a row still offers to install.
+    let left = kit::state(&data) != kit::State::On
+        || (facts.iter()).any(|(.., act)| matches!(act, Some((_, true, _))));
     let rows = facts
         .into_iter()
         .map(|(id, glyph, name, help, state, act)| {
@@ -422,7 +460,14 @@ pub fn recommendations(
             });
             line(SharedString::from(format!("rec-{id}")), glyph, name.into())
                 .tooltip(move |_, cx| tip(help.clone(), cx))
-                .children(state.map(|s| div().flex_none().text_color(hsla(r.ink3)).child(s)))
+                .children(state.map(|s| {
+                    div()
+                        .flex_initial()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(hsla(r.ink3))
+                        .child(s)
+                }))
                 .children(press)
                 .into_any_element()
         });
@@ -444,7 +489,7 @@ pub fn recommendations(
             .child(dismiss("rec-failed-dismiss".into()))
             .into_any_element(),
         ],
-        (Card::Quiet, Cards::Tools(_)) => vec![
+        (Card::Quiet, Cards::Tools(_)) if left => vec![
             line(
                 "rec-all".into(),
                 div().into_any_element(),
@@ -461,7 +506,9 @@ pub fn recommendations(
             ))
             .into_any_element(),
         ],
-        (Card::Quiet, Cards::Agents) => Vec::new(),
+        (Card::Quiet, Cards::Tools(_) | Cards::Agents | Cards::Lines) => Vec::new(),
+        // A job's news is told once, under the tools.
+        (Card::Working(_) | Card::Failed(_), Cards::Lines) => Vec::new(),
     };
     rows.chain(foot).collect()
 }
@@ -533,7 +580,58 @@ fn facts(shell: &ShellKit, data: &Path, cards: Cards) -> Vec<Facts> {
                 Some(act),
             )]
         }
+        Cards::Lines => lines(shell),
     }
+}
+
+/// A path as a person writes it, with `~` for their home.
+fn short(path: &Path) -> String {
+    let home = scute_config::store::home_dir();
+    match home.and_then(|h| path.strip_prefix(h).ok().map(Path::to_path_buf)) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
+/// The startup files' rows: what each has of `scee`'s line, and the one button that changes it.
+fn lines(shell: &ShellKit) -> Vec<Facts> {
+    let words = &shell.line;
+    let env = |k: &str| std::env::var(k).ok();
+    let scee = scute_config::store::program("scee").is_some();
+    dotfile::startups(&env)
+        .into_iter()
+        .map(|startup| {
+            let file = short(&startup.file);
+            let say = |text: &str| {
+                text.replace("{file}", &file)
+                    .replace("{line}", startup.line)
+            };
+            let press = |label: &str, main, job| Some((label.to_owned(), main, job));
+            let (state, act) = match startup.state() {
+                Ok(Line::Absent) if scee => (
+                    say(&words.adds),
+                    press(&words.add, true, Job::AddLine(startup.clone())),
+                ),
+                Ok(Line::Absent) => (words.missing.clone(), None),
+                Ok(Line::Ours) => (
+                    say(&words.added),
+                    press(&shell.card.remove, false, Job::RemoveLine(startup.clone())),
+                ),
+                Ok(Line::Theirs) => (say(&words.theirs), None),
+                Err(_) => (say(&words.broken), None),
+            };
+            let id = startup.kit.id();
+            let name = shell.names.get(id).cloned().unwrap_or_else(|| id.into());
+            (
+                format!("line-{id}"),
+                "terminal".to_owned(),
+                name,
+                words.help.clone(),
+                state,
+                act,
+            )
+        })
+        .collect()
 }
 
 #[cfg(test)]

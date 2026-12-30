@@ -195,228 +195,278 @@ impl<T, B> Mode<T, B> {
         match ev {
             Event::Open(mode) => (mode, Act::Redraw),
             Event::Done => (M::Idle, Act::Redraw),
-            Event::Escape => match self {
-                M::Idle => (M::Idle, Act::Close),
-                M::Edit { .. }
-                | M::AddKey { .. }
-                | M::Import(_)
-                | M::Slide { .. }
-                | M::Hold { .. }
-                | M::Reset
-                | M::Colour { .. }
-                | M::Bezier(_)
-                | M::Scrub { .. }
-                | M::Record { .. }
-                | M::FindKey => (M::Idle, Act::Take),
-            },
-            // Nothing reaches the app's shortcuts while a chord is being taken.
-            Event::Modifier => match self {
-                m @ (M::Record { clash: None, .. } | M::FindKey) => (m, Act::Take),
-                m @ (M::Idle
-                | M::Edit { .. }
-                | M::AddKey { .. }
-                | M::Import(_)
-                | M::Slide { .. }
-                | M::Hold { .. }
-                | M::Reset
-                | M::Colour { .. }
-                | M::Bezier(_)
-                | M::Scrub { .. }
-                | M::Record { clash: Some(_), .. }) => (m, Act::Ignore),
-            },
+            Event::Escape => self.escape(),
+            Event::Modifier => self.modifier(),
             Event::Chord {
                 chord,
                 spec,
                 owners,
-            } => match self {
-                M::Record {
-                    action,
-                    index,
-                    clash: None,
-                } => match owners.into_iter().find(|o| *o != action) {
-                    Some(other) => (
-                        M::Record {
-                            action,
-                            index,
-                            clash: Some((other, spec)),
-                        },
-                        Act::Take,
-                    ),
-                    None => (
-                        M::Idle,
-                        Act::Bind {
-                            action,
-                            index,
-                            spec,
-                        },
-                    ),
-                },
-                M::FindKey => (M::Idle, Act::Find(chord)),
-                M::Idle if chord == enter() => (M::Idle, Act::Next),
-                // Not a chord for the app: it goes where it goes from any control.
-                m @ (M::Idle
-                | M::Edit { .. }
-                | M::AddKey { .. }
-                | M::Import(_)
-                | M::Slide { .. }
-                | M::Hold { .. }
-                | M::Reset
-                | M::Colour { .. }
-                | M::Bezier(_)
-                | M::Scrub { .. }
-                | M::Record { clash: Some(_), .. })
-                    if walks(&chord).is_some() =>
-                {
-                    let back = walks(&chord).unwrap_or_default();
-                    m.next(Event::Walk { back })
-                }
-                m @ (M::Idle
-                | M::Edit { .. }
-                | M::AddKey { .. }
-                | M::Import(_)
-                | M::Slide { .. }
-                | M::Hold { .. }
-                | M::Reset
-                | M::Colour { .. }
-                | M::Bezier(_)
-                | M::Scrub { .. }
-                | M::Record { clash: Some(_), .. }) => (m, Act::Ignore),
-            },
-            // Waiting for a chord needs the pane's focus: keys typed elsewhere are not a chord.
-            Event::Blur => match self {
-                M::Record { .. } | M::FindKey => (M::Idle, Act::Redraw),
-                m @ (M::Idle
-                | M::Edit { .. }
-                | M::AddKey { .. }
-                | M::Import(_)
-                | M::Slide { .. }
-                | M::Hold { .. }
-                | M::Reset
-                | M::Colour { .. }
-                | M::Bezier(_)
-                | M::Scrub { .. }) => (m, Act::Ignore),
-            },
-            Event::Move { x, left } => match self {
-                // The button came up somewhere the pane didn't hear it: the drag is over.
-                M::Scrub { .. } | M::Slide { .. } | M::Hold { .. } if !left => {
-                    (M::Idle, Act::Redraw)
-                }
-                M::Slide { path, left, width } => {
-                    let t = ((x - left) / width.max(1.)).clamp(0., 1.);
-                    let act = Act::Slide {
-                        path: path.clone(),
-                        t,
-                    };
-                    (M::Slide { path, left, width }, act)
-                }
-                // The pointer trembling on a held button lets nothing go.
-                m @ M::Hold { .. } => (m, Act::Ignore),
-                M::Scrub {
-                    path,
-                    from,
-                    was,
-                    moved,
-                } => {
-                    let dx = x - from;
-                    let moved = moved || dx.abs() > SCRUB_SLOP;
-                    let act = match moved {
-                        true => Act::Scrub {
-                            path: path.clone(),
-                            was,
-                            dx,
-                        },
-                        false => Act::Ignore,
-                    };
-                    (
-                        M::Scrub {
-                            path,
-                            from,
-                            was,
-                            moved,
-                        },
-                        act,
-                    )
-                }
-                m @ (M::Idle
-                | M::Edit { .. }
-                | M::AddKey { .. }
-                | M::Import(_)
-                | M::Reset
-                | M::Colour { .. }
-                | M::Bezier(_)
-                | M::Record { .. }
-                | M::FindKey) => (m, Act::Ignore),
-            },
-            Event::Up => match self {
-                // A press that never moved is a press to type it.
-                M::Scrub {
-                    path, moved: false, ..
-                } => (M::Idle, Act::Type(path)),
-                M::Scrub { moved: true, .. } | M::Slide { .. } | M::Hold { .. } => {
-                    (M::Idle, Act::Redraw)
-                }
-                m @ (M::Idle
-                | M::Edit { .. }
-                | M::AddKey { .. }
-                | M::Import(_)
-                | M::Reset
-                | M::Colour { .. }
-                | M::Bezier(_)
-                | M::Record { .. }
-                | M::FindKey) => (m, Act::Ignore),
-            },
+            } => self.chord(chord, spec, owners),
+            Event::Blur => self.blur(),
+            Event::Move { x, left } => self.pointer_moved(x, left),
+            Event::Up => self.up(),
             Event::Changed(root) => match self.inside(&root) {
                 true => (M::Idle, Act::Redraw),
                 false => (self, Act::Ignore),
             },
-            Event::Hsv(hsv) => match self {
-                M::Colour { path, typing, .. } => (M::Colour { path, hsv, typing }, Act::Redraw),
-                m @ (M::Idle
-                | M::Edit { .. }
-                | M::AddKey { .. }
-                | M::Import(_)
-                | M::Slide { .. }
-                | M::Hold { .. }
-                | M::Reset
-                | M::Bezier(_)
-                | M::Scrub { .. }
-                | M::Record { .. }
-                | M::FindKey) => (m, Act::Ignore),
+            Event::Hsv(hsv) => self.knobs(hsv),
+            Event::Beat => self.beat(),
+            Event::Walk { back } => self.walk(back),
+        }
+    }
+
+    /// Escape, with no modifier.
+    fn escape(self) -> (Mode<T, B>, Act) {
+        use Mode as M;
+        match self {
+            M::Idle => (M::Idle, Act::Close),
+            M::Edit { .. }
+            | M::AddKey { .. }
+            | M::Import(_)
+            | M::Slide { .. }
+            | M::Hold { .. }
+            | M::Reset
+            | M::Colour { .. }
+            | M::Bezier(_)
+            | M::Scrub { .. }
+            | M::Record { .. }
+            | M::FindKey => (M::Idle, Act::Take),
+        }
+    }
+
+    /// Nothing reaches the app's shortcuts while a chord is being taken.
+    fn modifier(self) -> (Mode<T, B>, Act) {
+        use Mode as M;
+        match self {
+            m @ (M::Record { clash: None, .. } | M::FindKey) => (m, Act::Take),
+            m @ (M::Idle
+            | M::Edit { .. }
+            | M::AddKey { .. }
+            | M::Import(_)
+            | M::Slide { .. }
+            | M::Hold { .. }
+            | M::Reset
+            | M::Colour { .. }
+            | M::Bezier(_)
+            | M::Scrub { .. }
+            | M::Record { clash: Some(_), .. }) => (m, Act::Ignore),
+        }
+    }
+
+    /// A key while the pane has focus.
+    fn chord(self, chord: Chord, spec: String, owners: Vec<String>) -> (Mode<T, B>, Act) {
+        use Mode as M;
+        match self {
+            M::Record {
+                action,
+                index,
+                clash: None,
+            } => match owners.into_iter().find(|o| *o != action) {
+                Some(other) => (
+                    M::Record {
+                        action,
+                        index,
+                        clash: Some((other, spec)),
+                    },
+                    Act::Take,
+                ),
+                None => (
+                    M::Idle,
+                    Act::Bind {
+                        action,
+                        index,
+                        spec,
+                    },
+                ),
             },
-            Event::Beat => match self {
-                M::Hold { path, by, beat } => {
-                    let act = Act::Step {
+            M::FindKey => (M::Idle, Act::Find(chord)),
+            M::Idle if chord == enter() => (M::Idle, Act::Next),
+            // Not a chord for the app: it goes where it goes from any control.
+            m @ (M::Idle
+            | M::Edit { .. }
+            | M::AddKey { .. }
+            | M::Import(_)
+            | M::Slide { .. }
+            | M::Hold { .. }
+            | M::Reset
+            | M::Colour { .. }
+            | M::Bezier(_)
+            | M::Scrub { .. }
+            | M::Record { clash: Some(_), .. })
+                if walks(&chord).is_some() =>
+            {
+                let back = walks(&chord).unwrap_or_default();
+                m.next(Event::Walk { back })
+            }
+            m @ (M::Idle
+            | M::Edit { .. }
+            | M::AddKey { .. }
+            | M::Import(_)
+            | M::Slide { .. }
+            | M::Hold { .. }
+            | M::Reset
+            | M::Colour { .. }
+            | M::Bezier(_)
+            | M::Scrub { .. }
+            | M::Record { clash: Some(_), .. }) => (m, Act::Ignore),
+        }
+    }
+
+    /// Waiting for a chord needs the pane's focus: keys typed elsewhere are not a chord.
+    fn blur(self) -> (Mode<T, B>, Act) {
+        use Mode as M;
+        match self {
+            M::Record { .. } | M::FindKey => (M::Idle, Act::Redraw),
+            m @ (M::Idle
+            | M::Edit { .. }
+            | M::AddKey { .. }
+            | M::Import(_)
+            | M::Slide { .. }
+            | M::Hold { .. }
+            | M::Reset
+            | M::Colour { .. }
+            | M::Bezier(_)
+            | M::Scrub { .. }) => (m, Act::Ignore),
+        }
+    }
+
+    /// The pointer moved.
+    fn pointer_moved(self, x: f32, left: bool) -> (Mode<T, B>, Act) {
+        use Mode as M;
+        match self {
+            // The button came up somewhere the pane didn't hear it: the drag is over.
+            M::Scrub { .. } | M::Slide { .. } | M::Hold { .. } if !left => (M::Idle, Act::Redraw),
+            M::Slide { path, left, width } => {
+                let t = ((x - left) / width.max(1.)).clamp(0., 1.);
+                let act = Act::Slide {
+                    path: path.clone(),
+                    t,
+                };
+                (M::Slide { path, left, width }, act)
+            }
+            // The pointer trembling on a held button lets nothing go.
+            m @ M::Hold { .. } => (m, Act::Ignore),
+            M::Scrub {
+                path,
+                from,
+                was,
+                moved,
+            } => {
+                let dx = x - from;
+                let moved = moved || dx.abs() > SCRUB_SLOP;
+                let act = match moved {
+                    true => Act::Scrub {
                         path: path.clone(),
-                        by,
-                    };
-                    (M::Hold { path, by, beat }, act)
-                }
-                m @ (M::Idle
-                | M::Edit { .. }
-                | M::AddKey { .. }
-                | M::Import(_)
-                | M::Slide { .. }
-                | M::Reset
-                | M::Colour { .. }
-                | M::Bezier(_)
-                | M::Scrub { .. }
-                | M::Record { .. }
-                | M::FindKey) => (m, Act::Ignore),
-            },
-            Event::Walk { back } => match self {
-                M::Reset => (M::Reset, Act::Other),
-                // The keys are no longer the pane's to take a chord from.
-                M::Record { .. } | M::FindKey => (M::Idle, Act::Walk { back }),
-                m @ (M::Idle
-                | M::Edit { .. }
-                | M::AddKey { .. }
-                | M::Import(_)
-                | M::Slide { .. }
-                | M::Hold { .. }
-                | M::Colour { .. }
-                | M::Bezier(_)
-                | M::Scrub { .. }) => (m, Act::Walk { back }),
-            },
+                        was,
+                        dx,
+                    },
+                    false => Act::Ignore,
+                };
+                (
+                    M::Scrub {
+                        path,
+                        from,
+                        was,
+                        moved,
+                    },
+                    act,
+                )
+            }
+            m @ (M::Idle
+            | M::Edit { .. }
+            | M::AddKey { .. }
+            | M::Import(_)
+            | M::Reset
+            | M::Colour { .. }
+            | M::Bezier(_)
+            | M::Record { .. }
+            | M::FindKey) => (m, Act::Ignore),
+        }
+    }
+
+    /// The left button came up.
+    fn up(self) -> (Mode<T, B>, Act) {
+        use Mode as M;
+        match self {
+            // A press that never moved is a press to type it.
+            M::Scrub {
+                path, moved: false, ..
+            } => (M::Idle, Act::Type(path)),
+            M::Scrub { moved: true, .. } | M::Slide { .. } | M::Hold { .. } => {
+                (M::Idle, Act::Redraw)
+            }
+            m @ (M::Idle
+            | M::Edit { .. }
+            | M::AddKey { .. }
+            | M::Import(_)
+            | M::Reset
+            | M::Colour { .. }
+            | M::Bezier(_)
+            | M::Record { .. }
+            | M::FindKey) => (m, Act::Ignore),
+        }
+    }
+
+    /// The colour picker's knobs.
+    fn knobs(self, hsv: [f32; 3]) -> (Mode<T, B>, Act) {
+        use Mode as M;
+        match self {
+            M::Colour { path, typing, .. } => (M::Colour { path, hsv, typing }, Act::Redraw),
+            m @ (M::Idle
+            | M::Edit { .. }
+            | M::AddKey { .. }
+            | M::Import(_)
+            | M::Slide { .. }
+            | M::Hold { .. }
+            | M::Reset
+            | M::Bezier(_)
+            | M::Scrub { .. }
+            | M::Record { .. }
+            | M::FindKey) => (m, Act::Ignore),
+        }
+    }
+
+    /// The held button's beat.
+    fn beat(self) -> (Mode<T, B>, Act) {
+        use Mode as M;
+        match self {
+            M::Hold { path, by, beat } => {
+                let act = Act::Step {
+                    path: path.clone(),
+                    by,
+                };
+                (M::Hold { path, by, beat }, act)
+            }
+            m @ (M::Idle
+            | M::Edit { .. }
+            | M::AddKey { .. }
+            | M::Import(_)
+            | M::Slide { .. }
+            | M::Reset
+            | M::Colour { .. }
+            | M::Bezier(_)
+            | M::Scrub { .. }
+            | M::Record { .. }
+            | M::FindKey) => (m, Act::Ignore),
+        }
+    }
+
+    /// Tab or an arrow that nothing used.
+    fn walk(self, back: bool) -> (Mode<T, B>, Act) {
+        use Mode as M;
+        match self {
+            M::Reset => (M::Reset, Act::Other),
+            // The keys are no longer the pane's to take a chord from.
+            M::Record { .. } | M::FindKey => (M::Idle, Act::Walk { back }),
+            m @ (M::Idle
+            | M::Edit { .. }
+            | M::AddKey { .. }
+            | M::Import(_)
+            | M::Slide { .. }
+            | M::Hold { .. }
+            | M::Colour { .. }
+            | M::Bezier(_)
+            | M::Scrub { .. }) => (m, Act::Walk { back }),
         }
     }
 }

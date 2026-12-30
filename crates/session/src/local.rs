@@ -1,5 +1,6 @@
 //! A shell on this machine through a PTY. Two threads: one reads the program, one writes to it.
 
+use crate::prefer::preferred;
 use crate::{Answers, Error, IN_CAP, Input, OUT_CAP, Output, Pane};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use scute_config::store::{KIT_BIN, KIT_DIR, KIT_ENV, KIT_ON, PROMPT_FILE, data_dir};
@@ -302,9 +303,9 @@ pub fn open(
             pixel_height: 0,
         })
         .map_err(pty_err)?;
-    let shell = command
-        .first()
-        .cloned()
+    let chosen = Some(preferred().shell).filter(|s| !s.is_empty());
+    let shell = (command.first().cloned())
+        .or(chosen)
         .unwrap_or_else(scute_config::store::default_shell);
     let mut cmd = CommandBuilder::new(shell);
     cmd.args(command.iter().skip(1));

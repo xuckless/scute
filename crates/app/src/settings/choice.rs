@@ -24,6 +24,17 @@ fn value(now: &Value, c: &str) -> Value {
     }
 }
 
+/// What a row shows as chosen: its value, except that a motion mode nobody chose is what the system's wish gives.
+fn chosen(row: &Row, now: &Value, cx: &App) -> String {
+    match word(now).as_str() {
+        "system" if row.path == "ui/motion/mode" => {
+            let pace = live::design(cx).ui.motion.pace(cx.reduce_motion());
+            word(&json!(pace))
+        }
+        other => other.to_owned(),
+    }
+}
+
 impl Settings {
     /// Every choice of a row, in order: the ones settings.json lists, or what its `@` name stands for.
     fn choices(&self, row: &Row, cx: &App) -> Vec<String> {
@@ -78,7 +89,13 @@ impl Settings {
         match short {
             true => {
                 let choices = (few.iter())
-                    .map(|c| (c.clone(), self.worded(row, c, cx), *c == word(now)))
+                    .map(|c| {
+                        (
+                            c.clone(),
+                            self.worded(row, c, cx),
+                            *c == chosen(row, now, cx),
+                        )
+                    })
                     .collect();
                 let name = row.name.clone();
                 segments(

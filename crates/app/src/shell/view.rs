@@ -2,12 +2,14 @@
 //! drags, and the window's frame around them.
 
 use super::frame::{BESIDE_SHEET, Frame, Ground, In, Shows, only};
+use super::motion::{Move, Moving, ease};
+use super::sheets::Stands;
 use super::tabdrag::{Shown, shown};
 use super::{ACTIONS, Ask, Drag, MENUS, Menu, Over, Scute, Shut, Split, Spot, Tab, state_of};
 use crate::look::{Room, Screen, hsla, now, room};
 use crate::menu::Place;
 use crate::programs::{app_icon, tile};
-use crate::settings::Ground as Stands;
+use crate::settings::Ground as Under;
 use crate::wallpaper;
 use parallax::gpui::{
     Anchor, AnyElement, App, Context, CornerShape, CustomMaterial, Div, ExternalPaths, FontWeight,
@@ -49,9 +51,9 @@ pub(super) fn rgba(c: Rgb) -> [f32; 4] {
     ]
 }
 
-/// Where things landed on screen, by slot (`SEEN_*`), as (x, y, w, h) in window px: the frame's shader casts the
-/// shadows of what it can see, so it needs their real places. A change draws one more frame.
-fn measure(seen: &Rc<Cell<[[f32; 4]; 3]>>, slot: usize) -> impl IntoElement {
+/// Where things landed on screen, by slot (`SEEN_*`), as (x, y, w, h) in window px: the frame's shader
+/// leaves out what a sheet covers, so it needs their real places. A change draws one more frame.
+fn measure(seen: &Rc<Cell<[[f32; 4]; 2]>>, slot: usize) -> impl IntoElement {
     let seen = seen.clone();
     canvas(
         |_, _, _| (),
@@ -93,7 +95,6 @@ pub(super) fn spot(spots: &Rc<RefCell<HashMap<Spot, [f32; 4]>>>, key: Spot) -> i
 }
 pub(super) const SEEN_BODY: usize = 0;
 pub(super) const SEEN_SHEET: usize = 1;
-pub(super) const SEEN_PILL: usize = 2;
 
 impl Render for Scute {
     /// The frame, and on it the bar and the body, which are kept as they were drawn while only the frame changes.
@@ -207,13 +208,7 @@ impl Scute {
                 )
         });
         let palette = self.overlay(window, cx);
-        // The active tab's sheets, or only its focused pane while zoomed.
-        let pages = self.tabs.get(self.active).map(|t| {
-            let focused = t.focused.entity_id();
-            let zoomed = Split::Pane(t.focused.clone());
-            let shown = if t.zoomed { &zoomed } else { &t.root };
-            self.sheets(shown, Vec::new(), focused, cx)
-        });
+        let settings = self.settings.as_ref().map(|(s, _)| s.clone());
         let pages = div()
             .relative()
             .flex_1()
@@ -221,19 +216,22 @@ impl Scute {
             .h_full()
             .flex()
             .child(measure(&self.seen, SEEN_SHEET))
-            .map(|d| match &self.settings {
-                Some((s, _)) => {
+            // Down the side the tabs slide up and down, never over the bar.
+            .when(self.side != Side::Top, |d| d.overflow_hidden())
+            .map(|d| match settings {
+                Some(s) => {
+                    self.stage.borrow_mut().hide();
                     let ground = s.read(cx).ground();
                     let shows = match ground {
-                        Stands::Terminal => Shows::Blur,
-                        Stands::Solid => Shows::Nothing,
-                        Stands::Field => Shows::Field,
+                        Under::Terminal => Shows::Blur,
+                        Under::Solid => Shows::Nothing,
+                        Under::Field => Shows::Field,
                     };
                     d.child(s.clone())
                         .child(self.covers(s.entity_id(), shows))
-                        .children((ground == Stands::Terminal).then(|| self.glass(In::Body)))
+                        .children((ground == Under::Terminal).then(|| self.glass(In::Body)))
                 }
-                None => d.children(pages),
+                None => d.children(self.pages(cx)),
             });
         self.body(cx)
             .children(palette)
@@ -245,6 +243,70 @@ impl Scute {
 }
 
 impl Scute {
+    /// The tab on show's panes on their sheets, with those just closed going away under them; while tabs slide, the
+    /// ones still in sight beside it.
+    fn pages(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let held = self.drag.is_some();
+        (self.stage.borrow_mut()).see(&self.look, &self.tabs, self.active, held, cx);
+        let (leaving, sliding) = {
+            let stage = self.stage.borrow();
+            (stage.leaving(), stage.sliding())
+        };
+        let mut pages: Vec<AnyElement> = Vec::new();
+        for pane in leaving {
+            let sheet = self.sheets(
+                &Split::Pane(pane.clone()),
+                Vec::new(),
+                pane.entity_id(),
+                Stands::Closed,
+                cx,
+            );
+            // It takes no presses on its way out.
+            let gone = div().id(("closed", pane.entity_id())).absolute().inset_0();
+            pages.push(
+                gone.child(sheet)
+                    .child(div().absolute().inset_0().occlude())
+                    .into_any_element(),
+            );
+        }
+        // The one on show last: it is over the one it takes over from.
+        let others = (0..self.tabs.len()).filter(|i| *i != self.active);
+        for i in others.chain([self.active]) {
+            let Some(t) = self.tabs.get(i) else { continue };
+            let on = i == self.active;
+            let away = self.stage.borrow().away(i, self.active);
+            if !on && !(sliding && away.abs() < 1.) {
+                continue;
+            }
+            // Its sheets, or only its focused pane while zoomed.
+            let zoomed = Split::Pane(t.focused.clone());
+            let (tid, focused) = (t.id, t.focused.entity_id());
+            let shown = if t.zoomed { &zoomed } else { &t.root };
+            let stands = if on { Stands::On } else { Stands::Off };
+            let sheets = self.sheets(shown, Vec::new(), focused, stands, cx);
+            let page = div()
+                .id(("page", tid))
+                .relative()
+                .size_full()
+                .flex()
+                .child(sheets)
+                .when(!on, |d| d.child(div().absolute().inset_0().occlude()));
+            let what = Moving::Page {
+                away,
+                down: self.side != Side::Top,
+                sliding,
+            };
+            pages.push(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(Move::new(&self.stage, what, Rc::default(), page))
+                    .into_any_element(),
+            );
+        }
+        pages
+    }
+
     /// The tabs. Along the top: a row in a frosted well, each a coloured tile and the title, short. Down the side: a
     /// list straight on the field. Either way the active one wears the milky pill, which slides between them.
     fn tabs_view(&mut self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -343,6 +405,7 @@ impl Scute {
             // lifting under the pointer; the active one wears the milky pill.
             .when(!on, |d| {
                 d.backdrop(self.look.milk(tb.milk))
+                    .shadow(self.look.shadows().sm)
                     .hover(|d| d.bg(self.look.wash(tb.hover)))
                     .active(|d| d.bg(self.look.wash(tb.press)))
             })
@@ -351,7 +414,7 @@ impl Scute {
             .aria_selected(on)
             .map(|d| Self::tab_moves(d, tid, cx))
             .child(spot(&self.spots, Spot::Tab(tid)))
-            .when(on, |d| d.child(self.pill(cx)))
+            .when(on, |d| d.child(self.pill()))
             .child(tile)
             .child(
                 div()
@@ -498,6 +561,7 @@ impl Scute {
                 .corner_shape(CornerShape::Continuous)
                 .font_family(SharedString::from(ui.kind.round.clone()))
                 .backdrop(self.look.milk(tb.pill))
+                .shadow(self.look.shadows().md)
                 .text_color(hsla(r.ink))
                 .font_weight(FontWeight::MEDIUM)
                 .child(self.tab_tile(d.from, t, cx))
@@ -516,7 +580,7 @@ impl Scute {
     }
 
     /// The milky pill the active tab wears; it slides from tab to tab.
-    fn pill(&self, cx: &App) -> impl IntoElement + use<> {
+    fn pill(&self) -> impl IntoElement + use<> {
         let tb = &self.look.ui.tabs;
         div()
             .absolute()
@@ -524,14 +588,30 @@ impl Scute {
             .rounded(self.look.g(tb.radius))
             .corner_shape(CornerShape::Continuous)
             .backdrop(self.look.milk(tb.pill))
-            .child(measure(&self.seen, SEEN_PILL))
+            .shadow(self.look.shadows().sm)
             // It glides over everything, so not where the tabs scroll: it would run out of their row.
             .map(|d| match self.tabs_scroll() {
                 true => d.into_any_element(),
                 false => (d.layout_id("tab-pill"))
-                    .with_transition(cx.theme().motion.fast_spatial.clone())
+                    .with_transition(ease(self.look.moves.pill, self.look.moves.ease))
                     .into_any_element(),
             })
+    }
+
+    /// Brings the active tab in sight when the tabs' room changes: the window's, or by the arrows' coming.
+    fn in_sight(&self) -> impl IntoElement + use<> {
+        let (strip, room, active) = (self.strip.clone(), self.strip_room.clone(), self.active);
+        canvas(
+            move |b, window, _| {
+                if room.replace(b.size) != b.size {
+                    strip.scroll_to_item(active);
+                    window.refresh()
+                }
+            },
+            |_, _, _, _| (),
+        )
+        .absolute()
+        .inset_0()
     }
 
     /// Whether more tabs are there than fit.
@@ -710,7 +790,7 @@ impl Scute {
                             .gap(g(tb.strip_gap))
                             .child(self.glass(In::Bar))
                             .children(self.more_tabs(End::First, cx))
-                            .child(strip.children(tabs.drain(..)))
+                            .child(strip.children(tabs.drain(..)).child(self.in_sight()))
                             .children(self.more_tabs(End::Last, cx)),
                     )
                 } else {
@@ -719,16 +799,21 @@ impl Scute {
             })
             // The rest keep one place, at the right end, however many tabs there are. The room before them is the
             // window's title bar: Parallax leaves a double click on anything put in the bar to what was put there.
-            .child(div().id("bar-room").flex_1().h_full().on_click(
-                |ev: &parallax::gpui::ClickEvent, window, _| match (
-                    ev.click_count(),
-                    std::env::consts::OS,
-                ) {
-                    (2, "macos") => window.titlebar_double_click(),
-                    (2, "linux") => window.zoom_window(),
-                    _ => {}
-                },
-            ))
+            .child(
+                div()
+                    .id("bar-room")
+                    .flex_1()
+                    .h_full()
+                    // Windows takes hold of the window here itself; the others read the press.
+                    .window_control_area(parallax::gpui::WindowControlArea::Drag)
+                    .on_click(|ev: &parallax::gpui::ClickEvent, window, _| {
+                        match (ev.click_count(), std::env::consts::OS) {
+                            (2, "macos") => window.titlebar_double_click(),
+                            (2, "linux") => window.zoom_window(),
+                            _ => {}
+                        }
+                    }),
+            )
             .children(after)
     }
 
@@ -751,7 +836,12 @@ impl Scute {
             (Press::Open(m), Some(o)) if m == o => Some(o),
             _ => None,
         };
-        let open = shown.is_some();
+        // The settings and the welcome fill the window under the bar: the command menu's button is their cross.
+        let leaves = (self.settings.as_ref())
+            .filter(|_| matches!(press, Press::Open(Menu::Commands)))
+            .map(|(settings, _)| settings.read(cx).leave().to_owned());
+        let open = shown.is_some() || leaves.is_some();
+        let label = leaves.unwrap_or_else(|| label.to_owned());
         let menu = match (press, shown) {
             (Press::Open(_), Some(m)) => {
                 Some(self.menu_panel(self.menu_rows(m, cx), Place::Hang(Anchor::TopLeft), cx))
@@ -769,13 +859,14 @@ impl Scute {
             .rounded(g(bar_ui.radius))
             .corner_shape(CornerShape::Continuous)
             .backdrop(self.look.milk(bar_ui.milk))
+            .shadow(self.look.shadows().sm)
             .child(self.glass(In::Bar))
             .cursor_pointer()
             .when(open, |d| d.bg(self.look.wash(bar_ui.lit)))
             .hover(|d| d.bg(self.look.wash(bar_ui.hover)))
             .active(|d| d.bg(self.look.wash(bar_ui.press)))
             .role(Role::Button)
-            .aria_label(SharedString::from(label.to_owned()))
+            .aria_label(SharedString::from(label))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(cx.listener(move |s, _, window, cx| {
                 cx.stop_propagation();
@@ -783,6 +874,9 @@ impl Scute {
                     Press::Act(name) => s.act(name, window, cx),
                     // The same press in the same place shuts what it opened.
                     Press::Open(m) if s.menu() == Some(m) => s.open(Over::None, window, cx),
+                    Press::Open(Menu::Commands) if s.settings.is_some() => {
+                        s.open(Over::None, window, cx)
+                    }
                     Press::Open(Menu::Sessions) => s.ask(Ask::Filter, "", window, cx),
                     Press::Open(Menu::Activity) => {
                         let query = String::new();
@@ -857,6 +951,7 @@ impl Scute {
                 .when(waits, |d| {
                     d.cursor_pointer()
                         .backdrop(look.milk(bar.milk))
+                        .shadow(look.shadows().sm)
                         .hover(|d| d.bg(look.wash(bar.hover)))
                         .active(|d| d.bg(look.wash(bar.press)))
                 })
@@ -927,7 +1022,8 @@ impl Scute {
                                 .flex()
                                 .flex_col()
                                 .gap(self.look.g(self.look.ui.tabs.rail_gap))
-                                .children(tabs),
+                                .children(tabs)
+                                .child(self.in_sight()),
                         )
                         .children(self.more_tabs(End::Last, cx)),
                 )
@@ -1120,14 +1216,12 @@ impl Scute {
                     .when_some(over, |s, over| s.title_bar_child(over))
                     .title_bar_child(bar)
                     .child(body),
-                // The system drew its own title bar (Windows): its menu bar goes on the window, and our bar is the
-                // first row under them.
+                // Parallax draws no title bar (Windows): our bar is the first row, the window buttons at its end.
                 false => s.children(over).child(
                     div()
                         .size_full()
                         .flex()
                         .flex_col()
-                        .child(parallax_system::AppMenuBar::new())
                         .child(
                             div()
                                 .flex_none()
@@ -1135,7 +1229,8 @@ impl Scute {
                                 .px(px(ui.bar.inset))
                                 .flex()
                                 .items_center()
-                                .child(bar),
+                                .child(div().flex_1().min_w_0().h_full().child(bar))
+                                .children(crate::chrome::controls(&self.look, window)),
                         )
                         .child(div().flex_1().min_h_0().child(body)),
                 ),

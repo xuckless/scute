@@ -1,12 +1,13 @@
 //! The pane as drawn: the welcome, or the rail beside a page. A page is data (`data/settings.json` `rail`): its cards,
 //! then every other row its roots hold in its Advanced fold.
 
+use super::list::{Block, make};
 use super::mode::{Event, Mode};
 use super::rail::{Rail, rail};
 use super::row::{Tip, tool};
 use super::values::{Known, Walked};
 use super::view::{Go, View};
-use super::{SHORTCUTS, Settings, SettingsEvent, toggle};
+use super::{SHORTCUTS, Settings, toggle};
 use crate::card::Cards;
 use crate::controls::{self, Act, Dress, act, reach};
 use crate::live;
@@ -117,6 +118,9 @@ impl Render for Settings {
                 Ground::Solid => d.bg(hsla(r.ground)),
                 Ground::Field => d,
             })
+            .when(self.ground() != Ground::Field, |d| {
+                d.shadow(look.shadows().sm)
+            })
             .overflow_hidden()
             .font_family(SharedString::from(ui.kind.text.clone()))
             .text_size(look.text())
@@ -166,31 +170,46 @@ fn heading(known: &Known) -> bool {
     matches!(known.row.kind, Kind::Group | Kind::List)
 }
 
-/// The rows of a fold, in order, with how far each steps in: a step for each heading over it. A root's own heading is
-/// said only where there are several roots, and one with nothing under it is left out.
-fn folded<'a>(rows: &'a [Known], page: &Page) -> Vec<(&'a Known, usize)> {
-    let held = |k: &&Known| {
+/// The rows of a fold, in order, by their places in `rows`, with how far each steps in: a step for each heading over it. A
+/// root's own heading is said only where there are several roots, and one with nothing under it is left out.
+fn folded(rows: &[Known], page: &Page) -> Vec<(usize, usize)> {
+    let held = |k: &Known| {
         !drawn(&k.row.path)
             && (k.place.as_ref()).is_some_and(|at| at.page == page.id && at.spot == Spot::Fold)
     };
-    let held: Vec<&Known> = rows.iter().filter(held).collect();
+    let held: Vec<(usize, &Known)> = rows.iter().enumerate().filter(|(_, k)| held(k)).collect();
     let inside =
         |k: &Known, over: &Known| k.row.path != over.row.path && under(&k.row.path, &over.row.path);
     let said = |k: &Known| {
         let only = page.roots.len() == 1 && page.roots[0] == k.row.path;
         // A list or a map may be empty and still take what is added to it.
         let takes = k.row.kind == Kind::List || k.row.meta.map;
-        !heading(k) || !only && (takes || held.iter().any(|o| inside(o, k)))
+        !heading(k) || !only && (takes || held.iter().any(|(_, o)| inside(o, k)))
     };
     let mut over: Vec<&Known> = Vec::new();
     (held.iter().copied())
-        .filter(|k| said(k))
-        .map(|k| {
+        .filter(|(_, k)| said(k))
+        .map(|(i, k)| {
             let steps = over.iter().filter(|o| inside(k, o)).count();
             if heading(k) {
                 over.push(k)
             }
-            (k, steps)
+            (i, steps)
+        })
+        .collect()
+}
+
+/// The blocks of these rows, each with how far it steps in.
+fn row_blocks(walked: &Rc<Walked>, rows: &[(usize, usize)]) -> Vec<Block> {
+    (rows.iter())
+        .map(|&(ix, depth)| {
+            let walked = walked.clone();
+            let key = SharedString::from(walked.rows[ix].row.path.clone());
+            let row = make(move |s, cx| {
+                let k = &walked.rows[ix];
+                s.row(&k.row, &k.now, k.shipped.as_ref(), depth, k.parent, cx)
+            });
+            (key, row)
         })
         .collect()
 }
@@ -198,13 +217,14 @@ fn folded<'a>(rows: &'a [Known], page: &Page) -> Vec<(&'a Known, usize)> {
 impl Settings {
     /// The rail and the page: one page, a search, or what a chord is bound to.
     fn pages(
-        &self,
+        &mut self,
         shape: Rail,
         walked: &Rc<Walked>,
         tip: impl Fn(String, &mut App) -> AnyView + Clone + 'static,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let (look, ui) = (self.look.clone(), &self.look.ui.settings.page);
+        let look = self.look.clone();
+        let ui = &look.ui.settings.page;
         let query = self.view.query().trim().to_lowercase();
         // What the view shows: a page, a search or what a chord is bound to.
         let page = match &self.view {
@@ -212,85 +232,82 @@ impl Settings {
             View::Search { .. } | View::Found { .. } => None,
             // Drawn in its own arm.
             View::Welcome(_) => None,
-        };
+        }
+        .cloned();
+        let page = page.as_ref();
         let on = page.map(|p| self.meta.opener(&p.id).unwrap_or(p).id.clone());
         let rail = self.rail_column(shape, on.as_deref(), cx);
-        let themed = page.is_some_and(|p| {
-            (p.cards.iter().flatten()).any(|item| *item == Item::Part(Part::Themes))
-        });
-        let mut body: Vec<AnyElement> = Vec::new();
+        let themed = page.is_some_and(|p| self.holds(&p.id, Part::Themes));
+        // What stands over the page, then the page.
+        let mut body: Vec<Block> = Vec::new();
         match shape {
             Rail::Named => {}
             // With no words in the rail, the search and the import go over the page.
             Rail::Icons | Rail::Top => {
-                body.push(
+                let finder = make(|s, _| {
+                    let (look, ui) = (&s.look, &s.look.ui.settings);
                     div()
                         .flex_none()
-                        .pr(look.g(look.ui.settings.button.height))
-                        .pb(look.g(ui.card_gap))
-                        .child(self.finder(cx).max_w(look.g(ui.card / 2.)))
-                        .into_any_element(),
-                );
-                let field = self.importing();
-                body.extend(
-                    field.map(|d| d.flex_none().pb(look.g(ui.card_gap)).into_any_element()),
-                );
-                body.extend(self.note("import").map(IntoElement::into_any_element));
+                        .pb(look.g(ui.page.card_gap))
+                        .child(s.finder().max_w(look.g(ui.page.card / 2.)))
+                        .into_any_element()
+                });
+                body.push(("finder".into(), finder));
+                if self.importing().is_some() {
+                    let field = make(|s, _| {
+                        let gap = s.look.g(s.look.ui.settings.page.card_gap);
+                        let field = s.importing().map(|d| d.flex_none().pb(gap));
+                        div().children(field).into_any_element()
+                    });
+                    body.push(("import".into(), field));
+                }
+                if self.note("import").is_some() {
+                    let note = make(|s, _| div().children(s.note("import")).into_any_element());
+                    body.push(("import note".into(), note));
+                }
             }
         }
-        body.push(self.title(page, cx).into_any_element());
-        body.extend(match page {
-            Some(page) => self.page(page, walked, tip, cx),
-            None => self.results(&query, walked, cx),
-        });
+        let shown = page.cloned();
+        let title = make(move |s, cx| s.title(shown.as_ref(), cx).into_any_element());
+        let key = page.map_or("results", |p| p.id.as_str());
+        body.push((SharedString::from(format!("title {key}")), title));
         let [top, right, bottom, left] = ui.pad;
         let column = div()
             .id("settings-page")
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .pt(look.g(top))
             .pr(look.g(right))
             .pl(look.g(left))
             .line_height(look.g(look.ui.settings.line))
             .flex()
             .flex_col();
-        let column = match themed {
+        let column = match page.filter(|_| themed) {
             // The themes scroll by themselves, under what stands over them.
-            true => column.pb(look.g(ui.card_gap)).children(body),
-            false => column
-                .pb(look.g(bottom))
-                .overflow_y_scroll()
-                .track_scroll(&self.scroll)
-                .on_scroll(cx.listener(|s, _, _, _| s.resting = None))
-                .children(body),
+            Some(page) => {
+                let over: Vec<_> = body.iter().map(|(_, block)| block(self, cx)).collect();
+                column
+                    .pt(look.g(top))
+                    .pb(look.g(ui.card_gap))
+                    .children(over)
+                    .children(self.themes_body(page, walked, cx))
+            }
+            None => {
+                body.extend(match page {
+                    Some(page) => self.page(page, walked, tip, cx),
+                    None => self.results(&query, walked, cx),
+                });
+                let list = self.lay(body, cx);
+                column.child(list.pt(look.g(top)).pb(look.g(bottom)).flex_1())
+            }
         };
-        let close = tool(
-            "close-settings".into(),
-            &look,
-            "x",
-            self.meta.words.close.clone(),
-            {
-                let me = cx.entity().downgrade();
-                move |_, cx| {
-                    let _ = me.update(cx, |_, cx| cx.emit(SettingsEvent::Close));
-                }
-            },
-        );
-        // At the page's own corner, under a rail along the top.
-        let corner = div()
-            .absolute()
-            .top(look.g(look.ui.settings.rail.pad[0]))
-            .right(look.g(look.ui.settings.rail.pad[0]))
-            .child(close);
         let beside = div()
             .relative()
             .flex_1()
             .min_w_0()
             .min_h_0()
             .flex()
-            .child(column)
-            .child(corner);
+            .child(column);
         vec![rail.into_any_element(), beside.into_any_element()]
     }
 
@@ -363,6 +380,22 @@ impl Settings {
                 },
             )
         });
+        // The shortcuts are found by their keys too, and what a chord does leads on to the next.
+        let find = match (&self.view, page) {
+            (View::Found { .. }, _) => true,
+            (View::Page(_), Some(p)) => self.holds(&p.id, Part::Shortcuts),
+            (View::Page(_) | View::Search { .. } | View::Welcome(_), _) => false,
+        };
+        let find = find.then(|| {
+            let me = cx.entity().downgrade();
+            let label = (Some("keyboard"), said.find_key.clone());
+            act("find-key", look, label, Act::Plain, move |_, window, cx| {
+                let _ = me.update(cx, |s, cx| {
+                    window.focus(&s.focus, cx);
+                    s.go(Event::Open(Mode::FindKey), cx)
+                });
+            })
+        });
         div()
             .flex_none()
             .h(look.g(ui.title_row))
@@ -381,11 +414,18 @@ impl Settings {
                     .child(title),
             )
             .children(reset)
+            .children(find)
     }
 
     /// A card with `rows` on it.
     pub(super) fn card(&self, rows: Vec<AnyElement>) -> Div {
+        self.card_part(rows, [true, true])
+    }
+
+    /// A card, or one of the blocks a long card is cut into: with the card's top, and with its bottom.
+    pub(super) fn card_part(&self, rows: Vec<AnyElement>, [top, bottom]: [bool; 2]) -> Div {
         let (look, ui) = (&self.look, &self.look.ui.settings.page);
+        let none = px(0.);
         div()
             .flex_none()
             .w_full()
@@ -396,16 +436,29 @@ impl Settings {
             .flex_col()
             .rounded(look.g(ui.card_radius))
             .corner_shape(CornerShape::Continuous)
-            .bg(hsla(look.roles.rest))
+            .bg(hsla(look.card()))
+            .shadow(look.shadows().sm)
+            .when(!top, |d| d.pt(none).rounded_tl(none).rounded_tr(none))
+            .when(!bottom, |d| {
+                d.pb(none).mb(none).rounded_bl(none).rounded_br(none)
+            })
             .children(rows)
     }
 
     /// Cards under quiet heads.
-    pub(super) fn grouped(&self, groups: Vec<(String, Vec<AnyElement>)>) -> Vec<AnyElement> {
+    pub(super) fn grouped(&self, groups: Vec<(String, Vec<Block>)>) -> Vec<Block> {
         (groups.into_iter())
             .filter(|(_, rows)| !rows.is_empty())
-            .flat_map(|(name, rows)| [head(&self.look, name), self.card(rows).into_any_element()])
+            .flat_map(|(name, rows)| {
+                let cards = self.carded(&name, rows);
+                [self.head_block(name)].into_iter().chain(cards)
+            })
             .collect()
+    }
+
+    fn head_block(&self, name: String) -> Block {
+        let key = SharedString::from(format!("head {name}"));
+        (key, make(move |s, _| head(&s.look, name.clone())))
     }
 
     /// One page: its cards, then its fold; with no cards, its rows outright.
@@ -415,55 +468,49 @@ impl Settings {
         walked: &Rc<Walked>,
         tip: impl Fn(String, &mut App) -> AnyView + Clone + 'static,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let (look, rest) = (&self.look, folded(&walked.rows, page));
-        let mut out: Vec<AnyElement> = Vec::new();
-        for card in &page.cards {
+    ) -> Vec<Block> {
+        let rest = folded(&walked.rows, page);
+        let mut out: Vec<Block> = Vec::new();
+        for (i, card) in page.cards.iter().enumerate() {
             match card.as_slice() {
-                // These make cards of their own.
-                [Item::Part(Part::Themes)] => {
-                    let (more, card) = self.fold(page, &rest, cx);
-                    return self.themes_page(walked, more, card, cx);
-                }
                 [Item::Part(Part::Shortcuts)] => {
                     let groups = self.shortcuts("", cx);
                     out.extend(self.grouped(groups))
                 }
                 [Item::Part(Part::Choices)] => {
-                    let groups = self.choice_cards(cx);
+                    let groups = self.choice_cards();
                     out.extend(self.grouped(groups))
                 }
                 items => {
-                    let rows: Vec<AnyElement> = (items.iter())
-                        .flat_map(|item| self.item(page, item, walked, tip.clone(), cx))
-                        .collect();
-                    if !rows.is_empty() {
-                        out.push(self.card(rows).into_any_element())
-                    }
+                    let (owner, walked, tip, items) =
+                        (page.clone(), walked.clone(), tip.clone(), items.to_vec());
+                    let whole = make(move |s, cx| {
+                        let rows: Vec<AnyElement> = (items.iter())
+                            .flat_map(|item| s.item(&owner, item, &walked, tip.clone(), cx))
+                            .collect();
+                        match rows.is_empty() {
+                            true => div().into_any_element(),
+                            false => s.card(rows).into_any_element(),
+                        }
+                    });
+                    out.push((SharedString::from(format!("part {} {i}", page.id)), whole))
                 }
             }
         }
         match page.cards.is_empty() {
-            true => {
-                let rows = self.rows(&rest, cx);
-                out.push(self.card(rows).into_any_element())
-            }
+            true => out.extend(self.carded(&page.id, row_blocks(walked, &rest))),
+            false if rest.is_empty() => {}
             false => {
-                let (more, card) = self.fold(page, &rest, cx);
-                out.extend(more.map(|d| {
-                    d.mb(look.g(look.ui.settings.rail.gap * 2.))
-                        .into_any_element()
-                }));
-                out.extend(card)
+                let owner = page.id.clone();
+                let more = make(move |s, cx| {
+                    let gap = s.look.g(s.look.ui.settings.rail.gap * 2.);
+                    s.more(&owner, cx).mb(gap).into_any_element()
+                });
+                out.push((SharedString::from(format!("more {}", page.id)), more));
+                out.extend(self.fold(page, walked, &rest, cx));
             }
         }
         out
-    }
-
-    fn rows(&self, rows: &[(&Known, usize)], cx: &mut Context<Self>) -> Vec<AnyElement> {
-        (rows.iter())
-            .map(|(k, depth)| self.row(&k.row, &k.now, k.shipped.as_ref(), *depth, k.parent, cx))
-            .collect()
     }
 
     /// What one entry of a card draws.
@@ -480,14 +527,13 @@ impl Settings {
         let part = match item {
             Item::Part(part) => part,
             Item::Row(base) => {
-                let rows: Vec<(&Known, usize)> = (walked.rows.iter())
+                return (walked.rows.iter())
                     .filter(|k| k.place.as_ref().is_some_and(|at| at.base == *base))
                     .map(|k| {
                         let depth = k.row.path.matches('/').count() - base.matches('/').count();
-                        (k, depth)
+                        self.row(&k.row, &k.now, k.shipped.as_ref(), depth, k.parent, cx)
                     })
                     .collect();
-                return self.rows(&rows, cx);
             }
         };
         match part {
@@ -503,6 +549,18 @@ impl Settings {
             Part::Agents => {
                 let ui = (Dress::Page, &self.row_ui());
                 crate::card::recommendations(look, ui, tip, Cards::Agents, cx)
+            }
+            Part::Licences => vec![self.said(&said.licences, &said.open, |_, _, cx| {
+                Settings::open_licences(cx)
+            })],
+            Part::Lines => {
+                let ui = (Dress::Page, &self.row_ui());
+                crate::card::recommendations(look, ui, tip, Cards::Lines, cx)
+            }
+            Part::Rex => {
+                let ui = (Dress::Page, &self.row_ui());
+                let server = self.rex_server(cx);
+                crate::card::rex::rows(look, ui, tip, server, cx)
             }
             Part::Sample => vec![self.sample().into_any_element()],
             Part::About => vec![crate::update::about(look, cx)],
@@ -571,21 +629,12 @@ impl Settings {
         .rounded(look.g(ui.row.radius))
     }
 
-    /// The page's Advanced fold: what presses it open, and its rows on a card once it is.
-    fn fold(
-        &self,
-        page: &Page,
-        rows: &[(&Known, usize)],
-        cx: &mut Context<Self>,
-    ) -> (Option<Stateful<Div>>, Option<AnyElement>) {
-        if rows.is_empty() {
-            return (None, None);
-        }
+    /// The row that opens the page's Advanced fold, and shuts it.
+    fn more(&self, page: &str, cx: &mut Context<Self>) -> Stateful<Div> {
         let (look, ui) = (&self.look, &self.look.ui.settings);
-        let open = self.unfolded.contains(&page.id);
-        let (id, name) = (page.id.clone(), self.meta.words.advanced.clone());
-        let motion = cx.theme().motion.clone();
-        let more = reach(div().id(SharedString::from(format!("more {id}"))), look)
+        let open = self.unfolded.contains(page);
+        let (id, name) = (page.to_owned(), self.meta.words.advanced.clone());
+        reach(div().id(SharedString::from(format!("more {id}"))), look)
             .flex_none()
             .self_start()
             .h(look.g(ui.page.more))
@@ -612,30 +661,61 @@ impl Settings {
                 } else {
                     "chevron-right"
                 })
-                .morphs(SharedString::from(format!("turn {}", page.id)))
+                .morphs(SharedString::from(format!("turn {}", page)))
                 .color(hsla(look.roles.ink2)),
             )
-            .child(name);
-        let card = open.then(|| {
-            let rows = self.rows(rows, cx);
-            let (id, slide) = (
-                SharedString::from(format!("fold {}", page.id)),
-                ui.page.slide,
-            );
-            let slide = look.g(-slide);
-            self.card(rows)
-                .id(id)
+            .child(name)
+    }
+
+    /// The fold's card while it is open. A short one slides in as one; a long one is a block a row, only those on show
+    /// made, so it is there at once.
+    fn fold(
+        &self,
+        page: &Page,
+        walked: &Rc<Walked>,
+        rows: &[(usize, usize)],
+        cx: &mut Context<Self>,
+    ) -> Vec<Block> {
+        if !self.unfolded.contains(&page.id) {
+            return Vec::new();
+        }
+        let blocks = row_blocks(walked, rows);
+        if blocks.len() > self.look.ui.settings.page.long {
+            return self.carded(&page.id, blocks);
+        }
+        let id = SharedString::from(format!("fold {}", page.id));
+        let (motion, key) = (cx.theme().motion.clone(), id.clone());
+        let slide = self.look.g(-self.look.ui.settings.page.slide);
+        let card = make(move |s, cx| {
+            let rows = blocks.iter().map(|(_, row)| row(s, cx)).collect();
+            s.card(rows)
+                .id(id.clone())
                 .transition(Props::OPACITY | Props::TRANSLATE, motion.open.clone())
                 .starting_style(move |s| s.opacity(0.).translate_y(slide))
                 .into_any_element()
         });
-        (Some(more), card)
+        vec![(key, card)]
+    }
+
+    /// The themes' page: its bar, its fold while open, and the themes scrolling under them.
+    fn themes_body(
+        &mut self,
+        page: &Page,
+        walked: &Rc<Walked>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let rest = folded(&walked.rows, page);
+        let more = (!rest.is_empty()).then(|| self.more(&page.id, cx));
+        let fold = (self.fold(page, walked, &rest, cx).iter())
+            .map(|(_, block)| block(self, cx))
+            .collect();
+        self.themes_page(walked, more, fold, cx)
     }
 
     /// The search's hits under their pages' heads, or the actions a chord is bound to.
-    fn results(&self, query: &str, walked: &Rc<Walked>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn results(&self, query: &str, walked: &Rc<Walked>, cx: &mut Context<Self>) -> Vec<Block> {
         let searching = !query.is_empty();
-        let hit = |k: &&Known| {
+        let hit = |k: &Known| {
             let key = words(k.row.path.rsplit('/').next().unwrap_or_default());
             !heading(k)
                 && !drawn(&k.row.path)
@@ -643,48 +723,57 @@ impl Settings {
                     .iter()
                     .any(|s| s.to_lowercase().contains(query))
         };
-        let hits: Vec<&Known> = match searching {
-            true => walked.rows.iter().filter(hit).collect(),
+        let hits: Vec<usize> = match searching {
+            true => (0..walked.rows.len())
+                .filter(|&i| hit(&walked.rows[i]))
+                .collect(),
             false => Vec::new(),
         };
-        let mut out: Vec<AnyElement> = Vec::new();
+        let mut out: Vec<Block> = Vec::new();
         for page in self.meta.pages() {
-            let here = |k: &&&Known| k.place.as_ref().is_some_and(|at| at.page == page.id);
-            let rows: Vec<(&Known, usize)> = hits.iter().filter(here).map(|k| (*k, 0)).collect();
-            let rows = self.rows(&rows, cx);
-            let themes = match (searching, page.id.as_str() == self.page_of("themes")) {
-                (true, true) => self.themes_named(query, walked, cx),
-                (true, false) | (false, _) => None,
+            let here = |i: &&usize| {
+                let place = walked.rows[**i].place.as_ref();
+                place.is_some_and(|at| at.page == page.id)
             };
+            let rows: Vec<(usize, usize)> = hits.iter().filter(here).map(|&i| (i, 0)).collect();
+            let themes = searching
+                && page.id == self.page_of("themes")
+                && (walked.themes.iter()).any(|t| t.name.to_lowercase().contains(query));
             let keys = match page.id == self.page_of(SHORTCUTS) {
                 true => self.shortcuts(query, cx),
                 false => Vec::new(),
             };
-            if !rows.is_empty() || themes.is_some() {
-                out.push(head(&self.look, page.name.clone()));
+            if !rows.is_empty() || themes {
+                out.push(self.head_block(page.name.clone()));
             }
             if !rows.is_empty() {
-                out.push(self.card(rows).into_any_element())
+                out.extend(self.carded(&page.id, row_blocks(walked, &rows)))
             }
-            out.extend(themes);
+            if themes {
+                let (walked, query) = (walked.clone(), query.to_owned());
+                let cards = make(move |s, cx| {
+                    let cards = s.themes_named(&query, &walked, cx);
+                    div().children(cards).into_any_element()
+                });
+                out.push(("themes named".into(), cards));
+            }
             out.extend(self.grouped(keys))
         }
         if out.is_empty() {
-            let look = &self.look;
-            out.push(
+            let nothing = make(|s, _| {
                 div()
-                    .text_color(hsla(look.roles.ink3))
-                    .child(self.meta.words.nothing.clone())
-                    .into_any_element(),
-            );
+                    .text_color(hsla(s.look.roles.ink3))
+                    .child(s.meta.words.nothing.clone())
+                    .into_any_element()
+            });
+            out.push(("nothing".into(), nothing));
         }
         out
     }
 
     /// Your choices, each a switch after its name; what it means shows on hover. One whose settings all have a row on a
     /// card is not said twice on a page; the welcome, which has no such cards, says them all.
-    pub(super) fn choice_cards(&self, cx: &mut Context<Self>) -> Vec<(String, Vec<AnyElement>)> {
-        let (look, ui) = (&self.look, self.row_ui());
+    pub(super) fn choice_cards(&self) -> Vec<(String, Vec<Block>)> {
         let page = self.dress() == Dress::Page;
         let carded =
             |path: &String| page && self.meta.place(path).is_some_and(|p| p.spot == Spot::Card);
@@ -692,12 +781,16 @@ impl Settings {
             .map(|group| {
                 let left = (group.choices.iter()).filter(|c| !c.set.keys().all(carded));
                 let rows = left.map(|c| {
-                    let (is, whole) = (crate::choices::on(c, cx), c.clone());
-                    let row =
-                        controls::line(SharedString::from(format!("choice {}", c.name)), look, &ui)
+                    let whole = c.clone();
+                    let key = SharedString::from(format!("choice {}", c.name));
+                    let id = key.clone();
+                    let row = make(move |s, cx| {
+                        let (look, ui, c) = (&s.look, s.row_ui(), &whole);
+                        let (is, set) = (crate::choices::on(c, cx), c.clone());
+                        let row = controls::line(id.clone(), look, &ui)
                             .child(
                                 div()
-                                    .map(|d| match self.dress() {
+                                    .map(|d| match s.dress() {
                                         Dress::Page => d.flex_shrink(1.).w(look.g(ui.name_long)),
                                         Dress::Welcome => d.flex_1().min_w_0(),
                                     })
@@ -708,9 +801,11 @@ impl Settings {
                                 SharedString::from(format!("is {}", c.name)),
                                 c.name.clone(),
                                 is,
-                                move |to, _, cx| crate::choices::turn(&whole, to, cx),
+                                move |to, _, cx| crate::choices::turn(&set, to, cx),
                             ));
-                    self.tipped(row, c.about.clone()).into_any_element()
+                        s.tipped(row, c.about.clone()).into_any_element()
+                    });
+                    (key, row)
                 });
                 (group.name.clone(), rows.collect::<Vec<_>>())
             })
@@ -755,16 +850,18 @@ mod tests {
         for (page, path, want) in table {
             let at = of(page)
                 .iter()
-                .find(|(k, _)| k.row.path == path)
+                .find(|(i, _)| rows[*i].row.path == path)
                 .map(|(_, d)| *d);
             assert_eq!(at, want, "{page} {path}");
         }
         // Every heading has something under it.
         for page in meta.pages() {
-            for (k, _) in of(&page.id) {
+            for (i, _) in of(&page.id) {
+                let k = &rows[i];
                 let full = of(&page.id)
                     .iter()
-                    .any(|(o, _)| under(&o.row.path, &k.row.path) && o.row.path != k.row.path);
+                    .map(|(o, _)| &rows[*o])
+                    .any(|o| under(&o.row.path, &k.row.path) && o.row.path != k.row.path);
                 let open = k.row.kind != Kind::Group || k.row.meta.map;
                 assert!(full || open, "{} is empty on {}", k.row.path, page.id);
             }

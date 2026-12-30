@@ -71,8 +71,8 @@ pub fn act(
     let (r, ui) = (&look.roles, &look.ui.settings.button);
     let over = look.wash(look.ui.settings.row.hover);
     let (ground, ink) = match act {
-        Act::Plain => (look.raised(), r.ink),
-        Act::Main => (look.act(), r.accent),
+        Act::Plain => (look.solid(look.raised()), r.ink),
+        Act::Main => (look.solid(look.act()), r.accent),
         Act::Red => (hsla(r.red), r.ground),
         Act::Quiet => (look.wash(0.), r.ink2),
     };
@@ -87,6 +87,8 @@ pub fn act(
         .corner_shape(CornerShape::Continuous)
         .text_color(hsla(ink))
         .bg(ground)
+        // One with no ground casts nothing.
+        .when(!matches!(act, Act::Quiet), |d| d.shadow(look.shadows().sm))
         .cursor_pointer()
         .hover(move |d| d.bg(ground.blend(over)))
         .active(|d| d.scale(ui.press))

@@ -516,7 +516,8 @@ impl EntityInputHandler for Field {
 struct Words(Entity<Field>);
 
 impl Element for Words {
-    type RequestLayoutState = ();
+    /// The line's height as laid out: what a menu hangs from may give another at the painting.
+    type RequestLayoutState = Pixels;
     type PrepaintState = Option<ShapedLine>;
 
     fn id(&self) -> Option<ElementId> {
@@ -533,11 +534,12 @@ impl Element for Words {
         _: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
-    ) -> (LayoutId, ()) {
+    ) -> (LayoutId, Pixels) {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.size.height = window.line_height().into();
-        (window.request_layout(style, [], cx), ())
+        let line_height = window.line_height();
+        style.size.height = line_height.into();
+        (window.request_layout(style, [], cx), line_height)
     }
 
     fn prepaint(
@@ -545,7 +547,7 @@ impl Element for Words {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _: &mut (),
+        _: &mut Pixels,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<ShapedLine> {
@@ -620,7 +622,7 @@ impl Element for Words {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _: &mut (),
+        line_height: &mut Pixels,
         line: &mut Option<ShapedLine>,
         window: &mut Window,
         cx: &mut App,
@@ -647,14 +649,7 @@ impl Element for Words {
             ));
         }
         let origin = point(bounds.left() - scroll, bounds.top());
-        if let Err(e) = line.paint(
-            origin,
-            window.line_height(),
-            TextAlign::Left,
-            None,
-            window,
-            cx,
-        ) {
+        if let Err(e) = line.paint(origin, *line_height, TextAlign::Left, None, window, cx) {
             log::warn!("field: {e:?}");
         }
         if focused && sel.is_empty() {

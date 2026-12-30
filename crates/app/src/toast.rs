@@ -98,6 +98,7 @@ pub fn layer<T>(
         .rounded(g(m.corner))
         .corner_shape(CornerShape::Continuous)
         .backdrop(look.milk(m.milk))
+        .shadow(look.shadows().md)
         .text_size(look.text())
         .text_color(hsla(r.ink))
         .role(Role::Status)

@@ -101,7 +101,7 @@ impl Settings {
         &self,
         walked: &Rc<Walked>,
         more: Option<Stateful<Div>>,
-        fold: Option<AnyElement>,
+        fold: Vec<AnyElement>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let (look, ui) = (&self.look, &self.look.ui.settings);

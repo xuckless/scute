@@ -1,18 +1,22 @@
 //! What each system draws of the window, and where the app's menus live. macOS keeps its own traffic lights (the
-//! bar leaves them an exact gap) and its menu bar at the top of the screen. Windows draws its own title bar, with
-//! its own buttons and its menu bar under it, as every Windows app has them. Linux has our bar and our buttons.
+//! bar leaves them an exact gap) and its menu bar at the top of the screen. Linux and Windows have our bar and our
+//! buttons; on Windows the system still owns what they do (`controls`).
 
 use crate::live;
+use crate::look::{Look, hsla};
 use crate::shell::ACTIONS;
 use parallax::gpui::{
-    Action, App, KeyBinding, Menu, MenuItem, OsAction, Pixels, Point, SystemMenuType, Window,
-    WindowOptions, point, px,
+    Action, App, Div, KeyBinding, Menu, MenuItem, MouseButton, OsAction, Pixels, Point, Role,
+    SystemMenuType, Window, WindowControlArea, WindowOptions, div, point, px,
 };
+use parallax::icons::icon;
+use parallax::prelude::*;
 use parallax::widgets::WindowChrome;
 use scute_config::walk::{DEFAULT_SETTINGS, Settings as Meta};
 use scute_config::{Bar, Lights};
 
-/// Who draws the window's frame on this system.
+/// Who draws the window's title bar, as Parallax is told. On Windows `Native` keeps Parallax from drawing its own:
+/// the system's is switched off all the same (`options`), and the view lays our bar with `controls` at its end.
 pub const CHROME: WindowChrome = if cfg!(target_os = "windows") {
     WindowChrome::Native
 } else {
@@ -88,19 +92,86 @@ pub fn lights_room(lights: &Lights, bar: &Bar) -> Pixels {
     px(bar.inset + 3. * lights.size + 2. * lights.gap + lights.after)
 }
 
-/// The room our bar leaves at its end. Parallax's title bar pads its end only on Linux (where its own window buttons
-/// sit); elsewhere the last button would touch the window's edge, so the bar pads itself by its inset.
+/// The room our bar leaves at its end. Elsewhere the window buttons follow it; on macOS they are at the start, and
+/// the last button would touch the window's edge, so the bar pads itself by its inset.
 pub fn bar_end(bar: &Bar) -> Pixels {
-    match cfg!(target_os = "linux") {
-        true => px(0.),
-        false => px(bar.inset),
+    match cfg!(target_os = "macos") {
+        true => px(bar.inset),
+        false => px(0.),
     }
+}
+
+/// Our minimise, maximise or restore, and close, drawn as Linux's are, for the end of our bar on Windows. Windows
+/// does what they say itself (`window_control_area`), so its Snap layouts open over maximise. None in full screen,
+/// as no Windows app shows them there.
+pub fn controls(look: &Look, window: &Window) -> Option<Div> {
+    let (caption, r) = (&look.ui.window.caption, &look.roles);
+    let maximized = window.is_maximized();
+    let buttons = [
+        ("minus", WindowControlArea::Min, "Minimise", None),
+        match maximized {
+            true => ("minimize", WindowControlArea::Max, "Restore", None),
+            false => ("maximize", WindowControlArea::Max, "Maximise", None),
+        },
+        ("x", WindowControlArea::Close, "Close", Some(r.red)),
+    ];
+    (!window.is_fullscreen()).then(|| {
+        div()
+            .flex_none()
+            .h_full()
+            .flex()
+            .items_center()
+            .gap(look.g(caption.gap))
+            // Room to take hold of, however full the bar is.
+            .child(
+                div()
+                    .w(look.g(caption.button))
+                    .h_full()
+                    .window_control_area(WindowControlArea::Drag),
+            )
+            .children(buttons.map(|(glyph, area, label, danger)| {
+                let hover = danger.map_or(look.wash(caption.hover), hsla);
+                let press = danger.map_or(look.wash(caption.press), |c| hsla(c).opacity(0.8));
+                let lit = danger.map(|_| hsla(r.on_accent));
+                div()
+                    .id(label)
+                    .group(label)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(look.g(caption.button))
+                    .window_control_area(area)
+                    // The press is the button's: the frame under it must not take it for a window drag.
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .child(
+                        div()
+                            .id("circle")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(look.g(caption.circle))
+                            .rounded_full()
+                            .bg(look.wash(caption.rest))
+                            .text_color(hsla(r.ink))
+                            .group_hover(label, move |d| {
+                                let d = d.bg(hover);
+                                lit.map_or(d.clone(), |c| d.text_color(c))
+                            })
+                            .group_active(label, move |d| d.bg(press))
+                            .child(icon(glyph)),
+                    )
+            }))
+    })
 }
 
 /// This system's frame on a window's options: the traffic lights where the bar expects them.
 pub fn options(options: WindowOptions, lights: &Lights, bar: &Bar) -> WindowOptions {
     let mut options = CHROME.options(options);
     if let Some(titlebar) = &mut options.titlebar {
+        // Windows has no title bar of its own either (the others are told by `CHROME`).
+        titlebar.appears_transparent = true;
         titlebar.traffic_light_position = Some(lights_at(lights, bar));
     }
     options

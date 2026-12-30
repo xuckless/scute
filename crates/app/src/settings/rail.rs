@@ -2,8 +2,6 @@
 
 use super::Settings;
 use super::changes::{WHOLE, Whole};
-use super::mode::{Event, Mode};
-use super::row::tool;
 use super::view::Go;
 use crate::controls::reach;
 use crate::look::{Lie, Look, Room, hsla};
@@ -151,7 +149,7 @@ impl Settings {
                     .w(look.g(ui.width))
                     .h_full()
                     .flex_col()
-                    .child(self.finder(cx)),
+                    .child(self.finder()),
                 Rail::Icons => d.h_full().flex_col(),
                 Rail::Top => d.w_full().flex_row(),
             })
@@ -196,44 +194,22 @@ impl Settings {
         }
     }
 
-    /// The search, and finding what a key does beside it.
-    pub(super) fn finder(&self, cx: &mut Context<Self>) -> Div {
+    /// The search.
+    pub(super) fn finder(&self) -> Div {
         let look = &self.look;
         let ui = &look.ui.settings.rail;
-        let me = cx.entity().downgrade();
-        let words = &self.meta.words;
         div()
             .flex_none()
+            .h(look.g(ui.row))
+            .px(look.g(ui.inset))
             .flex()
             .items_center()
-            .gap(look.g(ui.gap))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h(look.g(ui.row))
-                    .px(look.g(ui.inset))
-                    .flex()
-                    .items_center()
-                    .gap(look.g(look.ui.settings.well.gap))
-                    .rounded(look.g(ui.radius))
-                    .corner_shape(CornerShape::Continuous)
-                    .bg(hsla(look.roles.well))
-                    .child(icon("search").color(hsla(look.roles.ink3)))
-                    .child(div().flex_1().min_w_0().child(self.search.clone())),
-            )
-            .child(tool(
-                "find-key".into(),
-                look,
-                "keyboard",
-                words.find_key.clone(),
-                move |window, cx| {
-                    let _ = me.update(cx, |s, cx| {
-                        window.focus(&s.focus, cx);
-                        s.go(Event::Open(Mode::FindKey), cx)
-                    });
-                },
-            ))
+            .gap(look.g(look.ui.settings.well.gap))
+            .rounded(look.g(ui.radius))
+            .corner_shape(CornerShape::Continuous)
+            .bg(hsla(look.roles.well))
+            .child(icon("search").color(hsla(look.roles.ink3)))
+            .child(div().flex_1().min_w_0().child(self.search.clone()))
     }
 }
 

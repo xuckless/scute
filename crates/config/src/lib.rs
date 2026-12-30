@@ -2,9 +2,11 @@
 //! `Theme::roles` turns nine colours into every colour the interface uses; it is a port of scute's
 //! `derive.ts` (the-wallpaper-project, src/seesaw) and must give the same answers (tests/roles.golden.json).
 
+mod motion;
 pub mod scee;
 pub mod store;
 pub mod walk;
+pub use motion::*;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -330,6 +332,7 @@ pub struct Derive {
 /// `ui.json`: type, layout, motion and keys. Sizes marked "grid" count `grid` px.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ui {
+    pub shadow: ShadowUi,
     /// The colours worn, by name in `themes.json`.
     pub theme: String,
     /// The Parallax look the chrome wears (`laptop-liquid27`, `doors11`, `donux`, ...); our colours go over it.
@@ -392,9 +395,9 @@ pub enum Keys {
         #[serde(rename = "else")]
         other: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        mac: Option<String>,
+        mac: Option<Box<Keys>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        windows: Option<String>,
+        windows: Option<Box<Keys>>,
     },
 }
 
@@ -419,7 +422,10 @@ impl Keys {
                     "windows" => windows,
                     _ => &None,
                 };
-                vec![own.as_ref().unwrap_or(other).as_str()]
+                match own {
+                    Some(own) => own.specs_on(system),
+                    None => vec![other.as_str()],
+                }
             }
         }
         .into_iter()
@@ -465,8 +471,22 @@ pub struct WindowUi {
     pub least: [f32; 2],
     /// macOS's own window buttons, which the bar makes room for.
     pub lights: Lights,
+    /// Our minimise, maximise and close, drawn where the system's title bar is off (Windows).
+    pub caption: Caption,
     /// The system menu bar's own words (macOS, Windows); the rest are the actions' labels.
     pub words: WindowWords,
+}
+
+/// The window buttons as Linux's are drawn: a button's side, the circle on it and the room between two (grid), and
+/// the circle's shade of ink at rest, under the pointer and pressed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Caption {
+    pub button: f32,
+    pub circle: f32,
+    pub gap: f32,
+    pub rest: f32,
+    pub hover: f32,
+    pub press: f32,
 }
 
 /// macOS's traffic lights as the system draws them (14 wide and 9 apart since macOS 26; 12 and 8 before), logical px: a button's side, the space between two, and the
@@ -625,8 +645,6 @@ pub struct WelcomeUi {
     pub themes: f32,
     /// How far a step rises as it comes in.
     pub rise: f32,
-    /// The wash of ink on the card a step's rows lie on.
-    pub card: f32,
     /// The title's line, for one that takes two.
     pub line: f32,
     /// How much the panel's glass takes from what is behind it, and how much of its own colour it lays over.
@@ -682,6 +700,8 @@ pub struct PageUi {
     pub card_pad: f32,
     pub card_gap: f32,
     pub card_radius: f32,
+    /// How far a card is lifted from the page toward what is raised, in a light theme and a dark one (0..1).
+    pub lift: [f32; 2],
     /// The row that opens the Advanced fold, and how far the fold slides in from.
     pub more: f32,
     pub slide: f32,
@@ -689,6 +709,10 @@ pub struct PageUi {
     pub mark: f32,
     pub about: f32,
     pub version: f32,
+    /// A card of more rows than this is made a row at a time, only what is on show.
+    pub long: usize,
+    /// How far beyond the page's edges rows are still made, so the keyboard walks on into them.
+    pub overdraw: f32,
 }
 
 /// The slider (grid): its track narrows to `least` where the row is short of room.
@@ -726,6 +750,21 @@ pub struct SwitchUi {
     pub height: f32,
     pub knob: f32,
     pub inset: f32,
+    /// How much of the ink an off switch's track has.
+    pub rest: f32,
+}
+
+/// The shadows of what floats, light and tight: strengths in a light theme and a dark one (0..1).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ShadowUi {
+    /// The hairline at the edge; light in a dark theme, where a shadow hardly shows.
+    pub ring: [f32; 2],
+    /// The tight band right under what floats.
+    pub contact: [f32; 2],
+    /// The soft one that fades out below, and its blur (px) for a card, tab or sheet, a menu, and a panel over all.
+    pub taper: [f32; 2],
+    pub blur: [f32; 3],
 }
 
 /// The segmented control (grid): its corners outside and inside, and how many choices and letters it takes before a
@@ -1315,6 +1354,8 @@ pub struct RexUi {
     /// Whether the terminal colours go to Rex too, so programs that ask see ours (other clients of the session see
     /// them as well).
     pub push_theme: bool,
+    /// Where this machine's Rex listens, as a socket path or a `unix://` address; empty is where it listens by itself.
+    pub server: String,
     /// Other machines' Rex servers, picked in the sessions menu.
     pub hosts: Vec<Host>,
     /// The sessions menu's words.
@@ -1462,8 +1503,6 @@ pub struct Backdrop {
     pub glyph_strength: f32,
     /// The dots over the terminal's own ground, where glyphs would read as text: dots only, faint.
     pub sheet_dots: f32,
-    /// How dark the traced shadows fall on the frame (0..1).
-    pub shadow: f32,
     /// The light from above the frame's top, (light theme, dark theme).
     pub glow: [f32; 2],
     /// How dark the frame's corners go, (light theme, dark theme).
@@ -1500,7 +1539,7 @@ pub enum Fit {
     Centre,
 }
 
-/// A picture under the frame's field (`wallpaper.rs`); the field still casts the shadows over it.
+/// A picture under the frame's field (`wallpaper.rs`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Wallpaper {
@@ -1553,19 +1592,6 @@ pub struct Shader {
     pub cell: [f32; 2],
     /// Blocks per glyph pixel.
     pub glyph_pixel: f32,
-    /// How high the sheet and the tab pill float (logical px), the pill's corner, and how much light the pill stops.
-    pub sheet_height: f32,
-    pub pill_height: f32,
-    pub pill_radius: f32,
-    pub pill_stops: f32,
-    /// Toward the light (x right, y down, z up), and how wide it is.
-    pub light: [f32; 3],
-    pub spread: f32,
-    /// Rays traced toward the light and over the sky, per pixel.
-    pub key_rays: u32,
-    pub sky_rays: u32,
-    /// How much of the shade is the key light's, and the sky's.
-    pub shares: [f32; 2],
     /// How fast glyphs climb the ramp with density.
     pub glyph_gain: f32,
     /// A glyph's strength: the faintest, and what density adds on top.
@@ -1889,6 +1915,8 @@ pub struct Prompt {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InlayUi {
+    /// How long a page's load that brought nothing waits for another before it is a refused download, ms.
+    pub download_ms: u64,
     /// Where `scee` shows things when its command line (`--in`) doesn't say.
     pub opens: scee::Opens,
     /// The terminal's share of the pane when a split opens beside it for a shown thing (0..1).
@@ -1980,23 +2008,6 @@ pub struct InlayMenuRow {
     #[serde(default)]
     pub kinds: Vec<String>,
 }
-/// Durations in milliseconds; `out` and `in_out` are cubic Béziers.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Motion {
-    pub open: f32,
-    pub close: f32,
-    #[serde(rename = "move")]
-    pub moving: f32,
-    pub arrive: f32,
-    pub hover: f32,
-    pub press: f32,
-    pub stagger: f32,
-    pub pulse: f32,
-    pub out: [f32; 4],
-    pub in_out: [f32; 4],
-}
-
 /// `commands.json`: what each command takes and which inlay draws it. Flags with a range can be dragged.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Command {
@@ -2082,6 +2093,8 @@ pub struct ShellKit {
     pub card: KitCard,
     /// What each found thing is called, by its id (`ohMyZsh`, `starship`…).
     pub names: BTreeMap<String, String>,
+    /// The shell new tabs start; empty is the person's own.
+    pub command: String,
     /// The prompt Starship draws: `auto` (the Oh My Zsh theme found, if we have its twin, else `scute`), `scute`
     /// (`prompt` and `palette` below, coloured by the theme) or a preset in `data/shell/starship` (`agnoster`).
     pub preset: String,
@@ -2097,6 +2110,10 @@ pub struct ShellKit {
     pub recommend: Vec<Recommend>,
     /// Recommendations' row for agents (the welcome's agents step).
     pub agents: AgentsRow,
+    /// The rows that add `scee`'s line to a shell's own startup file.
+    pub line: LineRow,
+    /// Rex: where it is fetched from, and the words of its rows.
+    pub rex: RexKit,
     /// Path links open in skink instead of the system's app.
     pub open_files_in_skink: bool,
 }
@@ -2109,6 +2126,74 @@ pub struct Recommend {
     pub name: String,
     pub icon: String,
     pub help: String,
+}
+
+/// The words of the rows that add `scee`'s line to a startup file. `{line}` and `{file}` are filled in.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LineRow {
+    pub help: String,
+    pub add: String,
+    pub adds: String,
+    pub added: String,
+    pub theirs: String,
+    pub missing: String,
+    pub broken: String,
+}
+
+/// Rex, by others: fetched from their source on the person's press, never bundled.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RexKit {
+    pub terms: String,
+    pub page: String,
+    /// How often an opened installer is looked after, ms.
+    pub watch_ms: u64,
+    pub words: RexSetupWords,
+    /// By system, as Rust names it (`linux`, `macos`, `windows`).
+    pub sources: BTreeMap<String, RexSource>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RexSetupWords {
+    pub name: String,
+    pub icon: String,
+    pub help: String,
+    pub looking: String,
+    pub missing: String,
+    pub fetching: String,
+    pub installing: String,
+    pub installed: String,
+    pub failed: String,
+    pub nothing: String,
+    pub install: String,
+    pub again: String,
+    pub page: String,
+    pub by: String,
+    pub terms: String,
+    pub at: String,
+    pub folder: String,
+}
+
+/// What a fetched Rex file is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RexHow {
+    /// A shell script we run.
+    Script,
+    /// An installer or disk image the system opens, for the person to finish.
+    Open,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RexSource {
+    /// HTTPS only; plain HTTP is taken from this computer alone.
+    pub url: String,
+    pub how: RexHow,
+    pub args: Vec<String>,
+    /// What to do in the window that opened.
+    pub then: String,
+    /// Apps that are Rex too, where no `rex` program is found.
+    pub apps: Vec<String>,
 }
 
 /// Recommendations' row for agents: what it's called, its icon and hover help, and what it says set up or not.
@@ -2476,7 +2561,7 @@ mod tests {
     #[test]
     fn each_system_has_its_own_chords() {
         let ui = Design::defaults().unwrap().ui;
-        // (action, Linux, macOS, Windows)
+        // (action, Linux, macOS (each of its chords), Windows)
         let rows = [
             ("nextTab", "mod+tab", "ctrl+tab", "mod+tab"),
             (
@@ -2493,12 +2578,14 @@ mod tests {
                 "ctrl+alt+escape",
             ),
             ("copy", "mod+c", "mod+c", "mod+c"),
+            ("interface", "mod+e", "mod+, mod+e", "mod+e"),
+            ("shortcuts", "mod+,", "mod+/", "mod+,"),
         ];
         for (action, linux, mac, windows) in rows {
             let on = |system| ui.keys[action].specs_on(system);
             assert_eq!(
                 (on("linux"), on("macos"), on("windows")),
-                (vec![linux], vec![mac], vec![windows]),
+                (vec![linux], mac.split(' ').collect(), vec![windows]),
                 "{action}"
             );
         }

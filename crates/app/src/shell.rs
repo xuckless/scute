@@ -6,6 +6,7 @@ mod closed;
 mod frame;
 mod kept;
 mod menus;
+mod motion;
 mod rex;
 mod sheets;
 mod tabdrag;
@@ -32,7 +33,7 @@ use crate::settings::Open;
 use crate::wallpaper;
 use parallax::gpui::{
     App, AppContext, Context, Entity, EntityId, KeyDownEvent, Pixels, Point, ScrollHandle,
-    ShaderId, Subscription, Task, Window,
+    ShaderId, Size, Subscription, Task, Window,
 };
 use parallax::gpui::{Image, RenderImage};
 use scute_config::{Chord, Side};
@@ -344,6 +345,8 @@ pub struct Scute {
     tabs_open: bool,
     /// Where the tabs are scrolled to, when more are there than fit.
     strip: ScrollHandle,
+    /// The room the tabs had when last drawn: in another, the active one is brought back in sight.
+    strip_room: Rc<Cell<Size<Pixels>>>,
     /// The side rail's width, and whether its edge is being dragged.
     rail_w: Pixels,
     /// Each program's own icon, looked up once by name (`app_icon`); `None` when it has none and wears our glyph.
@@ -398,12 +401,14 @@ pub struct Scute {
     /// Steps the frame's field (ui.json `backdrop.fps`) while the window is in front.
     _tick: Option<Task<()>>,
     /// Where the body, the sheets and the pill landed last frame (`measure`).
-    seen: Rc<Cell<[[f32; 4]; 3]>>,
+    seen: Rc<Cell<[[f32; 4]; 2]>>,
+    /// What is on its way on screen: a tab sliding in, panes popping and gliding.
+    stage: Rc<RefCell<motion::Stage>>,
     /// What hides the field, so its shader isn't run there.
     covers: Rc<RefCell<frame::Covers>>,
     /// Claims the shown panes' terminals back whenever this window comes to the front.
     _activation: Option<Subscription>,
-    /// The window is being resized (until it rests this long): panes follow it at once instead of gliding.
+    /// The window is being resized (until it rests this long, when it is saved).
     resizing: Option<Task<()>>,
     _bounds: Option<Subscription>,
     /// Wears the design again whenever a setting changes (`live`).

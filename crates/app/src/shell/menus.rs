@@ -167,7 +167,14 @@ impl Scute {
             (self.look.ui.rex.hosts.iter()).flat_map(|host| self.host_rows(host, &shown, open));
         // Without Rex here: start it when it is installed, else say sessions run here.
         let missing = (!on_rex && self.server(cx).is_none()).then(|| match rex_installed() {
-            true => row(&w.start, false, String::new(), Pick::StartRex),
+            true => Row::Item {
+                icon: "play".into(),
+                label: w.start.clone().into(),
+                keys: String::new(),
+                on: false,
+                lit: false,
+                pick: Pick::StartRex,
+            },
             false => Row::Head(w.missing.clone().into()),
         });
         field

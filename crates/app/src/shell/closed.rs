@@ -5,7 +5,7 @@ use super::{Followed, Scute, Tab, session_of};
 use crate::pane::{Life, TermPane};
 use crate::restore::SavedTab;
 use parallax::gpui::{App, Context, Entity, Task, Window};
-use scute_session::{Change, Link};
+use scute_session::{Change, Link, default_socket};
 use std::time::Duration;
 
 pub(super) enum Closed {
@@ -99,7 +99,30 @@ impl Scute {
         Self::tell_ended(ends, cx);
     }
 
-    /// The window goes: what closed tabs still run ends now, with `also`. Waits a moment, as the app may go with it.
+    /// The window goes. The last one's tabs are kept for the next start, so what runs in them is left (Rex's is found
+    /// again, a local shell ends with the app). One closed for good ends its programs as closing its tabs would, but
+    /// for a session opened whole: that one is Rex's, and lives on.
+    pub(super) fn leave(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.save(window, cx);
+        let kept = !self.forget(window) && self.look.ui.restore.tabs;
+        let ends = !kept && self.look.ui.tabs.end_programs;
+        let followed = |p: &Entity<TermPane>| {
+            let p = p.read(cx);
+            match p.remote() {
+                Some(r) => self.followed.contains_key(&session_of(r)),
+                // Still opening on a session of this machine's Rex.
+                None => (p.at().zip(default_socket())).is_some_and(|((s, _), sock)| {
+                    self.followed.contains_key(&(sock, s.to_owned()))
+                }),
+            }
+        };
+        let dying: Vec<_> = (self.tabs.iter().flat_map(|t| t.root.panes()))
+            .filter(|p| ends && !followed(p))
+            .collect();
+        self.end_closed(&dying, cx);
+    }
+
+    /// What closed tabs still run ends now, with `also`. Waits a moment, as the app may go with it.
     pub(super) fn end_closed(&mut self, also: &[Entity<TermPane>], cx: &App) {
         let held = std::mem::take(&mut self.closed);
         let dying: Vec<_> = (held.iter().flat_map(Closed::panes))

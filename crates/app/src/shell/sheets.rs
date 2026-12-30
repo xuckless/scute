@@ -1,6 +1,7 @@
 //! The active tab's panes on screen: a run of splits with its gaps, a pane on its sheet under its header.
 
 use super::frame::{In, Shows};
+use super::motion::{Held, Move, Moving, ease};
 use super::view::spot;
 use super::{Axis, Drag, Scute, Split, Spot};
 use crate::look::hsla;
@@ -8,14 +9,16 @@ use crate::pane::{Keys, TermPane};
 use crate::programs::{glyph, sign};
 use parallax::gpui::{
     AnyElement, App, ClickEvent, Context, CornerShape, Entity, EntityId, Hsla, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, ParentElement, Role, SharedString,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Role, SharedString, Size,
     StatefulInteractiveElement, StyleRefinement, Styled, Window, div, px,
 };
 use parallax::icons::icon;
+use parallax::motion::Transition;
 use parallax::prelude::*;
-use parallax_style::layout_id::LayoutIdExt as _;
 use parallax_style::transition::{Props, TransitionExt as _};
 use scute_config::{PaneButton, Rgb, When, contrast, legible};
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// The header buttons (`pane.buttons`) that mean something in a tab of `panes` panes. A zoomed pane's tab still has
 /// the others, so the button that leaves the zoom stays.
@@ -26,6 +29,14 @@ fn fitting(buttons: &[PaneButton], panes: usize) -> impl Iterator<Item = &PaneBu
     })
 }
 
+/// Whose sheets are being drawn: the tab on show's, a tab's on its way off, or a closed pane's.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Stands {
+    On,
+    Off,
+    Closed,
+}
+
 impl Scute {
     /// A split as sheets: a pane on its own sheet (its header, then the terminal), a run as its splits in a row or a
     /// column with the frame showing between them.
@@ -34,6 +45,7 @@ impl Scute {
         split: &Split,
         path: Vec<usize>,
         focused: EntityId,
+        stands: Stands,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match split {
@@ -42,20 +54,20 @@ impl Scute {
                 let sheets = (kids.iter().enumerate())
                     .map(|(i, (weight, kid))| {
                         let at = path.iter().copied().chain([i]).collect();
-                        (weight / total, self.sheets(kid, at, focused, cx))
+                        (weight / total, self.sheets(kid, at, focused, stands, cx))
                     })
                     .collect();
                 let gap = |i| Drag::Gap(path.clone(), i);
                 self.run(*axis, sheets, Spot::Run(path.clone()), gap, cx)
             }
             Split::Pane(pane) => {
-                let sheet = self.pane_sheet(pane, focused, cx);
+                let sheet = self.pane_sheet(pane, focused, stands, cx);
                 let id = pane.entity_id();
                 let Some((axis, share)) = pane.read(cx).aside.as_ref().map(|a| (a.axis, a.share))
                 else {
                     return sheet;
                 };
-                let aside = self.aside_sheet(pane, focused, cx);
+                let aside = self.aside_sheet(pane, focused, stands, cx);
                 let both = vec![(share, sheet), (1. - share, aside)];
                 self.run(axis, both, Spot::Aside(id), |_| Drag::Aside(id), cx)
             }
@@ -128,6 +140,7 @@ impl Scute {
         &self,
         pane: &Entity<TermPane>,
         focused: EntityId,
+        stands: Stands,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (r, pn) = (&self.look.roles, &self.look.ui.pane);
@@ -149,7 +162,12 @@ impl Scute {
             let _ = me.update(cx, |p, cx| p.shut_aside(cx));
         };
         let shut = self.header_button(format!("aside-shut-{id}"), "x", "Close", r.ground, shut, cx);
-        div()
+        let spare = Rc::default();
+        let body = Held {
+            spare: Rc::clone(&spare),
+            child: view.clone().into_any_element(),
+        };
+        let sheet = div()
             .id(("aside", id))
             .relative()
             .size_full()
@@ -157,6 +175,7 @@ impl Scute {
             .flex_col()
             .rounded(px(pn.radius))
             .corner_shape(CornerShape::Continuous)
+            .shadow(self.look.shadows().sm)
             .bg(hsla(r.ground))
             .overflow_hidden()
             .child(spot(&self.spots, Spot::Panel(pane.entity_id())))
@@ -179,11 +198,35 @@ impl Scute {
                     )
                     .child(shut),
             )
-            .child(div().relative().flex_1().min_h_0().flex().child(view))
+            .child(div().relative().flex_1().min_h_0().flex().child(body))
             .child(self.pressed(pane, Keys::Panel, cx))
             .opacity(if bright { 1. } else { pn.dim })
-            .transition(Props::OPACITY, cx.theme().motion.hover.clone())
-            .into_any_element()
+            .transition(Props::OPACITY, self.dimming());
+        let spot = Spot::Panel(pane.entity_id());
+        self.moved(spot, pane, stands, spare, sheet.into_any_element())
+    }
+
+    /// How a pane rests and wakes.
+    fn dimming(&self) -> Transition {
+        ease(self.look.moves.dim, self.look.moves.ease)
+    }
+
+    /// `sheet` as it moves: popping and gliding in the tab on show, going away once closed, carried by its tab's
+    /// page otherwise.
+    fn moved(
+        &self,
+        at: Spot,
+        pane: &Entity<TermPane>,
+        stands: Stands,
+        spare: Rc<Cell<Size<Pixels>>>,
+        sheet: AnyElement,
+    ) -> AnyElement {
+        let what = match stands {
+            Stands::On => Moving::Pane(at, pane.clone()),
+            Stands::Closed => Moving::Ghost(at),
+            Stands::Off => return sheet,
+        };
+        Move::new(&self.stage, what, spare, sheet).into_any_element()
     }
 
     /// Gives the keys to this half of `pane` whatever in it is pressed, with any button, before that hears it and does
@@ -253,13 +296,13 @@ impl Scute {
         &self,
         pane: &Entity<TermPane>,
         focused: EntityId,
+        stands: Stands,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let r = &self.look.roles;
         let pn = &self.look.ui.pane;
         let on = pane.entity_id() == focused && pane.read(cx).keys() == Keys::Terminal;
         let id = pane.entity_id().as_u64();
-        let motion = cx.theme().motion.clone();
         let see_through = pn.opacity < 1.;
         let bright = on || !pn.rest_dim;
         let shows = match (bright, see_through) {
@@ -269,6 +312,17 @@ impl Scute {
         };
         pane.update(cx, |p, cx| p.catch_up(cx));
         let header = self.pane_header(pane, on, cx);
+        let spare = Rc::default();
+        let terminal = Held {
+            spare: Rc::clone(&spare),
+            child: match pane.read(cx).keeps_still() {
+                // Drawn again only when it changed, not with every step of the field around it.
+                true => (pane.clone())
+                    .cached(StyleRefinement::default().size_full())
+                    .into_any_element(),
+                false => pane.clone().into_any_element(),
+            },
+        };
         let sheet = div()
             .id(("sheet", id))
             .relative()
@@ -277,6 +331,7 @@ impl Scute {
             .flex_col()
             .rounded(px(pn.radius))
             .corner_shape(CornerShape::Continuous)
+            .shadow(self.look.shadows().sm)
             // Solid, or (`pane.opacity` under 1) milky frost over the field, the terminal painting its own
             // ground see-through on top (grid.rs), so nothing is painted twice.
             .map(|d| {
@@ -290,46 +345,29 @@ impl Scute {
             .child(self.covers(pane.entity_id(), shows))
             .children(see_through.then(|| self.glass(In::Body)))
             .when(pn.header, |d| d.child(header))
-            .child(
-                div().relative().flex_1().min_h_0().flex().child(
-                    match pane.read(cx).keeps_still() {
-                        // Drawn again only when it changed, not with every step of the field around it.
-                        true => (pane.clone())
-                            .cached(StyleRefinement::default().size_full())
-                            .into_any_element(),
-                        false => pane.clone().into_any_element(),
-                    },
-                ),
-            )
+            .child(div().relative().flex_1().min_h_0().flex().child(terminal))
             .child(self.pressed(pane, Keys::Terminal, cx))
             // A pane resting out of focus dims a little, as a tiler does (ui.json `pane.restDim`).
             .opacity(if bright { 1. } else { pn.dim })
-            // Focus dims and brightens softly; a split glides the panes to their new places (the layout id
-            // below). Nothing scales or pops: a pane shown again (a tab switch) just appears.
-            .transition(Props::OPACITY, motion.hover.clone());
-        div()
+            .transition(Props::OPACITY, self.dimming());
+        let framed = div()
             .relative()
-            .flex_1()
-            // Said, not left to stretch: a morph pins an `auto` height to its last target, and at fractional
-            // sizes may never let go (Parallax, bugs-found-by-scute.md), so the pane stayed short.
-            .h_full()
-            .min_w_0()
-            .min_h_0()
+            .size_full()
             .flex()
             .child(spot(&self.spots, Spot::Pane(pane.entity_id())))
             .child(sheet)
             .children(self.landing_zone(pane.entity_id(), cx))
-            .map(|d| {
-                let glide = SharedString::from(format!("sheet-{id}"));
-                // The same id either way, so what the pane holds keeps its state.
-                match self.resizing {
-                    Some(_) => d.id(glide).into_any_element(),
-                    None => d
-                        .layout_id(glide)
-                        .with_transition(motion.fast_spatial)
-                        .into_any_element(),
-                }
-            })
+            .into_any_element();
+        div()
+            .relative()
+            .flex_1()
+            // Said, not left to stretch, so it keeps its height at fractional sizes too.
+            .h_full()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .child(self.moved(Spot::Pane(pane.entity_id()), pane, stands, spare, framed))
+            .into_any_element()
     }
 
     /// Where a dragged tab would land beside `pane`: the half it would take, in the row's light frost washed with the
@@ -379,7 +417,11 @@ impl Scute {
         let g = |n: f32| self.look.g(n);
         let id = pane.entity_id().as_u64();
         let (ground, solid) = pane.read(cx).header_ground();
-        let panes = (self.tabs.get(self.active)).map_or(0, |t| t.root.panes().len());
+        // The buttons of the tab it is in; one just closed was in a split.
+        let panes = (self.tabs.iter())
+            .map(|t| t.root.panes())
+            .find(|panes| panes.contains(pane))
+            .map_or(2, |panes| panes.len());
         let utilities = fitting(&pn.buttons, panes).map(|b| {
             let (me, action) = (pane.clone(), b.act.clone());
             let press = cx.listener(move |s, _, window, cx| {

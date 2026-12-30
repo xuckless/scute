@@ -85,6 +85,7 @@ pub fn bar(
         .rounded(g(m.corner))
         .corner_shape(CornerShape::Continuous)
         .backdrop(look.milk(m.milk))
+        .shadow(look.shadows().md)
         .text_size(size)
         .child(div().flex_1().min_w_0().child(find.field.clone()))
         .child(

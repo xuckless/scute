@@ -20,6 +20,7 @@ use parallax::motion::{AnimateExt as _, Chain as _};
 use parallax::prelude::ActiveTheme as _;
 use parallax::widgets::{
     Button, ButtonPart, ButtonVariant, ControlSize, SegmentItem, SegmentedControl, SegmentedPart,
+    State,
 };
 use scute_config::walk::{Body, Step};
 use std::rc::Rc;
@@ -62,6 +63,7 @@ impl Settings {
             .flex_col()
             .rounded(g(ui.radius))
             .corner_shape(CornerShape::Continuous)
+            .shadow(look.shadows().lg)
             .map(|d| match self.previews() {
                 true => d
                     .backdrop(look.milk(look.ui.pane.frost))
@@ -128,8 +130,9 @@ impl Settings {
             })
             // One ink for all: the thumb is a wash, not the accent, so what lies on it is no lighter.
             .part(SegmentedPart::Label, |s| {
-                (s.text_size(text).font_weight(FontWeight::NORMAL)).text_color(ink)
+                s.text_size(text).font_weight(FontWeight::NORMAL)
             })
+            .part_state(SegmentedPart::Label, State::Selected, |s| s.text_color(ink))
             .part(SegmentedPart::Thumb, |s| {
                 s.bg(thumb)
                     .rounded(corner)
@@ -250,8 +253,7 @@ impl Settings {
         let look = self.look.clone();
         let ui = &look.ui.settings.welcome;
         let dress = (Dress::Welcome, &self.row_ui());
-        // A card over the panel's glass: a wash, for what a row lies on is no second pane.
-        let card = |rows| (self.card(rows).max_w_full().bg(look.wash(ui.card))).into_any_element();
+        let card = |rows| self.card(rows).max_w_full().into_any_element();
         match body {
             Body::Hello => vec![
                 div()
@@ -292,10 +294,14 @@ impl Settings {
                     cx,
                 ))]
             }
+            Body::Rex => vec![card(crate::card::rex::rows(&look, dress, tip, None, cx))],
             Body::Agents => vec![card(recommendations(&look, dress, tip, Cards::Agents, cx))],
             Body::Permission => vec![card(vec![crate::permission::row(&look, dress.1, tip, cx)])],
-            Body::Choices => (self.choice_cards(cx).into_iter())
-                .flat_map(|(name, rows)| [head(&look, name), card(rows)])
+            Body::Choices => (self.choice_cards().into_iter())
+                .flat_map(|(name, rows)| {
+                    let rows = rows.iter().map(|(_, row)| row(self, cx)).collect();
+                    [head(&look, name), card(rows)]
+                })
                 .collect(),
         }
     }
@@ -374,7 +380,7 @@ mod tests {
                         )
                     }
                 }
-                Body::Hello | Body::Agents | Body::Permission | Body::Choices => {}
+                Body::Hello | Body::Rex | Body::Agents | Body::Permission | Body::Choices => {}
             }
         }
     }

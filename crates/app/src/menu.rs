@@ -6,9 +6,9 @@ use crate::look::{Look, hsla};
 use crate::programs::sign;
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
-    Anchor, AnyElement, AnyView, App, CornerShape, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, Point, Role, SharedString, StatefulInteractiveElement,
-    Styled, Window, anchored, deferred, div, point, px,
+    Anchor, AnyElement, AnyView, App, CornerShape, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, Point, Role, SharedString, StatefulInteractiveElement, Styled, Window,
+    anchored, deferred, div, point, px,
 };
 use parallax::icons::icon;
 use std::rc::Rc;
@@ -229,10 +229,10 @@ fn list<T: Clone + 'static>(
                     ]
                 }))
                 .into_any_element(),
-            // The field fills the panel's width.
+            // The field fills the panel's width, as a row's highlight does: the same room above it as beside it.
             Row::Field(field) => div()
                 .h(g(m.row))
-                .px(g(m.pad_x))
+                .mb(g(m.pad))
                 .flex()
                 .items_center()
                 .child(div().flex_1().min_w_0().child(field))
@@ -342,7 +342,6 @@ fn list<T: Clone + 'static>(
                             .min_w_0()
                             .truncate()
                             .text_color(hsla(ink))
-                            .when(on, |d| d.font_weight(FontWeight::MEDIUM))
                             .child(label),
                     )
                     .map(|d| {
@@ -378,6 +377,7 @@ fn list<T: Clone + 'static>(
         .rounded(g(m.corner))
         .corner_shape(squircle)
         .backdrop(look.milk(m.milk))
+        .shadow(look.shadows().md)
         .text_size(size)
         .role(Role::Menu)
         .children(rows.map(|row| div().flex_none().child(row)))

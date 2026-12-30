@@ -32,6 +32,7 @@
     "zinit": "zinit",
     "powerlevel10k": "Powerlevel10k"
   },
+  "command": "",
   "preset": "agnoster",
   "prompt": ["directory", "git_branch", "git_status", "cmd_duration", "line_break", "character"],
   "palette": {
@@ -149,6 +150,25 @@
     {"tool": "sheldon", "name": "Sheldon", "icon": "package", "help": "Adds helpers such as suggestions as you type"},
     {"tool": "skink", "name": "skink", "icon": "app:skink", "help": "A text editor that opens right in the window"}
   ],
+  "line": {"help": "Sets up shells Scute didn't start, such as ones in Rex or over ssh", "add": "Add to my shell", "adds": "Adds {line} to {file}", "added": "{file} has {line}", "theirs": "{file} already has your own line", "missing": "The scee helper isn't installed on this computer", "broken": "Couldn't read {file}"},
+  "rex": {
+    "terms": "https://www.superlogical.com/terms",
+    "page": "https://www.superlogical.com/rex/download",
+    "watchMs": 2000,
+    "words": {
+      "name": "Rex", "icon": "sessions", "help": "Keeps your shells running when the window is closed. Scute works with Rex",
+      "looking": "Looking", "missing": "Not installed", "fetching": "Downloading", "installing": "Installing", "installed": "Installed {version}",
+      "failed": "Couldn't install", "nothing": "the installer finished, but there is no rex",
+      "install": "Install", "again": "Try again", "page": "Open download page",
+      "by": "Made by Superlogical. Installing accepts their terms", "terms": "Terms",
+      "at": "At {at}. No uninstaller of its own", "folder": "Show folder"
+    },
+    "sources": {
+      "linux": {"url": "https://pkgs.superlogical.com/rex/install.sh", "how": "script", "args": ["--user"], "then": "", "apps": []},
+      "macos": {"url": "https://blob.superlogical.com/download/rex-app/stable/latest.dmg", "how": "open", "args": [], "then": "Drag Rex into Applications in the window that opened", "apps": ["/Applications/Rex.app"]},
+      "windows": {"url": "https://blob.superlogical.com/download/rex/stable/latest/rex-windows-amd64.msi", "how": "open", "args": [], "then": "Finish in the installer that opened", "apps": []}
+    }
+  },
   "agents": {"name": "AI agents", "icon": "sparkle", "help": "Lets AI helpers such as Claude show in your tabs when they are working or waiting for you", "on": "Ready", "off": "Not set up yet"},
   "openFilesInSkink": false
 }

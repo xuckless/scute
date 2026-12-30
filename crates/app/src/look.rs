@@ -4,18 +4,19 @@
 
 use parallax::gpui::{
     App, BackdropMaterial, Font, FontFallbacks, FontFeatureTag, FontFeatures, FontStyle,
-    FontWeight, Hsla, Keystroke, LineCap, LineJoin, Pixels, Size, Styled as _, Window,
+    FontWeight, Global, Hsla, Keystroke, LineCap, LineJoin, Pixels, Size, Styled as _, Window,
     WindowAppearance, font, px, rgb,
 };
 use parallax::motion::curves::Cubic;
-use parallax::motion::{Timing, Transition};
+use parallax::motion::{ReduceMotion, Timing, Transition};
 use parallax::platform::behaviour::current_behaviour;
 use parallax::widgets::text_field::TextFieldPart;
 use parallax::widgets::theme::{Appearance, Theme};
 use parallax::widgets::{
-    Material, ScrollbarPart, SelectPart, State, StyleSheet, ThemeStyles, TogglePart,
+    Material, ScrollbarPart, SelectPart, ShadowRecipe, ShadowTokens, State, StyleSheet,
+    ThemeStyles, TogglePart,
 };
-use scute_config::{Chord, Design, Field, FitUi, Icons, RAMPS, Rgb, Roles, Ui, mix};
+use scute_config::{Chord, Design, Field, FitUi, Icons, Moves, Pace, RAMPS, Rgb, Roles, Ui, mix};
 use std::time::Duration;
 
 /// The bundled mono face first, then the usual fallbacks (Parallax's `mono_families` is a static list).
@@ -31,6 +32,10 @@ pub fn to_vt(c: Rgb) -> scute_vt::Rgb {
     scute_vt::Rgb(c.0[0], c.0[1], c.0[2])
 }
 
+/// The screen Parallax's theme, one for the whole app, was last sized for (`Look::apply`).
+pub struct Worn(pub Screen);
+impl Global for Worn {}
+
 /// The screen a window is on, as far as the chrome's size goes: its density and its width. One value, so a move to
 /// another monitor or an OS zoom is one comparison (`Scute::render`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,6 +44,8 @@ pub struct Screen {
     pub scale: f32,
     /// The display's width, logical px; `None` while no display is known.
     pub width: Option<f32>,
+    /// The system asks for less motion.
+    pub still: bool,
 }
 
 impl Screen {
@@ -46,6 +53,7 @@ impl Screen {
     pub const PLAIN: Screen = Screen {
         scale: 1.,
         width: None,
+        still: false,
     };
 
     /// The screen `window` is on now.
@@ -53,6 +61,7 @@ impl Screen {
         Screen {
             scale: window.scale_factor(),
             width: window.display(cx).map(|d| f32::from(d.bounds().size.width)),
+            still: cx.reduce_motion(),
         }
     }
 }
@@ -99,9 +108,9 @@ const SIZES: &[fn(&mut Ui) -> &mut f32] = &[
     |u| &mut u.find.width,
     |u| &mut u.palette.caret,
     |u| &mut u.scroll.grab,
-    |u| &mut u.backdrop.shader.sheet_height,
-    |u| &mut u.backdrop.shader.pill_height,
-    |u| &mut u.backdrop.shader.pill_radius,
+    |u| &mut u.shadow.blur[0],
+    |u| &mut u.shadow.blur[1],
+    |u| &mut u.shadow.blur[2],
 ];
 
 /// The design's chrome for one screen.
@@ -172,7 +181,10 @@ pub struct Look {
     pub light: bool,
     pub ansi: [Rgb; 16],
     /// The design with the chrome's sizes for `screen` (`sized`); the terminal's own sizes as the person set them.
+    /// Its times are as worn: scaled by the motion mode and speed (`Motion::worn`).
     pub ui: Ui,
+    /// How the window moves in the mode in force.
+    pub moves: Moves,
     pub icons: Icons,
     /// The screen it is sized for: the icons and every size are drawn for its density and width.
     pub screen: Screen,
@@ -180,47 +192,6 @@ pub struct Look {
     pub grow: f32,
     /// The chrome's text size, logical px (`Sizing::text`); the terminal's is `ui.kind.size`.
     pub text: f32,
-}
-
-/// The rays the frame's shadows are traced with, the same from every pixel: toward the light (spread over its disc, a
-/// golden-angle spiral), then over the sky (cosine-weighted). Each is how far it goes sideways per px of height (x, y)
-/// and its share of the light.
-fn rays(s: &scute_config::Shader) -> Vec<[f32; 3]> {
-    /// The golden angle, and the lowest a ray goes: a flatter one would leave the window.
-    const TURN: f32 = 2.399_963_2;
-    const LOWEST: f32 = 0.05;
-    let unit = |v: [f32; 3]| {
-        let long = v.iter().map(|n| n * n).sum::<f32>().sqrt();
-        v.map(|n| n / long)
-    };
-    let cross =
-        |[a, b, c]: [f32; 3], [d, e, f]: [f32; 3]| [b * f - c * e, c * d - a * f, a * e - b * d];
-    let light = unit(s.light);
-    // Off zero for a light straight above, which has no side.
-    let [x, y, z] = cross(light, [0., 0., 1.]);
-    let side = unit([x + 1e-4, y, z]);
-    let up = cross(side, light);
-    let [key, sky] = [s.key_rays, s.sky_rays].map(|n| n.max(1));
-    let toward_light = (0..key).map(|i| {
-        let f = i as f32 + 0.5;
-        let (sin, cos) = (f * TURN).sin_cos();
-        let r = (f / key as f32).sqrt() * s.spread;
-        let at = |n: usize| light[n] + side[n] * r * cos + up[n] * r * sin;
-        (unit([at(0), at(1), at(2)]), s.shares[0] / key as f32)
-    });
-    let over_sky = (0..sky).map(|i| {
-        let f = i as f32 + 0.5;
-        let (sin, cos) = (f * TURN).sin_cos();
-        let u = f / sky as f32;
-        let r = u.sqrt();
-        (
-            [r * cos, r * sin, (1. - u).sqrt()],
-            s.shares[1] / sky as f32,
-        )
-    });
-    (toward_light.chain(over_sky))
-        .map(|([x, y, z], share)| [x / z.max(LOWEST), y / z.max(LOWEST), share])
-        .collect()
 }
 
 impl Look {
@@ -241,6 +212,11 @@ impl Look {
                 "ctrl".into()
             };
         }
+        // The one place every time of the interface is read through: menus, sheets, popups and the cursor's glide all
+        // follow the motion mode and speed.
+        let (motion, moves) = ui.motion.worn(screen.still);
+        ui.prompt.glide *= motion.moving / ui.motion.moving.max(1.);
+        ui.motion = motion;
         // Which Option key is down is not told apart, so an older `left` or `right` means both.
         if matches!(ui.keyboard.option_as_alt.as_str(), "left" | "right") {
             ui.keyboard.option_as_alt = "both".into();
@@ -250,6 +226,7 @@ impl Look {
             light: t.is_light(&design.ui.derive),
             ansi: t.ansi(&design.ui.derive),
             ui,
+            moves,
             icons: design.icons.clone(),
             screen,
             grow,
@@ -326,6 +303,18 @@ impl Look {
         hsla(self.roles.ink).opacity(if self.light { light } else { dark })
     }
 
+    /// A card's colour: `lift` of the way from the page to what is raised.
+    pub fn card(&self) -> Rgb {
+        let [light, dark] = self.ui.settings.page.lift;
+        let lift = if self.light { light } else { dark };
+        mix(self.roles.ground, self.roles.raised, f64::from(lift))
+    }
+
+    /// A button's ground, `wash` on a card: solid, so that the shadow it casts shows only around it.
+    pub fn solid(&self, wash: Hsla) -> Hsla {
+        hsla(self.card()).blend(wash)
+    }
+
     /// The ground of what holds a value: a wash, so that it shows on a page, a card and frost alike.
     pub fn well(&self) -> Hsla {
         self.wash(self.ui.wash.well)
@@ -357,8 +346,8 @@ impl Look {
         )))
     }
 
-    /// Flat milky frost (the owner's Glassy "Milk"): no bezel, no bending, no rim, no dispersion, no shadow of its
-    /// own (the frame traces shadows). `amount` is how milky. Where there is no glass, or it goes for a while on a slow
+    /// Flat milky frost (the owner's Glassy "Milk"): no bezel, no bending, no rim, no dispersion, no shadow in
+    /// the glass (what floats wears the theme's). `amount` is how milky. Where there is no glass, or it goes for a while on a slow
     /// GPU, the colour the frost comes to over the field stands in, so nothing jumps.
     pub fn milk(&self, amount: f32) -> BackdropMaterial {
         let (r, f) = (&self.roles, &self.ui.frost);
@@ -379,8 +368,24 @@ impl Look {
             )))
     }
 
+    /// The shadows of what floats, Parallax's own recipe in our strengths: an edge, a tight band and a short fade.
+    /// `sm` is a card's, a button's, a tab's or a sheet's, `md` a menu's, `lg` a panel's over all.
+    pub fn shadows(&self) -> ShadowTokens {
+        let u = &self.ui.shadow;
+        let side = |[l, d]: [f32; 2]| if self.light { l } else { d };
+        let mut recipe = ShadowRecipe::neutral(match self.light {
+            true => Appearance::Light,
+            false => Appearance::Dark,
+        });
+        recipe.ring = recipe.ring.alpha(side(u.ring));
+        recipe.contact = recipe.contact.alpha(side(u.contact));
+        recipe.taper = recipe.taper.alpha(side(u.taper));
+        recipe.taper_sigma = u.blur;
+        ShadowTokens::from_recipe(&recipe)
+    }
+
     /// The frame's shader (`shaders/frame.wgsl`) with its constants written from `ui.json` `backdrop`: the field
-    /// the seed grows (`Field`), the shader's fixed numbers, and how see-through the sheet and the window are.
+    /// the seed grows (`Field`), the shader's fixed numbers, and how see-through the window is.
     /// `picture`: a wallpaper lies under the frame (`wallpaper.rs`), read through `backdrop`.
     pub fn frame_shader(&self, picture: bool) -> String {
         let (b, w) = (&self.ui.backdrop, &self.ui.wallpaper);
@@ -393,27 +398,11 @@ impl Look {
             .or(RAMPS.first())
             .map(|ramp| ramp.map(|g| format!("{g}u")).join(", "))
             .unwrap_or_default();
-        let rays = rays(s);
-        let reach = rays.iter().map(|[x, y, _]| x.hypot(*y)).fold(0., f32::max);
         let v3 = |[x, y, z]: [f32; 3]| format!("vec3<f32>({}, {}, {})", num(x), num(y), num(z));
         let consts = [
             ("GLYPHS", format!("array<u32, 10>({glyphs})")),
             ("CELL", v2(s.cell)),
             ("GLYPH_PIXEL", num(s.glyph_pixel)),
-            ("SHEET_HEIGHT", num(s.sheet_height)),
-            ("PILL_HEIGHT", num(s.pill_height)),
-            ("PILL_RADIUS", num(s.pill_radius)),
-            ("PILL_STOPS", num(s.pill_stops)),
-            ("RAY_COUNT", rays.len().to_string()),
-            (
-                "RAYS",
-                format!(
-                    "array<vec3<f32>, {}>({})",
-                    rays.len(),
-                    rays.iter().copied().map(v3).collect::<Vec<_>>().join(", ")
-                ),
-            ),
-            ("REACH", num(reach)),
             ("GLYPH_GAIN", num(s.glyph_gain)),
             ("GLYPH_TONE", v2(s.glyph_tone)),
             ("COVERAGE", num(s.coverage)),
@@ -423,10 +412,6 @@ impl Look {
             ("SHIFT", v2(f.shift)),
             ("WARP", v2(f.warp)),
             ("DRIFT", v2(f.drift)),
-            (
-                "SHEET_CLEAR",
-                num(f32::from(u8::from(self.ui.pane.opacity < 1.))),
-            ),
             ("OPACITY", num(self.ui.window.opacity.clamp(0., 1.))),
         ];
         // The frame's ground: its own colours, or the picture under it. Only a shader that calls `backdrop` makes the
@@ -512,6 +497,12 @@ impl Look {
         let page = self.appearance();
         theme.material.glass.lens = Some(Material::Backdrop(BackdropMaterial::lens(page)));
         theme.material.menu = Material::Backdrop(BackdropMaterial::frosted_glass(page));
+        // A mode chosen by hand stands against the system's wish; Off holds everything that moves by itself.
+        theme.motion.reduce_motion = match m.mode {
+            Pace::System => theme.motion.reduce_motion,
+            Pace::Off => ReduceMotion::Always,
+            Pace::Calm | Pace::Lively => ReduceMotion::Never,
+        };
         theme.motion.hover = crisp(m.hover);
         theme.motion.toggle = crisp(m.hover);
         theme.motion.fast_spatial = crisp(m.moving);
@@ -540,6 +531,7 @@ impl Look {
         let knob = Some(Size::new(self.g(ui.switch.knob), self.g(ui.switch.knob)));
         let thumb = &mut theme.parts.switch_thumb;
         (thumb.off, thumb.on, thumb.hover, thumb.pressed) = (knob, knob, knob, knob);
+        theme.shadow = self.shadows();
         self.dress(&mut theme.styles);
         theme.text.font_family = Some(self.ui.kind.text.clone().into());
         theme.text.mono_families = MONO;
@@ -582,6 +574,7 @@ impl Look {
             }
         }
         theme.set(cx);
+        cx.set_global(Worn(self.screen));
     }
 
     /// Parallax's controls in our colours: a value lies in a well, what is chosen has a tick and no weight of its own.
@@ -604,8 +597,13 @@ impl Look {
         styles.scrollbar = StyleSheet::default()
             .part(ScrollbarPart::Track, |s| s.opacity(0.))
             .part(ScrollbarPart::Thumb, |s| s.opacity(0.));
-        let (rest, on) = (hsla(r.ink2), hsla(r.on_accent));
+        // Off is a full grey track, plain to see on any card (3:1 at least), its knob the page's own colour.
+        let (rest, on) = (hsla(r.ground), hsla(r.on_accent));
+        let track = hsla(r.ink).opacity(self.ui.settings.switch.rest);
+        let worn = hsla(r.accent);
         styles.switch = StyleSheet::default()
+            .part(TogglePart::Indicator, |s| s.bg(track).border_color(none))
+            .part_state(TogglePart::Indicator, State::Checked, |s| s.bg(worn))
             .part(TogglePart::Thumb, |s| s.bg(rest))
             .part_state(TogglePart::Thumb, State::Checked, |s| s.bg(on));
     }
@@ -744,6 +742,7 @@ mod tests {
                 Screen {
                     scale,
                     width: Some(width),
+                    still: false,
                 },
             );
             for (what, got, want) in [("grid", sizing.ui.grid, grid), ("text", sizing.text, text)] {
@@ -865,9 +864,7 @@ mod tests {
         "find.width",
         "palette.caret",
         "scroll.grab",
-        "backdrop.shader.sheetHeight",
-        "backdrop.shader.pillHeight",
-        "backdrop.shader.pillRadius",
+        "shadow.blur.*",
     ];
 
     /// Every other number, and why it keeps its size.
@@ -908,6 +905,12 @@ mod tests {
         "pane.buttonRadius",
         "window.inset",
         "window.least.*",
+        "window.caption.button",
+        "window.caption.circle",
+        "window.caption.gap",
+        "window.caption.rest",
+        "window.caption.hover",
+        "window.caption.press",
         "bar.gap",
         "bar.button",
         "bar.radius",
@@ -989,6 +992,7 @@ mod tests {
         "settings.page.mark",
         "settings.page.about",
         "settings.page.version",
+        "settings.page.overdraw",
         "settings.slider.width",
         "settings.slider.least",
         "settings.slider.height",
@@ -1058,6 +1062,7 @@ mod tests {
         "inlay.followGap",
         "inlay.bar",
         "inlay.tick",
+        "inlay.downloadMs",
         "inlay.maxRows",
         "inlay.maxBytes",
         "inlay.waveBars",
@@ -1100,19 +1105,12 @@ mod tests {
         "backdrop.dotStrength",
         "backdrop.glyphStrength",
         "backdrop.sheetDots",
-        "backdrop.shadow",
         "backdrop.glow.*",
         "backdrop.vignette.*",
         "backdrop.bottom",
         "backdrop.dotTone",
         "backdrop.shader.cell.*",
         "backdrop.shader.glyphPixel",
-        "backdrop.shader.pillStops",
-        "backdrop.shader.light.*",
-        "backdrop.shader.spread",
-        "backdrop.shader.keyRays",
-        "backdrop.shader.skyRays",
-        "backdrop.shader.shares.*",
         "backdrop.shader.glyphGain",
         "backdrop.shader.glyphTone.*",
         "backdrop.shader.coverage",
@@ -1157,6 +1155,9 @@ mod tests {
         "frost.shadow",
         "frost.tint",
         "frost.field",
+        "shadow.ring.*",
+        "shadow.contact.*",
+        "shadow.taper.*",
         "wash.light",
         "wash.highlight",
         "wash.highlightLight",
@@ -1167,10 +1168,11 @@ mod tests {
         "settings.row.hover",
         "settings.welcomeRow.hover",
         "settings.welcome.share",
-        "settings.welcome.card",
+        "settings.page.lift.*",
         "settings.welcome.stain",
         "settings.welcome.body",
         "settings.welcome.flat",
+        "settings.switch.rest",
         "settings.slider.hover",
         "settings.slider.press",
         "settings.button.press",
@@ -1216,6 +1218,7 @@ mod tests {
         "motion.pulse",
         "motion.out.*",
         "motion.inOut.*",
+        "motion.speed",
         "rex.backoffMs.*",
         "rex.resizeBatchMs",
         "rex.pingMs",
@@ -1233,6 +1236,7 @@ mod tests {
         // Counts.
         "settings.segment.most",
         "settings.segment.letters",
+        "settings.page.long",
         "tabs.keepClosed",
         "tabs.reopen",
         "bar.stripAt",
@@ -1266,6 +1270,7 @@ mod tests {
             Screen {
                 scale: 1.,
                 width: Some(3.),
+                still: false,
             },
         );
         assert_eq!((sizing.grow, sizing.text), (3., 9.));
@@ -1278,7 +1283,8 @@ mod tests {
         for (path, v) in &seen {
             let (grows, kept) = (
                 GROWS.contains(&path.as_str()),
-                KEPT.contains(&path.as_str()),
+                // Each mode's numbers are times and shares of a size, never a px size of the chrome.
+                KEPT.contains(&path.as_str()) || path.starts_with("motion.paces."),
             );
             assert!(
                 grows != kept,

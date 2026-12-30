@@ -14,9 +14,55 @@ use parallax::gpui::{
 };
 use parallax::prelude::ActiveTheme as _;
 use parallax_style::transition::{Props, TransitionExt as _};
-use scute_config::store::{FILES, config_dir, diff, merge};
+use scute_config::store::{FILES, config_dir, data_dir, diff, merge};
 use scute_config::walk::Words;
 use serde_json::Value;
+
+/// The licences of Scute and of what it is made of, as NOTICE names them.
+const LICENCES: &[(&str, &str)] = &[
+    ("NOTICE.txt", include_str!("../../../../NOTICE")),
+    ("LICENSE.txt", include_str!("../../../../LICENSE")),
+    (
+        "THIRD-PARTY.md",
+        include_str!("../../../../licenses/THIRD-PARTY.md"),
+    ),
+    (
+        "Ghostty-LICENSE.txt",
+        include_str!("../../../../licenses/Ghostty-LICENSE.txt"),
+    ),
+    (
+        "libghostty-rs-LICENSE.txt",
+        include_str!("../../../../licenses/libghostty-rs-LICENSE.txt"),
+    ),
+    (
+        "Starship-LICENSE.txt",
+        include_str!("../../../../licenses/Starship-LICENSE.txt"),
+    ),
+    (
+        "Sheldon-LICENSE-APACHE.txt",
+        include_str!("../../../../licenses/Sheldon-LICENSE-APACHE.txt"),
+    ),
+    (
+        "Sheldon-LICENSE-MIT.txt",
+        include_str!("../../../../licenses/Sheldon-LICENSE-MIT.txt"),
+    ),
+    (
+        "GeistPlus-OFL.txt",
+        include_str!("../../../../assets/fonts/GeistPlus-OFL.txt"),
+    ),
+    (
+        "GeistMono-OFL.txt",
+        include_str!("../../../../assets/fonts/GeistMono-OFL.txt"),
+    ),
+    (
+        "NerdFonts-Symbols-LICENSE.txt",
+        include_str!("../../../../assets/fonts/NerdFonts-Symbols-LICENSE.txt"),
+    ),
+    (
+        "ScuteEmoji-OFL.txt",
+        include_str!("../../../../assets/fonts/ScuteEmoji-OFL.txt"),
+    ),
+];
 
 /// Which of the settings' words a row says.
 pub(super) type Say = fn(&Words) -> &String;
@@ -131,6 +177,7 @@ impl Settings {
             .rounded(look.g(ui.radius))
             .corner_shape(CornerShape::Continuous)
             .backdrop(look.milk(look.ui.menu.milk))
+            .shadow(look.shadows().lg)
             .role(Role::AlertDialog)
             .aria_modal(true)
             .aria_label(SharedString::from(words.ask.clone()))
@@ -199,6 +246,29 @@ impl Settings {
     }
 
     /// Opens the folder the settings are kept in.
+    /// Writes the licences out beside Scute's data, where the app has them however it was installed, and shows them.
+    pub(super) fn open_licences(cx: &mut App) {
+        let Some(dir) = data_dir().map(|d| d.join("licences")) else {
+            return;
+        };
+        cx.spawn(async move |cx| {
+            let written = cx.background_executor().spawn(async move {
+                std::fs::create_dir_all(&dir)?;
+                LICENCES
+                    .iter()
+                    .try_for_each(|(name, text)| std::fs::write(dir.join(name), text))?;
+                std::io::Result::Ok(dir)
+            });
+            match written.await {
+                Ok(dir) => {
+                    cx.update(|cx| cx.open_with_system(&dir));
+                }
+                Err(e) => log::warn!("licences: {e}"),
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn open_folder(cx: &mut App) {
         if let Some(dir) = config_dir() {
             let _ = std::fs::create_dir_all(&dir);

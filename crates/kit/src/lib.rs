@@ -1,10 +1,12 @@
 //! The shell kit: what a host already has (shell, prompt, plugin manager), Starship and Sheldon installed into
 //! Scute's own data folder on one click, and one-click agent setup. Nothing here edits a dotfile of the person's:
 //! the shells Scute starts find the kit through `STARSHIP_CONFIG` and `SHELDON_CONFIG_DIR` (see `scute-session`
-//! `local`), and every change is undone by removing what was added.
+//! `local`), and every change is undone by removing what was added. The one exception is [`dotfile`], on the
+//! person's press.
 
 use scute_config::store::{
-    KIT_BIN as BIN, KIT_DIR as KIT, KIT_ENV, KIT_ON as ON, PROMPT_FILE, write_atomic,
+    KIT_BIN as BIN, KIT_DIR as KIT, KIT_ENV, KIT_ON as ON, PROMPT_FILE, USER_BINS, program,
+    write_atomic,
 };
 use scute_config::{Roles, ShellKit, Tool, tool_name_ok};
 use serde_json::{Map, Value, json};
@@ -65,16 +67,6 @@ const SIGNS: &[(Kit, &str, &[&str], &[&str], &[&str])] = &[
     ),
 ];
 const SHELLS: usize = 4;
-
-/// Where people's own programs are besides the app's PATH, under home (or absolute): an app started from the
-/// launcher has the session's PATH, without what a shell's startup files add, so their Starship looked missing.
-const USER_BINS: &[&str] = &[
-    ".local/bin",
-    "bin",
-    ".cargo/bin",
-    "/opt/homebrew/bin",
-    "/usr/local/bin",
-];
 
 /// A file in `SIGNS` that starts so is in the config folder: `$XDG_CONFIG_HOME`, else `~/.config`. Starship only
 /// ever reads `~/.config`, so its row names that.
@@ -222,6 +214,8 @@ const STARSHIP: &str = "starship";
 /// How long the first fetch of the plugins may take (a slow link, a stalled one); then it is told as failed.
 const FETCH_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 pub use scute_config::store::{data_dir, state_dir};
+pub mod dotfile;
+pub mod rex;
 pub mod update;
 const OFF: &str = "off";
 const DOWNLOADS: &str = "downloads";
@@ -265,6 +259,9 @@ pub fn omz_theme(zshrc: &str) -> Option<&str> {
         .map(|v| v.trim_matches(|c| c == '"' || c == '\''))
         .next_back()
 }
+
+/// The `preset` that leaves the person's prompt alone.
+const OWN: &str = "own";
 
 /// The preset `kit.preset` names; `auto` picks the twin of the Oh My Zsh theme in `zshrc` when there is one.
 pub fn preset(kit: &ShellKit, zshrc: &str) -> Option<&'static str> {
@@ -521,7 +518,7 @@ pub fn have(tool: &Tool, data: &Path) -> Have {
     }
     let bin = data.join(KIT).join(BIN);
     let ours = bin.join(exe(tool));
-    match (ours.exists(), which(&exe(tool))) {
+    match (ours.exists(), program(&tool.name)) {
         (true, _) => Have::Ours {
             version: std::fs::read_to_string(bin.join(format!("{}{VERSION}", tool.name)))
                 .unwrap_or_default()
@@ -654,7 +651,7 @@ pub fn remove_tool(tool: &Tool, data: &Path) -> std::io::Result<()> {
 }
 
 /// Writes the chosen prompt where the shells read it, and, with a kit, Starship's config again from `roles`: at start,
-/// on install and whenever the design changes. `plain` leaves Starship its own look.
+/// on install and whenever the design changes. `plain` leaves Starship its own look; `own` starts no Starship at all.
 pub fn repaint(kit: &ShellKit, roles: &Roles, data: &Path) -> std::io::Result<()> {
     write_atomic(&data.join(PROMPT_FILE), kit.preset.as_bytes())?;
     let dir = data.join(KIT);
@@ -665,14 +662,42 @@ pub fn repaint(kit: &ShellKit, roles: &Roles, data: &Path) -> std::io::Result<()
         .and_then(|h| std::fs::read_to_string(h.join(".zshrc")).ok())
         .unwrap_or_default();
     let text = preset(kit, &zshrc).map_or_else(|| starship_toml(kit, roles), str::to_owned);
+    // Nushell reads its Starship script by name, so it is put aside under another.
+    let nu = dir.join(NU_AUTOLOAD);
+    let (from, to) = match kit.preset == OWN {
+        true => ("starship.nu", "starship.nu.aside"),
+        false => ("starship.nu.aside", "starship.nu"),
+    };
+    gone(std::fs::rename(nu.join(from), nu.join(to)))?;
     match (
         dir.exists(),
-        their_config(STARSHIP) || kit.preset == "plain",
+        their_config(STARSHIP) || kit.preset == "plain" || kit.preset == OWN,
     ) {
         (false, _) => Ok(()),
         (true, false) => write_atomic(&dir.join(STARSHIP_TOML), text.as_bytes()),
         (true, true) => gone(std::fs::remove_file(dir.join(STARSHIP_TOML))),
     }
+}
+
+/// The plugin switches changed: the list is written again and fetched, where the kit wrote one. A fetch that fails
+/// leaves the old list, so the next change tries again. It runs Sheldon: never call it on a window's thread.
+pub fn replugin(kit: &ShellKit, data: &Path) -> std::io::Result<()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let list = data.join(KIT).join(SHELDON_DIR).join(PLUGINS_TOML);
+    let new = sheldon_toml(kit);
+    let Ok(old) = std::fs::read_to_string(&list) else {
+        return Ok(());
+    };
+    if old == new || their_config(SHELDON) {
+        return Ok(());
+    }
+    write_atomic(&list, new.as_bytes())?;
+    fetch_plugins(kit, data).inspect_err(|_| {
+        let _ = write_atomic(&list, old.as_bytes());
+    })
 }
 
 /// Turns the kit on or off for shells started from now on, keeping what is installed.
@@ -742,7 +767,7 @@ const EVENTS: &[&str] = &[
 
 /// The files "Set up agents" changes, shown before it runs: (what, where).
 pub fn agents_plan(home: &Path, data: &Path) -> Vec<(String, PathBuf)> {
-    let rex = which("rex").map(|r| {
+    let rex = program("rex").map(|r| {
         (
             format!("Rex's own skill and hook ({} skill setup)", r.display()),
             home.join(".claude"),
@@ -765,31 +790,6 @@ pub fn agents_plan(home: &Path, data: &Path) -> Vec<(String, PathBuf)> {
     .into_iter()
     .chain(rex)
     .collect()
-}
-
-/// A program on PATH: an executable file, as a shell would resolve it (a data file named
-/// `starship` on PATH is not their Starship).
-fn which(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    std::env::split_paths(&path)
-        .chain(
-            home.iter()
-                .flat_map(|h| USER_BINS.iter().map(|d| h.join(d))),
-        )
-        .map(|d| d.join(name))
-        .find(|p| {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                p.metadata()
-                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-            }
-            #[cfg(not(unix))]
-            {
-                p.is_file()
-            }
-        })
 }
 
 /// `settings` with our hook added to every event, leaving what is there alone; adding twice changes nothing.
@@ -906,7 +906,7 @@ pub fn setup_agents(home: &Path, data: &Path) -> std::io::Result<()> {
     let skill = home.join(CLAUDE_SKILL);
     write_atomic(&skill.join("SKILL.md"), SKILL.as_bytes()).inspect_err(|_| undo())?;
     // Rex's part last: nothing of ours can fail after it and leave it set up behind a failed run.
-    if let Some(rex) = which("rex") {
+    if let Some(rex) = program("rex") {
         let mut cmd = Command::new(rex);
         cmd.args(["skill", "setup"]);
         let (done, _, _) = run_timed(&mut cmd, std::time::Duration::from_secs(120))?;
@@ -919,7 +919,7 @@ pub fn setup_agents(home: &Path, data: &Path) -> std::io::Result<()> {
 
 /// Undoes `setup_agents`, Rex's part included.
 pub fn remove_agents(home: &Path, data: &Path) -> std::io::Result<()> {
-    if let Some(rex) = which("rex") {
+    if let Some(rex) = program("rex") {
         let mut cmd = Command::new(rex);
         cmd.args(["skill", "remove"]);
         let (done, _, _) = run_timed(&mut cmd, std::time::Duration::from_secs(120))?;

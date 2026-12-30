@@ -141,6 +141,42 @@ fn var(name: &str) -> Option<PathBuf> {
         .filter(|p| p.is_absolute())
 }
 
+/// Where people's own programs are besides the app's PATH, under home (or absolute): an app started from the
+/// launcher has the session's PATH, without what a shell's startup files add, so their Starship looked missing.
+pub const USER_BINS: &[&str] = &[
+    ".local/bin",
+    "bin",
+    ".cargo/bin",
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+];
+
+/// A program on PATH or in [`USER_BINS`]: an executable file, as a shell would resolve it (a data file named
+/// `starship` on PATH is not their Starship).
+pub fn program(name: &str) -> Option<PathBuf> {
+    let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let home = home_dir();
+    std::env::split_paths(&path)
+        .chain(
+            home.iter()
+                .flat_map(|h| USER_BINS.iter().map(|d| h.join(d))),
+        )
+        .map(|d| d.join(&name))
+        .find(|p| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                p.metadata()
+                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            }
+            #[cfg(not(unix))]
+            {
+                p.is_file()
+            }
+        })
+}
+
 /// The person's home folder: `$HOME`, or `%USERPROFILE%` on Windows.
 pub fn home_dir() -> Option<PathBuf> {
     var(if cfg!(windows) { "USERPROFILE" } else { "HOME" })

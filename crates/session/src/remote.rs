@@ -177,7 +177,7 @@ impl Remote {
             .call(
                 "session.new_split",
                 json!({"session_id": self.at.session, "anchor_id": self.at.block, "direction": direction,
-                    "side": side, "layout": new.layout(), "focus": true}),
+                    "side": side, "layout": new.layout(self.link.socket()), "focus": true}),
             )
             .await?;
         made["block_ids"][0]
@@ -199,7 +199,7 @@ impl Remote {
         let made = (self.link)
             .call(
                 "session.new_window",
-                json!({"session_id": of, "layout": shell(cwd)}),
+                json!({"session_id": of, "layout": shell(self.link.socket(), cwd)}),
             )
             .await?;
         self.link.with_view(&of, &made["block_ids"][0]).await
@@ -397,7 +397,7 @@ impl Link {
         let v = self
             .call(
                 "session.create",
-                json!({"label": label, "initial_windows": [{"layout": shell(None)}]}),
+                json!({"label": label, "initial_windows": [{"layout": shell(self.socket(), None)}]}),
             )
             .await?;
         text(&v, "session_id")

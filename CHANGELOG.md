@@ -16,8 +16,14 @@ and the project follows [Semantic Versioning](https://semver.org/).
 - The welcome is one pane of frosted glass that keeps its size and place: the steps on top, the buttons below, and only
   what is between them changes. Themes are picked from their pictures, and every button and switch ends at the same edge.
 - A long list, such as the fonts, opens at a press and is searched by typing. Lists have no scrollbar.
+- Shadows are real: a fine edge and a tight, short fade under each tab, button, card, menu and pane. The pattern no longer
+  has a shadow painted into it, which could show where nothing stood. How strong they are is under Colours and shader.
+- Cards stand out from the page, and a switch that is off is easy to see in every theme.
 - While you hold Terminal opacity or Terminal frost, the settings are as see-through as the terminal will be. A row's
   help shows over its name and no longer covers its value. Its reset shows when the pointer is on the row.
+- While the settings or the welcome are open, the bar's last button is the cross that shuts them. The page has none of its
+  own.
+- Finding what a key does is a button of words on the Shortcuts page, no longer an icon beside the search.
 - Themes are cards, each a small terminal in its own colours. Press one to wear it, or its pen to change its colours.
 - Your choices are now on the Privacy page, and Recommendations on Shell and Rex.
 - The settings work from the keyboard: Tab and the arrows go from control to control.
@@ -40,6 +46,7 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The words in a menu's filter are in the middle of the field, with room under it.
 - Giving the theme you wear another name no longer takes it off.
 - The window can be dragged by its frame, wherever the pattern shows, and not by the bar alone.
 - Mac: the pattern no longer goes flat after a while (Parallax 0.11.2).

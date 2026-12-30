@@ -34,10 +34,10 @@ if [[ -e $_scute_kit/on ]]; then
   # Only what the kit wrote: where the person has their own Starship or Sheldon config, the kit wrote none.
   [[ -e $_scute_kit/starship.toml && -z ${STARSHIP_CONFIG-} ]] && export STARSHIP_CONFIG=$_scute_kit/starship.toml
   [[ -d $_scute_kit/sheldon ]] && export SHELDON_CONFIG_DIR=$_scute_kit/sheldon SHELDON_DATA_DIR=$_scute_kit/sheldon-data
-  command -v starship >/dev/null && eval "$(starship init bash)"
+  [[ $_scute_prompt != own ]] && command -v starship >/dev/null && eval "$(starship init bash)"
 fi
 # A Starship with no config of the person's own draws agnoster too.
-[[ $_scute_prompt != plain && -n ${STARSHIP_SHELL-} && -z ${STARSHIP_CONFIG-} && ! -e $HOME/.config/starship.toml ]] &&
+[[ $_scute_prompt != plain && $_scute_prompt != own && -n ${STARSHIP_SHELL-} && -z ${STARSHIP_CONFIG-} && ! -e $HOME/.config/starship.toml ]] &&
   export STARSHIP_CONFIG=$_scute_root/shell/starship/agnoster.toml
 
 # Prompts nobody chose: bash's own, Fedora's and Arch's, macOS's, Debian's and Ubuntu's (three). Only one of these is
@@ -91,7 +91,7 @@ _scute_git() {
 # Agnoster, as data/shell/starship/agnoster.toml draws it, in ANSI colours, when the prompt is a default or already
 # ours: a prompt of theirs stays. $1 is the last command's status.
 _scute_agnoster() {
-  [[ $_scute_prompt != plain ]] || return 0
+  [[ $_scute_prompt != plain && $_scute_prompt != own ]] || return 0
   local d is=
   [[ -n $_scute_own && $PS1 == *"$_scute_own"* ]] && is=1
   for d in "${_scute_defaults[@]}"; do [[ $PS1 == "$d" ]] && is=1; done

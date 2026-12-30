@@ -529,6 +529,7 @@ impl Render for Tip {
             .rounded(look.g(2.))
             .corner_shape(CornerShape::Continuous)
             .backdrop(look.milk(0.72))
+            .shadow(look.shadows().sm)
             .font_family(SharedString::from(look.ui.kind.text.clone()))
             .text_size(look.small())
             .text_color(hsla(look.roles.ink2))

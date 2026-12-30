@@ -13,7 +13,7 @@ use crate::notify::{choices, tell};
 use crate::palette::{Step, rank, type_into};
 use crate::pane::{Keys, Opening, PaneEvent, TermPane};
 use crate::programs::glyph;
-use crate::restore::{Saved, SavedTab, State, real};
+use crate::restore::{Mode, Saved, SavedTab, State, real};
 use parallax::gpui::WindowBounds;
 use parallax::gpui::{
     AnyElement, App, Context, Entity, EntityId, KeyDownEvent, MouseMoveEvent, SharedString, Window,
@@ -480,9 +480,7 @@ impl Scute {
                 }
             }
             Shut::Window => {
-                self.save(window, cx);
-                self.forget(window);
-                self.end_closed(&[], cx);
+                self.leave(window, cx);
                 self.tabs.clear();
                 window.remove_window();
             }
@@ -623,14 +621,15 @@ impl Scute {
         folders.retain(|f| seen.insert(f.clone()));
         folders.truncate(self.look.ui.palette.folders);
         self.folders = folders.clone();
-        let (at, maximized) = match window.window_bounds() {
-            WindowBounds::Windowed(b) => (b, false),
-            WindowBounds::Maximized(b) | WindowBounds::Fullscreen(b) => (b, true),
+        let (at, mode) = match window.window_bounds() {
+            WindowBounds::Windowed(b) => (b, Mode::Windowed),
+            WindowBounds::Maximized(b) => (b, Mode::Maximized),
+            WindowBounds::Fullscreen(b) => (b, Mode::Fullscreen),
         };
         let size = at.size;
         let now = State {
             window: Some([size.width.into(), size.height.into()]),
-            maximized,
+            mode,
             greet: false,
             rail: Some(self.rail_w.into()),
             tabs: (self.tabs.iter())
@@ -654,14 +653,17 @@ impl Scute {
         merged(&windows, &now.folders, self.look.ui.palette.folders).save();
     }
 
-    /// `window` is closed for good, so its tabs are not kept; the last one's are, for the next start.
-    pub(super) fn forget(&self, window: &Window) {
+    /// `window` is closed for good, so its tabs are not kept; the last one's are, for the next start. Says whether
+    /// they were let go.
+    pub(super) fn forget(&self, window: &Window) -> bool {
         let id = window.window_handle().window_id();
         let mut windows = WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
-        if windows.len() > 1 {
+        let others = windows.len() > 1;
+        if others {
             windows.retain(|(w, _)| *w != id);
             merged(&windows, &self.folders, self.look.ui.palette.folders).save();
         }
+        others
     }
 
     /// The panes of the active tab and the path from its root to the focused one.
