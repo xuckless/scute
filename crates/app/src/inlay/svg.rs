@@ -3,11 +3,13 @@
 //! outside itself is loaded (GPUI's own reading of a path would read the files it names). No SVG script ever runs.
 //! GPUI draws a drawing sharp at any size; one with CSS animations that Parallax's engine draws whole also plays.
 
+use data_url::DataUrl;
+use image::ImageReader;
 use parallax::gpui::{App, Asset, ImageDecodeLimits, RenderImage};
 use parallax_animated_svg::{Drawing, Playback, Stylesheet, Surroundings};
 use roxmltree::{Document, Node, NodeId, ParsingOptions};
 use std::collections::HashMap;
-use std::io::Read as _;
+use std::io::{Cursor, Read as _};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -17,7 +19,7 @@ const UNSAFE: &str = "This drawing can't be shown safely";
 const UNREAD: &str = "Can't read this picture";
 
 /// The most a picture file is read, as GPUI's own limit.
-const MOST_BYTES: u64 = 128 * 1024 * 1024;
+pub(super) const MOST_BYTES: u64 = 128 * 1024 * 1024;
 /// The most a drawing may be: bytes, elements inside one another, and elements drawn with every `<use>` followed.
 const MOST_SVG_BYTES: usize = 4_000_000;
 const MOST_DEEP: usize = 128;
@@ -27,11 +29,11 @@ const MOST_MOVING: u64 = 2_000;
 /// The longest side a drawing is first drawn at, in its own units; GPUI draws it again at the size it is shown.
 const FIRST_SIDE: f32 = 2048.;
 /// What a drawing may embed. A drawing inside a drawing would escape the checks here.
-const EMBEDS: &[&str] = &[
-    "data:image/png",
-    "data:image/jpeg",
-    "data:image/gif",
-    "data:image/webp",
+const EMBEDS: &[(&str, &str)] = &[
+    ("image", "png"),
+    ("image", "jpeg"),
+    ("image", "gif"),
+    ("image", "webp"),
 ];
 /// Filter settings whose cost grows with their value: (element, attribute, the most).
 const COSTS: &[(&str, &str, f32)] = &[
@@ -107,6 +109,8 @@ fn checked(bytes: &[u8]) -> Result<(&str, u64), &'static str> {
     };
     let document = Document::parse_with_options(text, options).map_err(|_| UNREAD)?;
     let mut ids = HashMap::new();
+    // What the embedded pictures take once unpacked, together.
+    let mut unpacked = 0u64;
     for node in document.descendants().filter(Node::is_element) {
         if node.ancestors().nth(MOST_DEEP).is_some() {
             return Err(BIG);
@@ -118,12 +122,11 @@ fn checked(bytes: &[u8]) -> Result<(&str, u64), &'static str> {
         let embeds = matches!(tag, "image" | "feImage");
         for a in node.attributes() {
             let value = a.value().trim_start();
-            if embeds
-                && a.name() == "href"
-                && value.starts_with("data:")
-                && !EMBEDS.iter().any(|kind| value.starts_with(kind))
-            {
-                return Err(UNSAFE);
+            if embeds && a.name() == "href" {
+                unpacked = unpacked.saturating_add(embedded(a.value())?);
+                if unpacked > ImageDecodeLimits::default().max_image_bytes {
+                    return Err(BIG);
+                }
             }
             let costly = COSTS.iter().any(|(element, name, most)| {
                 *element == tag
@@ -139,6 +142,25 @@ fn checked(bytes: &[u8]) -> Result<(&str, u64), &'static str> {
     }
     let drawn = weigh(document.root_element(), &ids, &mut HashMap::new(), 0)?;
     Ok((text, drawn))
+}
+
+/// The bytes of pixels the picture embedded at `href` unpacks to, from its header alone; 0 for no embedded one
+/// (nothing outside the file is read). Read as the renderer reads an address, or `DATA:` would pass unseen.
+fn embedded(href: &str) -> Result<u64, &'static str> {
+    let Ok(url) = DataUrl::process(href) else {
+        return Ok(0);
+    };
+    let mime = url.mime_type();
+    if !(EMBEDS.iter()).any(|(t, s)| mime.type_ == *t && mime.subtype == *s) {
+        return Err(UNSAFE);
+    }
+    let (data, _) = url.decode_to_vec().map_err(|_| UNREAD)?;
+    let (w, h) = ImageReader::new(Cursor::new(data))
+        .with_guessed_format()
+        .ok()
+        .and_then(|r| r.into_dimensions().ok())
+        .ok_or(UNREAD)?;
+    Ok((u64::from(w) * u64::from(h)).saturating_mul(4))
 }
 
 /// The elements `node` draws: itself, its children, and what a `<use>` shows, each time it shows it. A `<use>` that
@@ -181,7 +203,14 @@ mod tests {
             format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'>{body}</svg>")
         };
         let deep = |n: usize| svg(&("<g>".repeat(n) + &"</g>".repeat(n)));
-        let image = |href: &str| svg(&format!("<image width='8' height='8' href='{href}'/>"));
+        let element = |href: &str| format!("<image width='8' height='8' href='{href}'/>");
+        let image = |href: &str| svg(&element(href));
+        let inside = |png: &str| element(&format!("data:image/png;base64,{png}"));
+        let picture = |png: &str| svg(&inside(png));
+        // PNGs that say 1x1, 20000x20000 and 9000x9000 pixels.
+        const ONE: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGBgAAAABQABpfZFQAAAAABJRU5ErkJggg==";
+        const HUGE: &str = "iVBORw0KGgoAAAANSUhEUgAATiAAAE4gCAYAAADjcEY5AAAADUlEQVR4nGNgYGBgAAAABQABpfZFQAAAAABJRU5ErkJggg==";
+        const LARGE: &str = "iVBORw0KGgoAAAANSUhEUgAAIygAACMoCAYAAABt1XK6AAAADUlEQVR4nGNgYGBgAAAABQABpfZFQAAAAABJRU5ErkJggg==";
         // Each names the one before it ten times: ten to the eighth elements from a few lines.
         let bomb: String = (1..9)
             .map(|i| {
@@ -217,10 +246,14 @@ mod tests {
             ),
             ("packed", vec![0x1f, 0x8b, 8, 0], Err(UNREAD)),
             ("not xml", b"<svg".to_vec(), Err(UNREAD)),
+            ("a picture inside", picture(ONE).into(), Ok(2)),
+            ("no picture at all", picture("AAAA").into(), Err(UNREAD)),
+            // 1.6 GB unpacked; and 324 MB twice, more together than one decode may take.
+            ("a huge picture inside", picture(HUGE).into(), Err(BIG)),
             (
-                "a picture inside",
-                image("data:image/png;base64,AAAA").into(),
-                Ok(2),
+                "too much between them",
+                svg(&inside(LARGE).repeat(2)).into(),
+                Err(BIG),
             ),
             ("a file outside", image("/etc/hostname").into(), Ok(2)),
             (
@@ -231,6 +264,11 @@ mod tests {
             (
                 "an unnamed one inside",
                 image("data:text/plain,&lt;svg/&gt;").into(),
+                Err(UNSAFE),
+            ),
+            (
+                "a drawing inside, shouted",
+                image("DATA:image/svg+xml;base64,AAAA").into(),
                 Err(UNSAFE),
             ),
             (
