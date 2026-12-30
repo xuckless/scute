@@ -2,6 +2,8 @@
 //! drags, and the window's frame around them.
 
 use super::frame::{BESIDE_SHEET, Frame, Ground, In, Shows, only};
+use super::motion::{Move, Moving, ease};
+use super::sheets::Stands;
 use super::tabdrag::{Shown, shown};
 use super::{ACTIONS, Ask, Drag, MENUS, Menu, Over, Scute, Shut, Split, Spot, Tab, state_of};
 use crate::look::{Room, Screen, hsla, now, room};
@@ -199,13 +201,7 @@ impl Scute {
                 )
         });
         let palette = self.overlay(window, cx);
-        // The active tab's sheets, or only its focused pane while zoomed.
-        let pages = self.tabs.get(self.active).map(|t| {
-            let focused = t.focused.entity_id();
-            let zoomed = Split::Pane(t.focused.clone());
-            let shown = if t.zoomed { &zoomed } else { &t.root };
-            self.sheets(shown, Vec::new(), focused, cx)
-        });
+        let settings = self.settings.as_ref().map(|(s, _)| s.clone());
         let pages = div()
             .relative()
             .flex_1()
@@ -213,11 +209,15 @@ impl Scute {
             .h_full()
             .flex()
             .child(measure(&self.seen, SEEN_SHEET))
-            .map(|d| match &self.settings {
-                Some((s, _)) => d
-                    .child(s.clone())
-                    .child(self.covers(s.entity_id(), Shows::Nothing)),
-                None => d.children(pages),
+            // Down the side the tabs slide up and down, never over the bar.
+            .when(self.side != Side::Top, |d| d.overflow_hidden())
+            .map(|d| match settings {
+                Some(s) => {
+                    self.stage.borrow_mut().hide();
+                    d.child(s.clone())
+                        .child(self.covers(s.entity_id(), Shows::Nothing))
+                }
+                None => d.children(self.pages(cx)),
             });
         self.body(cx)
             .children(palette)
@@ -229,6 +229,70 @@ impl Scute {
 }
 
 impl Scute {
+    /// The tab on show's panes on their sheets, with those just closed going away under them; while tabs slide, the
+    /// ones still in sight beside it.
+    fn pages(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let held = self.drag.is_some();
+        (self.stage.borrow_mut()).see(&self.look, &self.tabs, self.active, held, cx);
+        let (leaving, sliding) = {
+            let stage = self.stage.borrow();
+            (stage.leaving(), stage.sliding())
+        };
+        let mut pages: Vec<AnyElement> = Vec::new();
+        for pane in leaving {
+            let sheet = self.sheets(
+                &Split::Pane(pane.clone()),
+                Vec::new(),
+                pane.entity_id(),
+                Stands::Closed,
+                cx,
+            );
+            // It takes no presses on its way out.
+            let gone = div().id(("closed", pane.entity_id())).absolute().inset_0();
+            pages.push(
+                gone.child(sheet)
+                    .child(div().absolute().inset_0().occlude())
+                    .into_any_element(),
+            );
+        }
+        // The one on show last: it is over the one it takes over from.
+        let others = (0..self.tabs.len()).filter(|i| *i != self.active);
+        for i in others.chain([self.active]) {
+            let Some(t) = self.tabs.get(i) else { continue };
+            let on = i == self.active;
+            let away = self.stage.borrow().away(i, self.active);
+            if !on && !(sliding && away.abs() < 1.) {
+                continue;
+            }
+            // Its sheets, or only its focused pane while zoomed.
+            let zoomed = Split::Pane(t.focused.clone());
+            let (tid, focused) = (t.id, t.focused.entity_id());
+            let shown = if t.zoomed { &zoomed } else { &t.root };
+            let stands = if on { Stands::On } else { Stands::Off };
+            let sheets = self.sheets(shown, Vec::new(), focused, stands, cx);
+            let page = div()
+                .id(("page", tid))
+                .relative()
+                .size_full()
+                .flex()
+                .child(sheets)
+                .when(!on, |d| d.child(div().absolute().inset_0().occlude()));
+            let what = Moving::Page {
+                away,
+                down: self.side != Side::Top,
+                sliding,
+            };
+            pages.push(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(Move::new(&self.stage, what, Rc::default(), page))
+                    .into_any_element(),
+            );
+        }
+        pages
+    }
+
     /// The tabs. Along the top: a row in a frosted well, each a coloured tile and the title, short. Down the side: a
     /// list straight on the field. Either way the active one wears the milky pill, which slides between them.
     fn tabs_view(&mut self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -330,7 +394,7 @@ impl Scute {
             .aria_selected(on)
             .map(|d| Self::tab_moves(d, tid, cx))
             .child(spot(&self.spots, Spot::Tab(tid)))
-            .when(on, |d| d.child(self.pill(cx)))
+            .when(on, |d| d.child(self.pill()))
             .child(tile)
             .child(
                 div()
@@ -494,7 +558,7 @@ impl Scute {
     }
 
     /// The milky pill the active tab wears; it slides from tab to tab.
-    fn pill(&self, cx: &App) -> impl IntoElement + use<> {
+    fn pill(&self) -> impl IntoElement + use<> {
         let tb = &self.look.ui.tabs;
         div()
             .absolute()
@@ -508,7 +572,7 @@ impl Scute {
             )
             .child(measure(&self.seen, SEEN_PILL))
             .layout_id("tab-pill")
-            .with_transition(cx.theme().motion.fast_spatial.clone())
+            .with_transition(ease(self.look.moves.pill, self.look.moves.ease))
     }
 
     /// What a tab does under the pointer. In the bar a press on a tab picks it; it doesn't move the window. Twice
