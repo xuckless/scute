@@ -20,7 +20,9 @@ for action, keys in ui["keys"].items():
     if isinstance(keys, dict):
         keys = keys["else"]
     keys = [keys] if isinstance(keys, str) else keys
-    rows.append(f"| {', '.join(keys)} | {label} |")
+    # Unbound there: nothing to press.
+    if any(keys):
+        rows.append(f"| {', '.join(keys)} | {label} |")
 table = "\n".join(rows)
 
 readme = root / "README.md"

@@ -1,6 +1,7 @@
 //! The window and Rex: serving Rex our actions and its questions, sessions opened whole and followed, the sessions
 //! menu's field, and the client's pacing.
 
+use super::window::open_windows;
 use super::{
     ACTIONS, Ask, Axis, Followed, Over, Pick, RexSession, Scute, Split, Tab, on_block, session_of,
 };
@@ -11,7 +12,6 @@ use parallax::gpui::{
     AnyWindowHandle, App, AppContext, AsyncApp, AsyncWindowContext, Context, Entity, EntityId,
     WeakEntity, Window,
 };
-use parallax::widgets::Root;
 use scute_session::{
     Layout, Link, SessionRow, Tuning, Window as RexWindow, blocks, default_socket, host_of, reach,
     windows,
@@ -37,14 +37,12 @@ static OPENED: AtomicU64 = AtomicU64::new(0);
 
 /// The window whose tabs show `block` of the server at `socket`.
 fn holding(socket: &Path, block: &str, cx: &App) -> Option<(AnyWindowHandle, WeakEntity<Scute>)> {
-    cx.windows().into_iter().find_map(|window| {
-        let root = window.downcast::<Root>()?.read(cx).ok()?;
-        let scute = root.view().clone().downcast::<Scute>().ok()?;
-        let shows = (scute.read(cx).tabs.iter().flat_map(|t| t.root.panes())).any(|p| {
+    let found = open_windows(cx).into_iter().find(|(_, scute)| {
+        (scute.read(cx).tabs.iter().flat_map(|t| t.root.panes())).any(|p| {
             (p.read(cx).remote()).is_some_and(|r| r.link.socket() == socket && r.at.block == block)
-        });
-        shows.then(|| (window, scute.downgrade()))
-    })
+        })
+    });
+    found.map(|(window, scute)| (window, scute.downgrade()))
 }
 
 /// `client.url.open` (`p`, the notice's payload): a web page opens in the browser; a file on the machine of the
@@ -652,8 +650,7 @@ impl Scute {
                     | Over::Activity { .. }
                     | Over::Commands
                     | Over::Tab(_)
-                    | Over::Confirm(_)
-                    | Over::Quit(_)
+                    | Over::Confirm(..)
                     | Over::Prompt { .. } => (false, true),
                 };
                 match (small, filtering) {

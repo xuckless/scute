@@ -308,8 +308,7 @@ impl Scute {
             // A menu alone keeps only its own Close key; the rest go on to the terminal.
             Over::Commands
             | Over::Tab(_)
-            | Over::Confirm(_)
-            | Over::Quit(_)
+            | Over::Confirm(..)
             | Over::Prompt { field: None, .. } => match hit {
                 Some((name, run)) if *name == "menuClose" => run(self, window, cx),
                 Some(_) | None => return,
@@ -392,8 +391,7 @@ impl Scute {
             | Over::Sessions { .. }
             | Over::Commands
             | Over::Tab(_)
-            | Over::Confirm(_)
-            | Over::Quit(_)
+            | Over::Confirm(..)
             | Over::Prompt { .. } => {}
         }
     }
@@ -425,25 +423,45 @@ impl Scute {
             .unwrap_or_else(|| t.focused.read(cx).names().0)
     }
 
-    /// Whether closing `t` would end a program (not a bare shell) that's running.
-    pub(super) fn busy(&self, t: &Tab, cx: &App) -> bool {
-        let programs = &self.look.ui.programs;
-        t.root
-            .panes()
-            .iter()
-            .any(|p| programs.of(&p.read(cx).program()) != &programs.shell)
+    /// The tab the question before `shut` hangs under; `None` when it is about more than a tab, or the tab is gone.
+    pub(super) fn asked_under(&self, shut: &Shut) -> Option<u64> {
+        match shut {
+            Shut::Tab(id) | Shut::Others(id) => self.at(*id).map(|_| *id),
+            Shut::Pane(id) => (self.tabs.iter())
+                .find(|t| t.root.panes().iter().any(|p| p.entity_id() == *id))
+                .map(|t| t.id),
+            Shut::Session(_) | Shut::Window | Shut::App => None,
+        }
     }
 
-    /// Whether closing what `shut` names asks first: a program runs there and `tabs.confirmClose` is on.
-    pub(super) fn asks(&self, shut: Shut, cx: &App) -> bool {
-        let busy = match shut {
-            Shut::Tab(id) => {
-                (self.at(id).and_then(|i| self.tabs.get(i))).is_some_and(|t| self.busy(t, cx))
-            }
-            Shut::Others(id) => (self.tabs.iter()).any(|t| t.id != id && self.busy(t, cx)),
-            Shut::Window => self.tabs.iter().any(|t| self.busy(t, cx)),
+    /// What runs that `shut` would end, by its tab's or session's name; `None` when nothing does. Scute quitting ends
+    /// this machine's own programs only: Rex keeps its.
+    pub(super) fn running(&self, shut: &Shut, cx: &App) -> Option<String> {
+        let ends = |t: &Tab, p: &Entity<TermPane>| match shut {
+            Shut::Pane(id) => p.entity_id() == *id,
+            Shut::Tab(id) => t.id == *id,
+            Shut::Others(id) => t.id != *id,
+            Shut::Session(of) => p.read(cx).remote().is_some_and(|r| session_of(r) == *of),
+            Shut::Window => true,
+            Shut::App => p.read(cx).remote().is_none(),
         };
-        busy && self.look.ui.tabs.confirm_close
+        // Rex can't bring an ended session back, and what runs in it may not be on show here: it always counts.
+        let ending = matches!(shut, Shut::Session(_));
+        let tab = (self.tabs.iter())
+            .find(|t| (t.root.panes().iter()).any(|p| ends(t, p) && (ending || p.read(cx).busy())))
+            .map(|t| self.tab_name(t, cx));
+        match shut {
+            Shut::Session((_, id)) => (self.rex.iter().flat_map(|(_, rows)| rows))
+                .find(|x| x.id == *id)
+                .map(|x| x.label.clone())
+                .or(tab),
+            Shut::Pane(_) | Shut::Tab(_) | Shut::Others(_) | Shut::Window | Shut::App => tab,
+        }
+    }
+
+    /// Whether `shut` asks first: only with `tabs.confirmClose` on, and something running there.
+    pub(super) fn asks(&self, shut: &Shut, cx: &App) -> bool {
+        self.look.ui.tabs.confirm_close && self.running(shut, cx).is_some()
     }
 
     /// Closes what `shut` names; with `ask`, first asks in place when it would end a program.
@@ -454,10 +472,22 @@ impl Scute {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if ask && self.asks(shut, cx) {
-            return self.open(Over::Confirm(shut), window, cx);
+        if ask && self.asks(&shut, cx) {
+            let at = window.mouse_position();
+            return self.open(Over::Confirm(shut, at), window, cx);
         }
         match shut {
+            Shut::Pane(id) => self.end_pane(id, window, cx),
+            Shut::Session((socket, id)) => {
+                let listed = (self.rex.iter()).map(|(link, _)| link.clone());
+                let shown = (self.tabs.iter().flat_map(|t| t.root.panes()))
+                    .filter_map(|p| p.read(cx).remote().map(|r| r.link.clone()));
+                let link = listed.chain(shown).find(|l| l.socket() == socket);
+                if let Some(link) = link {
+                    self.end_session(link, id, window, cx)
+                }
+            }
+            Shut::App => cx.quit(),
             Shut::Tab(id) => {
                 if let Some(i) = self.at(id) {
                     self.close_tab(i, window, cx)

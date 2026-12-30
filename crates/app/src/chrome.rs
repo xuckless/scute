@@ -58,7 +58,7 @@ impl Usual {
             // Only a Mac hides apps; elsewhere no menu bar offers it.
             #[cfg(not(target_os = "macos"))]
             Usual::Hide | Usual::HideOthers | Usual::ShowAll => {}
-            Usual::Quit => cx.quit(),
+            Usual::Quit => crate::shell::quit(cx),
             Usual::Minimize => Self::in_front(cx, |window| window.minimize_window()),
             Usual::Zoom => Self::in_front(cx, |window| window.zoom_window()),
         }

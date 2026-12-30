@@ -7,6 +7,11 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Close pane is on Cmd+Option+W (Ctrl+Shift+Alt+W elsewhere), no longer on Backspace, and Delete this session has no
+  shortcut until you give it one: neither is a slip of the finger away. On a Mac, Cmd+Backspace erases the line you typed.
+- A closing shortcut held down closes one thing, and a double click on a tab's cross closes one tab.
+- With "Ask before closing" on, every way of closing asks: panes, sessions, the crosses in the menus and quitting too, and
+  also for scripts and builds Scute has no icon for. It is still off until you turn it on.
 - Tabs slide like workspaces, up and down when they are at the side, and the pill glides to the active one. New panes pop
   open, closed ones fade away, and the others glide to their new places.
 - Windows: Scute draws its own bar, and the menu bar is gone. Minimize, maximize and close are where and how Windows 11

@@ -428,6 +428,23 @@ fn the_program_of_a_process_and_its_parents() {
 /// Real command lines (from shell marks, `/proc/<pid>/cmdline`, Rex's `process` or a tab title) and the program each
 /// runs, seen through wrappers, runners, paths and versions.
 #[test]
+fn a_pane_is_busy_unless_its_own_shell_waits() {
+    let programs = Design::defaults().unwrap().ui.programs;
+    // (command in front, whether the pane began with it, busy)
+    for (command, first, busy) in [
+        ("", true, false),
+        ("zsh", true, false),
+        ("fish", true, false),
+        ("bash", false, true),
+        ("build.sh", false, true),
+        ("cargo", false, true),
+        ("vim", true, true),
+    ] {
+        assert_eq!(programs.busy(command, first), busy, "{command} {first}");
+    }
+}
+
+#[test]
 fn the_program_a_command_line_runs() {
     let design = Design::defaults().unwrap();
     let p = &design.ui.programs;

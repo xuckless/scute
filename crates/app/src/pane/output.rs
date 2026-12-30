@@ -191,14 +191,14 @@ impl TermPane {
                 self.status = Status::default()
             }
             Output::Event { name, payload } if name == "foreground" => {
-                let words = payload.as_array().into_iter().flatten();
+                let words = payload["words"].as_array().into_iter().flatten();
                 let words = words
                     .filter_map(|w| w.as_str().map(str::to_owned))
                     .collect();
                 // Synchronous with the stream, so the newest look: an answer still on its way is older.
                 self.look_gen += 1;
                 let stamp = self.look_gen;
-                self.front(&[words], stamp, cx)
+                self.front(&[words], payload["first"] != false, stamp, cx)
             }
             Output::Event { .. } => {}
             Output::Link(link) => {

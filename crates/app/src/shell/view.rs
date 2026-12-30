@@ -371,8 +371,7 @@ impl Scute {
             | Over::Sessions { .. }
             | Over::Commands
             | Over::Tab(_)
-            | Over::Confirm(_)
-            | Over::Quit(_)
+            | Over::Confirm(..)
             | Over::Prompt { .. } => None,
         };
         let naming = field.is_some();
@@ -672,14 +671,29 @@ impl Scute {
         )
     }
 
+    /// The tab the question on show hangs under.
+    fn asked_tab(&self) -> Option<u64> {
+        match &self.over {
+            Over::Confirm(shut, _) => self.asked_under(shut),
+            Over::None
+            | Over::Palette { .. }
+            | Over::Rename { .. }
+            | Over::Activity { .. }
+            | Over::Sessions { .. }
+            | Over::Commands
+            | Over::Tab(_)
+            | Over::Prompt { .. } => None,
+        }
+    }
+
     /// The tab's own menus hang under it: its right-click menu, and the question before closing.
     fn tab_menu(&self, tid: u64, cx: &mut Context<Self>) -> Option<Div> {
         match self.menu() {
             Some(m @ Menu::Tab(id)) if id == tid => Some(m),
-            Some(m @ Menu::Confirm(Shut::Tab(id) | Shut::Others(id))) if id == tid => Some(m),
+            Some(m @ Menu::Confirm) if self.asked_tab() == Some(tid) => Some(m),
             Some(
                 Menu::Tab(_)
-                | Menu::Confirm(_)
+                | Menu::Confirm
                 | Menu::Sessions
                 | Menu::Activity
                 | Menu::Commands
@@ -700,9 +714,12 @@ impl Scute {
     fn tab_close(&self, i: usize, tid: u64, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (r, tb) = (&self.look.roles, &self.look.ui.tabs);
         let g = |n: f32| self.look.g(n);
-        let close_tab = cx.listener(move |s, _, window, cx| {
+        // A second quick click on it lands on the next tab, slid under the pointer: it is still about the first.
+        let close_tab = cx.listener(move |s, ev: &ClickEvent, window, cx| {
             cx.stop_propagation();
-            s.shut(Shut::Tab(tid), true, window, cx)
+            if ev.click_count() < 2 {
+                s.shut(Shut::Tab(tid), true, window, cx)
+            }
         });
         div()
             .id(("close", i))
@@ -893,7 +910,7 @@ impl Scute {
                     }
                     Press::Open(Menu::Commands) => s.open(Over::Commands, window, cx),
                     // Hung from a tab or raised by Rex, never from a button of the bar.
-                    Press::Open(Menu::Tab(_) | Menu::Confirm(_) | Menu::Prompt) => {}
+                    Press::Open(Menu::Tab(_) | Menu::Confirm | Menu::Prompt) => {}
                 }
             }))
             // While its menu is open it says what a second press does.
@@ -1077,18 +1094,20 @@ impl Scute {
                         .child(self.menu_panel(rows, Place::Hang(Anchor::TopCenter), cx)),
                 )
             }
-            Over::Quit(at) => Some(div().absolute().top_0().left_0().child(self.menu_panel(
-                self.menu_rows(Menu::Confirm(Shut::Window), cx),
-                Place::At(*at),
-                cx,
-            ))),
+            Over::Confirm(shut, at) if self.asked_under(shut).is_none() => {
+                Some(div().absolute().top_0().left_0().child(self.menu_panel(
+                    self.menu_rows(Menu::Confirm, cx),
+                    Place::At(*at),
+                    cx,
+                )))
+            }
             Over::None
             | Over::Rename { .. }
             | Over::Activity { .. }
             | Over::Sessions { .. }
             | Over::Commands
             | Over::Tab(_)
-            | Over::Confirm(_)
+            | Over::Confirm(..)
             | Over::Prompt { .. } => None,
         }
     }

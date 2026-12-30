@@ -9,8 +9,8 @@ use crate::restore::{Mode, Saved, State};
 use crate::settings::Open;
 use crate::wallpaper;
 use parallax::gpui::{
-    App, AppContext, Bounds, Context, Task, Window, WindowBackgroundAppearance, WindowBounds,
-    WindowOptions, WindowVisibility, px, size,
+    AnyWindowHandle, App, AppContext, Bounds, Context, Task, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowOptions, WindowVisibility, px, size,
 };
 use parallax::prelude::*;
 use parallax::widgets::Root;
@@ -220,6 +220,31 @@ pub(super) fn grid_chords(chords: &[(String, Chord)]) -> Rc<Vec<(String, Chord)>
     Rc::new(chords.iter().filter(|(n, _)| ours(n)).cloned().collect())
 }
 
+/// Every window of Scute's, with what it shows.
+pub(super) fn open_windows(cx: &App) -> Vec<(AnyWindowHandle, Entity<Scute>)> {
+    (cx.windows().into_iter())
+        .filter_map(|window| {
+            let root = window.downcast::<Root>()?.read(cx).ok()?;
+            Some((window, root.view().clone().downcast::<Scute>().ok()?))
+        })
+        .collect()
+}
+
+/// Quits Scute; where a close asks first, the window with a program it would end comes up and asks.
+pub fn quit(cx: &mut App) {
+    // The key that quits is still being handled by its window, which can't be asked before that is done.
+    cx.defer(|cx| {
+        let asks = (open_windows(cx).into_iter()).find(|(_, s)| s.read(cx).asks(&Shut::App, cx));
+        let Some((window, scute)) = asks else {
+            return cx.quit();
+        };
+        let _ = window.update(cx, |_, window, cx| {
+            window.activate_window();
+            scute.update(cx, |s, cx| s.shut(Shut::App, true, window, cx))
+        });
+    })
+}
+
 /// The theme after this one, in every window, and kept.
 pub(super) fn next_theme(cx: &mut App) {
     let d = live::design(cx);
@@ -413,8 +438,8 @@ impl Scute {
         let me = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             me.update(cx, |s, cx| {
-                if s.asks(Shut::Window, cx) {
-                    s.open(Over::Quit(window.mouse_position()), window, cx);
+                if s.asks(&Shut::Window, cx) {
+                    s.shut(Shut::Window, true, window, cx);
                     return false;
                 }
                 s.leave(window, cx);

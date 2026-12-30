@@ -85,6 +85,10 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
     ("copyOutput", "Copy last output", "copy", |s, w, cx| {
         s.with_pane(w, cx, |p, cx| p.copy_output(cx))
     }),
+    // Ctrl+U, which every shell's line editor takes so.
+    ("eraseLine", "Erase the line", "", |s, w, cx| {
+        s.with_pane(w, cx, |p, cx| p.put("\u{15}", cx))
+    }),
     ("clear", "Clear", "", |s, w, cx| {
         s.with_pane(w, cx, |p, cx| p.clear(cx))
     }),
@@ -179,9 +183,12 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
     }),
     ("endSession", "Delete this session", "x", |s, w, cx| {
         let on = (s.tabs.get(s.active)).and_then(|t| t.focused.read(cx).remote().cloned());
-        match on {
-            Some(r) => s.end_session(r.link, r.at.session, w, cx),
-            None => s.close_tab(s.active, w, cx),
+        let shut = match on {
+            Some(r) => Some(Shut::Session(session_of(&r))),
+            None => s.tabs.get(s.active).map(|t| Shut::Tab(t.id)),
+        };
+        if let Some(shut) = shut {
+            s.shut(shut, true, w, cx)
         }
     }),
     ("closeOthers", "Close other tabs", "x", |s, w, cx| {

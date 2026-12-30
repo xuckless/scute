@@ -21,7 +21,7 @@ use closed::Closed;
 pub(crate) use actions::{ACTIONS, clash};
 use actions::{MENUS, TYPING};
 use tabs::state_of;
-pub use window::{another, fonts, open};
+pub use window::{another, fonts, open, quit};
 use window::{grid_chords, next_theme, window_for};
 
 use crate::field::Field;
@@ -271,14 +271,22 @@ enum Spot {
     Tab(u64),
 }
 
-/// What a close is of; a tab by its `Tab::id`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a close is of; a tab by its `Tab::id`. Every way of closing goes through `Scute::shut` with one of these.
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Shut {
+    Pane(EntityId),
     Tab(u64),
     /// Every tab but this one.
     Others(u64),
+    /// A Rex session, with all that runs in it.
+    Session(RexSession),
     Window,
+    /// Scute, with every window.
+    App,
 }
+
+/// The closing actions: a held key does them once, or it would close tab after tab.
+const ONCE: [&str; 4] = ["closePane", "closeTab", "closeOthers", "endSession"];
 
 /// What is open over the window: one of these, never two. It changes only in `Scute::open` (and `answer`, which
 /// takes a question away), so leaving a state always does that state's leaving.
@@ -314,11 +322,9 @@ enum Over {
     Commands,
     /// A tab's own menu (right click), hung under it.
     Tab(u64),
-    /// Asking before closing a tab's program (`Shut::Tab`, `Shut::Others`), hung under the tab.
-    Confirm(Shut),
-    /// Asking before the window closes what runs a program, where the pointer was (the press that closes the window
-    /// is the OS's, far from any tab).
-    Quit(Point<Pixels>),
+    /// Asking before a close ends a program: under the tab it is about (`Scute::asked_under`), else where the pointer
+    /// was.
+    Confirm(Shut, Point<Pixels>),
     /// A question from a Rex action: its link, call id and what it asks, with the field a text answer is typed in.
     Prompt {
         link: Link,
@@ -338,8 +344,7 @@ impl Over {
             | Over::Sessions { .. }
             | Over::Commands
             | Over::Tab(_)
-            | Over::Confirm(_)
-            | Over::Quit(_)
+            | Over::Confirm(..)
             | Over::Prompt { .. } => None,
         }
     }
@@ -460,8 +465,8 @@ enum Menu {
     Commands,
     /// A tab's own menu (right click), hung under it, by the tab's id.
     Tab(u64),
-    /// Asking before closing what runs a program, hung under the tab.
-    Confirm(Shut),
+    /// Asking before closing what runs a program (`Over::Confirm`).
+    Confirm,
     /// A question from a Rex action, hung from the sessions button.
     Prompt,
 }
@@ -500,12 +505,12 @@ enum Pick {
     StartRex,
     /// A right click on a session or machine, or a choice about it.
     Hold(Held),
-    /// Closes the tab with this id from the activity menu, which stays open for the next.
+    /// Closes the tab with this id from the activity menu, which stays open for the next (unless it asks).
     CloseHere(u64),
     RenameHeld,
     RemoveHost(String),
-    /// Ends the Rex session with this id.
-    EndSession(String),
+    /// Ends this Rex session, asking first where that is set.
+    EndSession(RexSession),
     /// An item of Rex's question, by its place.
     Reply(usize),
 }
@@ -717,22 +722,22 @@ impl Scute {
         self.focus_asking(window, cx);
     }
 
-    /// What was open about a tab that has left the row goes with it, or the keys would still type into it.
+    /// What was open about a tab or a pane that has left goes with it, or the keys would still type into it.
     fn forget_tabs(&mut self) {
-        let about = match &self.over {
-            Over::Tab(id)
-            | Over::Rename { tab: id, .. }
-            | Over::Confirm(Shut::Tab(id) | Shut::Others(id)) => Some(*id),
+        let gone = match &self.over {
+            Over::Tab(id) | Over::Rename { tab: id, .. } => self.at(*id).is_none(),
+            Over::Confirm(shut, _) => match shut {
+                Shut::Pane(_) | Shut::Tab(_) | Shut::Others(_) => self.asked_under(shut).is_none(),
+                Shut::Session(_) | Shut::Window | Shut::App => false,
+            },
             Over::None
             | Over::Palette { .. }
             | Over::Activity { .. }
             | Over::Sessions { .. }
             | Over::Commands
-            | Over::Confirm(Shut::Window)
-            | Over::Quit(_)
-            | Over::Prompt { .. } => None,
+            | Over::Prompt { .. } => false,
         };
-        if about.is_some_and(|id| self.at(id).is_none()) {
+        if gone {
             self.over = Over::None;
         }
     }
@@ -860,7 +865,11 @@ impl Scute {
     /// The focused pane's Rex block when its session is followed whole: tabs, splits and closes there go to Rex,
     /// and come back as its view changes, so the session is the same wherever it is opened next.
     fn followed_remote(&self, window: &Window, cx: &App) -> Option<scute_session::Remote> {
-        let r = self.focused(window, cx)?.read(cx).remote()?.clone();
+        self.followed_block(&self.focused(window, cx)?, cx)
+    }
+
+    fn followed_block(&self, pane: &Entity<TermPane>, cx: &App) -> Option<scute_session::Remote> {
+        let r = pane.read(cx).remote()?.clone();
         self.followed.contains_key(&session_of(&r)).then_some(r)
     }
 
@@ -914,12 +923,24 @@ impl Scute {
         {
             return at.update(cx, |p, cx| p.shut_aside(cx));
         }
+        if let Some(at) = self.focused(window, cx) {
+            self.shut(Shut::Pane(at.entity_id()), true, window, cx)
+        }
+    }
+
+    /// Closes pane `id`, and its tab with the last one.
+    fn end_pane(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let on = (self.tabs.iter().map(|t| t.root.panes()))
+            .find(|panes| panes.iter().any(|p| p.entity_id() == id));
+        let Some(panes) = on else {
+            return;
+        };
         // Rex lays a followed split out again without the block. A tab's last pane closes as its tab does
         // (`tabs.keepClosed`), and with `tabs.endPrograms` off nothing is ended.
-        let split = (self.tabs.get(self.active)).is_some_and(|t| t.root.panes().len() > 1);
-        if split
+        let pane = panes.iter().find(|p| p.entity_id() == id);
+        if panes.len() > 1
             && self.look.ui.tabs.end_programs
-            && let Some(r) = self.followed_remote(window, cx)
+            && let Some(r) = pane.and_then(|p| self.followed_block(p, cx))
         {
             let (told, ends) = std::sync::mpsc::channel();
             cx.background_executor()
@@ -929,8 +950,8 @@ impl Scute {
                 .detach();
             return Self::tell_ended(vec![ends], cx);
         }
-        if let Some(at) = self.focused(window, cx) {
-            self.drop_pane(&at, window, cx);
+        if let Some(pane) = pane {
+            self.drop_pane(pane, window, cx);
         }
     }
 
@@ -949,6 +970,8 @@ impl Scute {
             return self.close_tab(i, window, cx);
         }
         t.root.remove(pane.entity_id());
+        self.forget_tabs();
+        let t = &mut self.tabs[i];
         if self.look.ui.tabs.end_programs {
             let ends = pane.read(cx).kill();
             Self::tell_ended(vec![ends], cx);
@@ -1057,7 +1080,9 @@ impl Scute {
         let hit =
             (grid_chords(&self.chords).iter()).find_map(|(n, c)| (*c == press).then(|| n.clone()));
         if let Some(name) = hit {
-            self.act(&name, window, cx);
+            if !(ev.is_held && ONCE.contains(&name.as_str())) {
+                self.act(&name, window, cx);
+            }
             cx.stop_propagation();
         }
     }

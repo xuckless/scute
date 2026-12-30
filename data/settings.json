@@ -590,6 +590,7 @@
     ["ui/programs/known/*/icon", {"name": "Icon"}],
     ["ui/programs/known/*/colour", {"name": "Colour"}],
     ["ui/programs/shell", {"name": "Any other program"}],
+    ["ui/programs/shell/commands", {"name": "Shells", "item": "Command"}],
     ["ui/programs/shell/name", {"name": "Command"}],
     ["ui/programs/shell/icon", {"name": "Icon"}],
     ["ui/programs/shell/colour", {"name": "Colour"}],
@@ -1022,7 +1023,7 @@
   "groups": [
     ["Tabs", ["newTab", "closeTab", "endSession", "reopenTab", "renameTab", "duplicateTab", "closeOthers", "nextTab", "prevTab", "moveTabLeft", "moveTabRight", "moveToWindow", "muteTab", "markUnread", "tab1", "tab2", "tab3", "tab4", "tab5", "tab6", "tab7", "tab8", "tab9", "tabs", "tabsPlace"]],
     ["Panes", ["splitRight", "splitDown", "splitLeft", "splitUp", "nextPane", "focusLeft", "focusRight", "focusUp", "focusDown", "growLeft", "growRight", "growUp", "growDown", "equalize", "swapPane", "closePane", "paneToTab", "zoomPane", "showHere"]],
-    ["Text", ["copy", "paste", "selectAll", "copyOutput", "openLink", "copyLink", "copyPath", "zoomIn", "zoomOut", "zoomReset", "clear", "reset"]],
+    ["Text", ["copy", "paste", "selectAll", "copyOutput", "openLink", "copyLink", "copyPath", "zoomIn", "zoomOut", "zoomReset", "eraseLine", "clear", "reset"]],
     ["Find", ["find", "findNext", "findPrev", "findClose"]],
     ["Scrolling", ["promptPrev", "promptNext", "scrollTop", "scrollBottom", "pageUp", "pageDown"]],
     ["Palette and menus", ["palette", "paletteNext", "palettePrev", "paletteRun", "paletteShortcut", "goToFolder", "newBlock", "menuClose", "fieldErase", "sessions", "activity", "commands", "releaseKeys"]],

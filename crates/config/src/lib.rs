@@ -1074,7 +1074,7 @@ pub fn marks() -> &'static [Program] {
 pub struct Programs {
     /// The states a tab can show; add a row to show a new one.
     pub states: Vec<State>,
-    /// The programs we know; anything else is a shell. A row with a `mark` wears it before any shipped one.
+    /// The programs we know; anything else wears the `shell`'s row, whose commands are the shells. A row with a `mark` wears it before any shipped one.
     pub known: Vec<Program>,
     pub shell: Program,
     /// Whether programs wear the marks we ship; off, they wear our glyphs.
@@ -1123,6 +1123,11 @@ impl Programs {
     /// Whether `command` is a program we have a row for (not just some shell or script).
     pub fn knows(&self, command: &str) -> bool {
         self.known.iter().chain(marks()).any(|p| p.runs(command))
+    }
+    /// Whether a pane with `command` in front runs something: any program the pane didn't begin with (`first`), a
+    /// script or a shell included, and one it did begin with that is no shell. Nothing known is a prompt.
+    pub fn busy(&self, command: &str, first: bool) -> bool {
+        !command.is_empty() && !(first && self.shell.runs(command))
     }
     /// The program that shows of `lines`, the command lines of the one in front and of those that started it: the
     /// first we know (`less` in `git log` is git); none known, whatever is in front.

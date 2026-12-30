@@ -39,8 +39,7 @@ impl Scute {
             Over::Sessions { .. } => Some(Menu::Sessions),
             Over::Commands => Some(Menu::Commands),
             Over::Tab(id) => self.at(*id).map(|_| Menu::Tab(*id)),
-            Over::Confirm(shut) => Some(Menu::Confirm(*shut)),
-            Over::Quit(_) => Some(Menu::Confirm(Shut::Window)),
+            Over::Confirm(..) => Some(Menu::Confirm),
             Over::Prompt { .. } => Some(Menu::Prompt),
         }
     }
@@ -64,8 +63,7 @@ impl Scute {
             | Over::Activity { .. }
             | Over::Commands
             | Over::Tab(_)
-            | Over::Confirm(_)
-            | Over::Quit(_)
+            | Over::Confirm(..)
             | Over::Prompt { field: None, .. } => self.refocus(window, cx),
         }
         cx.notify()
@@ -141,7 +139,7 @@ impl Scute {
                 .filter_map(|name| self.action_row(name))
                 .collect(),
             Menu::Tab(id) => self.tab_rows(id),
-            Menu::Confirm(shut) => self.confirm_rows(shut, cx),
+            Menu::Confirm => self.confirm_rows(cx),
             Menu::Prompt => self.prompt_rows(),
         }
     }
@@ -250,7 +248,7 @@ impl Scute {
     /// is being renamed.
     fn session_row(&self, i: usize, x: &SessionRow, open: bool) -> Row<Pick> {
         let of_server = self.rex.as_ref().map(|(link, _)| link.socket().to_owned());
-        if let Some(socket) = of_server
+        if let Some(socket) = of_server.clone()
             && let Some(field) = self.renaming(&Ask::RenameSession((socket, x.id.clone())))
         {
             return field;
@@ -258,16 +256,14 @@ impl Scute {
         let w = &self.look.ui.rex.words;
         let keys = caps(&self.chords, &format!("session{}", i + 1)).join(" ");
         let of = Held::Session(x.id.clone());
-        let end = row(&w.end, false, String::new(), Pick::EndSession(x.id.clone()));
+        let kill = Pick::EndSession((of_server.unwrap_or_default(), x.id.clone()));
+        let end = row(&w.end, false, String::new(), kill.clone());
         Row::With(
             Box::new(row(&x.label, open, keys, Pick::Session(x.id.clone()))),
             Tail {
                 more: Some(Pick::Hold(of.clone())),
                 open: self.small_menu(of, end),
-                kill: Some((
-                    format!("{} {}", w.end, x.label).into(),
-                    Pick::EndSession(x.id.clone()),
-                )),
+                kill: Some((format!("{} {}", w.end, x.label).into(), kill)),
             },
         )
     }
@@ -460,19 +456,12 @@ impl Scute {
     }
 
     /// The question before `shut` closes a program that runs: what runs, close anyway, keep.
-    fn confirm_rows(&self, shut: Shut, cx: &App) -> Vec<Row<Pick>> {
-        let t = &self.look.ui.tabs;
-        let running = match shut {
-            Shut::Tab(id) => {
-                (self.at(id).and_then(|i| self.tabs.get(i))).map(|t| self.tab_name(t, cx))
-            }
-            Shut::Others(id) => (self.tabs.iter())
-                .find(|t| t.id != id && self.busy(t, cx))
-                .map(|t| self.tab_name(t, cx)),
-            Shut::Window => (self.tabs.iter())
-                .find(|t| self.busy(t, cx))
-                .map(|t| self.tab_name(t, cx)),
+    fn confirm_rows(&self, cx: &App) -> Vec<Row<Pick>> {
+        let Over::Confirm(shut, _) = &self.over else {
+            return Vec::new();
         };
+        let t = &self.look.ui.tabs;
+        let running = self.running(shut, cx);
         vec![
             Row::Head(t.ask.replace("{}", &running.unwrap_or_default()).into()),
             Row::Item {
@@ -481,7 +470,7 @@ impl Scute {
                 keys: String::new(),
                 on: false,
                 lit: false,
-                pick: Pick::Shut(shut, false),
+                pick: Pick::Shut(shut.clone(), false),
             },
             row(&t.keep, false, String::new(), Pick::Keep),
         ]
@@ -537,8 +526,7 @@ impl Scute {
             | Over::Sessions { .. }
             | Over::Commands
             | Over::Tab(_)
-            | Over::Confirm(_)
-            | Over::Quit(_)) => self.over = other,
+            | Over::Confirm(..)) => self.over = other,
         }
     }
 
@@ -558,8 +546,7 @@ impl Scute {
             | Over::Activity { .. }
             | Over::Commands
             | Over::Tab(_)
-            | Over::Confirm(_)
-            | Over::Quit(_)
+            | Over::Confirm(..)
             | Over::Prompt { .. } => None,
         };
         // What a menu does to its own rows leaves it open, for the next one.
@@ -574,18 +561,9 @@ impl Scute {
                 }
                 return cx.notify();
             }
-            Pick::EndSession(id) => {
-                if let Some((link, rows)) = &self.rex
-                    && rows.iter().any(|x| x.id == id)
-                {
-                    self.end_session(link.clone(), id, window, cx);
-                }
-                return;
-            }
+            Pick::EndSession(of) => return self.shut(Shut::Session(of), true, window, cx),
             Pick::CloseHere(id) => {
-                if let Some(i) = self.at(id) {
-                    self.close_tab(i, window, cx);
-                }
+                self.shut(Shut::Tab(id), true, window, cx);
                 return cx.notify();
             }
             Pick::RemoveHost(at) => {
@@ -611,8 +589,7 @@ impl Scute {
                     | Over::Sessions { .. }
                     | Over::Commands
                     | Over::Tab(_)
-                    | Over::Confirm(_)
-                    | Over::Quit(_) => return,
+                    | Over::Confirm(..) => return,
                 };
                 self.answer(serde_json::json!({ "ids": [id] }), cx);
             }

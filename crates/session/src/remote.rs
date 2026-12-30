@@ -83,6 +83,14 @@ pub fn command_lines(process: &Value) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// Whether the process in front in a `process` answer is the one its block began with: the block's own, or the shell
+/// `login` (macOS) started for it.
+pub fn first(process: &Value) -> bool {
+    let pid = |of: &str| process[of]["pid"].as_i64();
+    pid("foreground") == pid("child")
+        || (process["ancestors"].as_array()).is_some_and(|a| a.iter().all(|p| p["name"] == "login"))
+}
+
 /// A directory listing (`list_dir`).
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -534,5 +542,37 @@ mod tests {
         ];
         assert_eq!(lines, told);
         assert!(super::command_lines(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn a_process_answer_tells_a_prompt_from_a_program() {
+        let answer = |front: i64, ancestors: Value| json!({"foreground": {"pid": front}, "child": {"pid": 1}, "ancestors": ancestors});
+        let (login, zsh) = (json!({"name": "login"}), json!({"name": "zsh"}));
+        for (what, process, want) in [
+            (
+                "a Mac's shell at its prompt",
+                answer(2, json!([login])),
+                true,
+            ),
+            (
+                "a Mac's script, itself a shell",
+                answer(3, json!([zsh, login])),
+                false,
+            ),
+            (
+                "a shell, or a block's own program",
+                answer(1, json!(null)),
+                true,
+            ),
+            ("a program from that shell", answer(2, json!([zsh])), false),
+            (
+                "one whose parents Rex can't tell",
+                answer(2, json!(null)),
+                false,
+            ),
+            ("nothing known", json!({}), true),
+        ] {
+            assert_eq!(first(&process), want, "{what}");
+        }
     }
 }

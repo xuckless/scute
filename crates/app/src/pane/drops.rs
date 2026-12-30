@@ -30,10 +30,8 @@ impl TermPane {
             return self.type_line(format!("scee {line}"), true, cx);
         }
         let line = format!("{line} ");
-        let programs = &self.look.ui.programs;
         // Only a shell's own prompt takes the letters back one by one; what a program made of them is its own.
-        let at_prompt = programs.of(&self.program()) == &programs.shell;
-        let typed = match at_prompt && !self.term.alternate_screen() {
+        let typed = match !self.busy() && !self.term.alternate_screen() {
             true => line.chars().count(),
             false => 0,
         };

@@ -172,11 +172,10 @@ table below is made by `scripts/keys-table.py` from that file.
 | mod+d | Split right |
 | mod+shift+d | Split down |
 | mod+] | Next pane |
-| mod+backspace | Close pane |
+| mod+shift+w | Close pane |
 | mod+j | Next agent waiting |
 | mod+t | New tab |
 | mod+w | Close tab |
-| mod+shift+w | Delete this session |
 | mod+tab | Next tab |
 | mod+shift+tab | Previous tab |
 | mod+c | Copy |

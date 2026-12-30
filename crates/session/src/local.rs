@@ -471,7 +471,7 @@ pub fn open(
                     }
                     // A local shell has no other client to take it back from.
                     Input::Claim => true,
-                    // The terminal's foreground process group leader and its command line.
+                    // The terminal's foreground process group leader: its command line, and whether it is the shell itself.
                     Input::Look => {
                         #[cfg(unix)]
                         let leader = master.process_group_leader();
@@ -479,7 +479,8 @@ pub fn open(
                         let leader: Option<i32> = None;
                         let words = leader.map(command_line).unwrap_or_default();
                         let name = "foreground".to_owned();
-                        let payload = serde_json::json!(words);
+                        let first = leader.is_none_or(|l| Some(l) == pid);
+                        let payload = serde_json::json!({"words": words, "first": first});
                         looks.send_blocking(Output::Event { name, payload }).is_ok()
                     }
                 };

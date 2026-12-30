@@ -203,6 +203,8 @@ pub struct TermPane {
     ran: Option<Instant>,
     /// The program in front, as the session last said (`Pane::look`); empty until it says, when the title stands in.
     command: String,
+    /// Whether that is the program the pane began with (its shell, as a rule), not one started from it.
+    first: bool,
     /// When we last asked which program is in front.
     looked: Option<Instant>,
     /// Which look is the newest: a slower older `process()` reply must not overwrite it.
@@ -398,6 +400,7 @@ impl TermPane {
             unread: false,
             ran: None,
             command: String::new(),
+            first: true,
             looked: None,
             look_gen: 0,
             look_later: None,
@@ -699,6 +702,11 @@ impl TermPane {
         cx.notify();
     }
 
+    /// Whether closing the pane would end something: a program runs in it, not only a shell at its prompt.
+    pub fn busy(&self) -> bool {
+        self.look.ui.programs.busy(&self.command, self.first)
+    }
+
     /// The program in front, by its command (`ui.json` `programs`): what the session says when we know it, else what
     /// the title names when we know that (Rex never shows arguments, so `sh /usr/bin/command claude` is only `sh` to
     /// it, while the title says Claude Code), else what the session says.
@@ -739,6 +747,7 @@ impl TermPane {
                 return;
             };
             let mut lines = scute_session::command_lines(&process);
+            let first = scute_session::first(&process);
             let known = this.update(cx, |p, _| {
                 let programs = &p.look.ui.programs;
                 programs.knows(&programs.shown(&lines))
@@ -755,16 +764,18 @@ impl TermPane {
                     lines.extend(named.map(|n| vec![n]));
                 });
             }
-            let _ = this.update(cx, |p, cx| p.front(&lines, stamp, cx));
+            let _ = this.update(cx, |p, cx| p.front(&lines, first, stamp, cx));
         })
         .detach();
     }
 
-    /// The program in front is the one these command lines show — unless this look was already superseded.
-    fn front(&mut self, lines: &[Vec<String>], stamp: u64, cx: &mut Context<Self>) {
+    /// The program in front is the one these command lines show, and `first` whether the pane began with it — unless
+    /// this look was already superseded.
+    fn front(&mut self, lines: &[Vec<String>], first: bool, stamp: u64, cx: &mut Context<Self>) {
         if stamp != self.look_gen {
             return;
         }
+        self.first = first;
         let command = self.look.ui.programs.shown(lines);
         if command != self.command {
             self.command = command;
