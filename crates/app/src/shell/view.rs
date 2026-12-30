@@ -682,16 +682,21 @@ impl Scute {
             })
             // The rest keep one place, at the right end, however many tabs there are. The room before them is the
             // window's title bar: Parallax leaves a double click on anything put in the bar to what was put there.
-            .child(div().id("bar-room").flex_1().h_full().on_click(
-                |ev: &parallax::gpui::ClickEvent, window, _| match (
-                    ev.click_count(),
-                    std::env::consts::OS,
-                ) {
-                    (2, "macos") => window.titlebar_double_click(),
-                    (2, "linux") => window.zoom_window(),
-                    _ => {}
-                },
-            ))
+            .child(
+                div()
+                    .id("bar-room")
+                    .flex_1()
+                    .h_full()
+                    // Windows takes hold of the window here itself; the others read the press.
+                    .window_control_area(parallax::gpui::WindowControlArea::Drag)
+                    .on_click(|ev: &parallax::gpui::ClickEvent, window, _| {
+                        match (ev.click_count(), std::env::consts::OS) {
+                            (2, "macos") => window.titlebar_double_click(),
+                            (2, "linux") => window.zoom_window(),
+                            _ => {}
+                        }
+                    }),
+            )
             .children(after)
     }
 
@@ -955,14 +960,12 @@ impl Scute {
                     .when_some(over, |s, over| s.title_bar_child(over))
                     .title_bar_child(bar)
                     .child(body),
-                // The system drew its own title bar (Windows): its menu bar goes on the window, and our bar is the
-                // first row under them.
+                // Parallax draws no title bar (Windows): our bar is the first row, the window buttons at its end.
                 false => s.children(over).child(
                     div()
                         .size_full()
                         .flex()
                         .flex_col()
-                        .child(parallax_system::AppMenuBar::new())
                         .child(
                             div()
                                 .flex_none()
@@ -970,7 +973,8 @@ impl Scute {
                                 .px(px(ui.bar.inset))
                                 .flex()
                                 .items_center()
-                                .child(bar),
+                                .child(div().flex_1().min_w_0().h_full().child(bar))
+                                .children(crate::chrome::controls(&self.look, window)),
                         )
                         .child(div().flex_1().min_h_0().child(body)),
                 ),

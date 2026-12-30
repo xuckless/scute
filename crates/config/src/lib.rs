@@ -464,8 +464,22 @@ pub struct WindowUi {
     pub least: [f32; 2],
     /// macOS's own window buttons, which the bar makes room for.
     pub lights: Lights,
+    /// Our minimise, maximise and close, drawn where the system's title bar is off (Windows).
+    pub caption: Caption,
     /// The system menu bar's own words (macOS, Windows); the rest are the actions' labels.
     pub words: WindowWords,
+}
+
+/// The window buttons as Linux's are drawn: a button's side, the circle on it and the room between two (grid), and
+/// the circle's shade of ink at rest, under the pointer and pressed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Caption {
+    pub button: f32,
+    pub circle: f32,
+    pub gap: f32,
+    pub rest: f32,
+    pub hover: f32,
+    pub press: f32,
 }
 
 /// macOS's traffic lights as the system draws them (14 wide and 9 apart since macOS 26; 12 and 8 before), logical px: a button's side, the space between two, and the
