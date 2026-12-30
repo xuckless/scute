@@ -9,11 +9,15 @@ use std::io::{Read, Write};
 use std::os::fd::{AsRawFd as _, BorrowedFd};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// How long the output the reader already holds may keep coming once the child has exited, before the exit is told
 /// (a grandchild may hold the terminal open for ever).
 const DRAIN_WAIT: Duration = Duration::from_millis(250);
+
+/// Terminals are made one at a time: macOS refuses some of those made at once, and their tabs were lost.
+static ONE_PTY: Mutex<()> = Mutex::new(());
 
 fn pty_err(e: impl std::fmt::Display) -> Error {
     Error::Pty(e.to_string())
@@ -300,14 +304,16 @@ pub fn open(
     cols: u16,
     rows: u16,
 ) -> Result<Pane, Error> {
-    let pair = native_pty_system()
-        .openpty(PtySize {
+    let pair = {
+        let _one = ONE_PTY.lock().unwrap_or_else(PoisonError::into_inner);
+        native_pty_system().openpty(PtySize {
             rows,
             cols,
             pixel_width: 0,
             pixel_height: 0,
         })
-        .map_err(pty_err)?;
+    }
+    .map_err(pty_err)?;
     let chosen = Some(preferred().shell).filter(|s| !s.is_empty());
     let shell = (command.first().cloned())
         .or(chosen)

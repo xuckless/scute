@@ -51,3 +51,14 @@ fn a_flood_waits_for_the_pane() {
     assert!((1..=HELD_MOST).contains(&held), "{held} messages held");
     let _ = pane.kill().recv_timeout(Duration::from_secs(5));
 }
+
+/// A window put back opens all its tabs at once, each on a thread of its own.
+#[test]
+fn many_open_at_once() {
+    let opening: Vec<_> = (0..40)
+        .map(|_| std::thread::spawn(|| local(&["true"])))
+        .collect();
+    for (i, pane) in opening.into_iter().enumerate() {
+        assert!(pane.join().is_ok(), "the {i}th");
+    }
+}
