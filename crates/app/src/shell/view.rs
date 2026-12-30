@@ -75,19 +75,24 @@ fn measure(seen: &Rc<Cell<[[f32; 4]; 2]>>, slot: usize) -> impl IntoElement {
     .absolute()
     .inset_0()
 }
-/// Where a pane or a run landed, kept in `spots` by its `Spot`.
+
+/// Where a pane or a run landed, kept in `spots` by its `Spot`. Another width draws again: a header has fewer buttons in
+/// a narrow pane.
 pub(super) fn spot(spots: &Rc<RefCell<HashMap<Spot, [f32; 4]>>>, key: Spot) -> impl IntoElement {
     let spots = spots.clone();
     canvas(
         |_, _, _| (),
-        move |b, _, _, _| {
+        move |b, _, window, _| {
             let at = [
                 b.origin.x.into(),
                 b.origin.y.into(),
                 b.size.width.into(),
                 b.size.height.into(),
             ];
-            spots.borrow_mut().insert(key.clone(), at);
+            let was = spots.borrow_mut().insert(key.clone(), at);
+            if was.is_none_or(|was| was[2] != at[2]) {
+                window.refresh();
+            }
         },
     )
     .absolute()
@@ -597,12 +602,15 @@ impl Scute {
             })
     }
 
-    /// Brings the active tab in sight when the tabs' room changes: the window's, or by the arrows' coming.
+    /// Brings the active tab in sight when another one is, when tabs come, go or move, and when their room changes: the
+    /// window's, or by the arrows' coming. Where the wheel took the row it stays otherwise.
     fn in_sight(&self) -> impl IntoElement + use<> {
-        let (strip, room, active) = (self.strip.clone(), self.strip_room.clone(), self.active);
+        let (strip, seen, active) = (self.strip.clone(), self.strip_room.clone(), self.active);
+        let (tab, tabs) = (self.tabs.get(active).map(|t| t.id), self.tabs.len());
         canvas(
             move |b, window, _| {
-                if room.replace(b.size) != b.size {
+                let now = Some((b.size, tab, active, tabs));
+                if seen.replace(now) != now {
                     strip.scroll_to_item(active);
                     window.refresh()
                 }

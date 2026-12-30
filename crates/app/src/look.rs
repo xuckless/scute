@@ -1139,6 +1139,7 @@ mod tests {
         "tabs.dropTint",
         "pane.zoom",
         "pane.dim",
+        "pane.fold",
         "pane.opacity",
         "pane.frost",
         "pane.buttonHover",

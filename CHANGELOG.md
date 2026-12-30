@@ -61,6 +61,8 @@ and the project follows [Semantic Versioning](https://semver.org/).
 - More tabs than fit have an arrow at each end, lit where more wait. The wheel scrolls them.
 - In a split, a pane's arrow button opens it in a tab of its own, right beside this one, still running. Zoom stays in
   the pane's menu and on its shortcut.
+- Splitting again the same way keeps the panes even, also in a Rex session: thirds, then quarters. Sizes you set yourself stay.
+- In a narrow pane the header's buttons are in one menu, so none is cut off.
 - Short notes such as Copied show at the bottom middle of the window.
 - The prompt's blocks take each theme's own colours, and follow when you change the theme.
 - Icons turn into one another: play to pause, a menu's button to its cross.

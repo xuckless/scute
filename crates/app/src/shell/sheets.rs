@@ -423,7 +423,11 @@ impl Scute {
             .map(|t| t.root.panes())
             .find(|panes| panes.contains(pane))
             .map_or(2, |panes| panes.len());
-        let utilities = fitting(&pn.buttons, panes).map(|b| {
+        // In a narrow pane they are all in its menu, under one button.
+        let narrow = (self.spots.borrow().get(&Spot::Pane(pane.entity_id())))
+            .is_some_and(|at| px(at[2]) < g(pn.fold));
+        let shown = if narrow { 0 } else { usize::MAX };
+        let utilities = fitting(&pn.buttons, panes).take(shown).map(|b| {
             let (me, action) = (pane.clone(), b.act.clone());
             let press = cx.listener(move |s, _, window, cx| {
                 cx.stop_propagation();
@@ -438,6 +442,16 @@ impl Scute {
                 press,
                 cx,
             )
+        });
+        let me = pane.clone();
+        let more = cx.listener(move |s, ev: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            s.focus_pane(me.clone(), window, cx);
+            me.update(cx, |p, cx| p.open_menu(ev.position(), None, cx));
+        });
+        let more = narrow.then(|| {
+            let id = format!("pane-more-{id}");
+            self.header_button(id, "more", "Pane menu", ground, more, cx)
         });
         // The pane's menu, also where a program takes the right click for itself in the grid.
         let me = pane.clone();
@@ -479,7 +493,8 @@ impl Scute {
                     .flex()
                     .items_center()
                     .gap(px(pn.button_gap))
-                    .children(utilities),
+                    .children(utilities)
+                    .children(more),
             )
             .transition(Props::COLORS, cx.theme().motion.fast_spatial.clone())
             .into_any_element()
@@ -503,6 +518,20 @@ mod tests {
                 .map(|b| b.act.as_str())
                 .collect();
             assert_eq!(got, want, "{panes} panes");
+        }
+    }
+
+    /// Splitting an even run again keeps it even; a run a person has sized gives up only the split pane's share.
+    #[test]
+    fn a_split_takes_its_share() {
+        for (shares, i, want) in [
+            (vec![1., 1.], 0, 1.),
+            (vec![1., 1., 1.], 2, 1.),
+            (vec![0.5, 0.5], 1, 0.5),
+            (vec![3., 1.], 0, 1.5),
+            (vec![3., 1.], 1, 0.5),
+        ] {
+            assert_eq!(super::super::beside(&shares, i), want, "{shares:?} at {i}");
         }
     }
 }

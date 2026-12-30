@@ -247,6 +247,88 @@ impl Layout {
     }
 }
 
+/// Splits in one direction, seen as the run a person sees: Rex keeps three in a row as two splits, one in the other.
+impl Layout {
+    /// The parts of the run along `across` from here down, each with its share of `share`.
+    fn run(&self, across: bool, share: f32) -> Vec<(f32, &Layout)> {
+        match self {
+            Layout::Split {
+                across: way,
+                ratio,
+                before,
+                after,
+            } if *way == across => [
+                before.run(across, share * ratio),
+                after.run(across, share * (1. - ratio)),
+            ]
+            .concat(),
+            Layout::Block(_) | Layout::Split { .. } => vec![(share, self)],
+        }
+    }
+
+    /// The borders to move so that the run `new` was just split into is even, when it was before: Rex halves the block
+    /// it splits, and a run a person has sized keeps that.
+    pub fn evened(&self, new: &str, across: bool, after: bool) -> Vec<Change> {
+        let run = self.run(across, 1.);
+        let own = |(_, part): &(f32, &Layout)| matches!(part, Layout::Block(b) if b == new);
+        let Some(at) = run.iter().position(own) else {
+            // It is in a part split the other way.
+            let inside = run.iter().filter_map(|(_, part)| match part {
+                Layout::Split { before, after, .. } => Some([before, after]),
+                Layout::Block(_) => None,
+            });
+            return (inside.flatten())
+                .flat_map(|side| side.evened(new, across, after))
+                .collect();
+        };
+        let Some(split) = (if after {
+            at.checked_sub(1)
+        } else {
+            Some(at + 1)
+        }) else {
+            return Vec::new();
+        };
+        let was: f32 = [at, split]
+            .iter()
+            .filter_map(|i| run.get(*i))
+            .map(|(share, _)| share)
+            .sum();
+        let even = (run.iter().enumerate())
+            .filter(|(i, _)| ![at, split].contains(i))
+            .all(|(_, (share, _))| (share - was).abs() < SAME_SHARE);
+        match even {
+            true => self.even(across),
+            false => Vec::new(),
+        }
+    }
+
+    /// The borders to move for every part of the run from here down to have the same share.
+    fn even(&self, across: bool) -> Vec<Change> {
+        match self {
+            Layout::Split {
+                across: way,
+                ratio,
+                before,
+                after,
+            } if *way == across => {
+                let parts = |side: &Layout| side.run(across, 1.).len() as f32;
+                let want = parts(before) / (parts(before) + parts(after));
+                let border = ((want - ratio).abs() > SAME_SHARE).then(|| Change::Share {
+                    across,
+                    before: before.blocks()[0].to_owned(),
+                    after: after.blocks()[0].to_owned(),
+                    ratio: want,
+                });
+                (border.into_iter())
+                    .chain(before.even(across))
+                    .chain(after.even(across))
+                    .collect()
+            }
+            Layout::Block(_) | Layout::Split { .. } => Vec::new(),
+        }
+    }
+}
+
 /// Shares closer than this are the same: less than a pixel of any window.
 const SAME_SHARE: f32 = 0.0001;
 
@@ -930,6 +1012,39 @@ mod tests {
         for (change, method, mut payload) in rows {
             payload["session_id"] = "s".into();
             assert_eq!(change.call("s"), (method, payload), "{change:?}");
+        }
+    }
+
+    #[test]
+    fn an_even_run_stays_even_when_split() {
+        let b = |id: &str| Box::new(Layout::Block(id.into()));
+        let split = |across, ratio, before, after| {
+            Box::new(Layout::Split {
+                across,
+                ratio,
+                before,
+                after,
+            })
+        };
+        let share = |before: &str, after: &str, ratio| Change::Share {
+            across: true,
+            before: before.into(),
+            after: after.into(),
+            ratio,
+        };
+        let pair = |ratio| split(true, ratio, b("b"), b("new"));
+        #[rustfmt::skip]
+        let rows = [
+            ("the first split", pair(0.5), true, vec![]),
+            ("the last of two", split(true, 0.5, b("a"), pair(0.5)), true, vec![share("a", "b", 1. / 3.)]),
+            ("the first of two, before it", split(true, 0.5, split(true, 0.5, b("new"), b("b")), b("a")), false, vec![share("new", "a", 2. / 3.)]),
+            ("sized by hand", split(true, 0.7, b("a"), pair(0.5)), true, vec![]),
+            ("in a part split the other way", split(false, 0.3, b("z"), split(true, 0.5, b("a"), pair(0.5))), true, vec![share("a", "b", 1. / 3.)]),
+            ("beside a part split the other way", split(true, 0.5, split(false, 0.3, b("a"), b("z")), pair(0.5)), true, vec![share("a", "b", 1. / 3.)]),
+            ("not there", split(true, 0.5, b("a"), b("b")), true, vec![]),
+        ];
+        for (what, layout, after, want) in rows {
+            assert_eq!(layout.evened("new", true, after), want, "{what}");
         }
     }
 

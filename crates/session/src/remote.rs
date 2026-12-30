@@ -142,9 +142,18 @@ impl Remote {
     }
 
     /// Splits this block in Rex with `new`, side by side (`across`) or one above the other, `after` it or
-    /// before, and focuses it.
+    /// before, and focuses it. An even run of splits stays even.
     pub async fn split(&self, across: bool, after: bool, new: &New) -> Result<(), Error> {
-        self.beside(across, after, new).await.map(drop)
+        let block = self.beside(across, after, new).await?;
+        let (_, block, view) = (self.link)
+            .with_view(&json!(self.at.session), &json!(block))
+            .await?;
+        for layout in (crate::wire::windows(&view).iter()).filter_map(|w| w.layout.as_ref()) {
+            for border in layout.evened(&block, across, after) {
+                self.change(&border)
+            }
+        }
+        Ok(())
     }
 
     /// Splits this block and shows the `new` one, in the same session; `place` is what the pane calls it.
