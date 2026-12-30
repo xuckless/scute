@@ -2,9 +2,11 @@
 //! `Theme::roles` turns nine colours into every colour the interface uses; it is a port of scute's
 //! `derive.ts` (the-wallpaper-project, src/seesaw) and must give the same answers (tests/roles.golden.json).
 
+mod motion;
 pub mod scee;
 pub mod store;
 pub mod walk;
+pub use motion::*;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -1924,23 +1926,6 @@ pub struct InlayMenuRow {
     #[serde(default)]
     pub kinds: Vec<String>,
 }
-/// Durations in milliseconds; `out` and `in_out` are cubic Béziers.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Motion {
-    pub open: f32,
-    pub close: f32,
-    #[serde(rename = "move")]
-    pub moving: f32,
-    pub arrive: f32,
-    pub hover: f32,
-    pub press: f32,
-    pub stagger: f32,
-    pub pulse: f32,
-    pub out: [f32; 4],
-    pub in_out: [f32; 4],
-}
-
 /// `commands.json`: what each command takes and which inlay draws it. Flags with a range can be dragged.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Command {

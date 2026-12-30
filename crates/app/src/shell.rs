@@ -6,6 +6,7 @@ mod closed;
 mod frame;
 mod kept;
 mod menus;
+mod motion;
 mod rex;
 mod sheets;
 mod tabdrag;
@@ -395,11 +396,13 @@ pub struct Scute {
     _tick: Option<Task<()>>,
     /// Where the body, the sheets and the pill landed last frame (`measure`).
     seen: Rc<Cell<[[f32; 4]; 3]>>,
+    /// What is on its way on screen: a tab sliding in, panes popping and gliding.
+    stage: Rc<RefCell<motion::Stage>>,
     /// What hides the field, so its shader isn't run there.
     covers: Rc<RefCell<frame::Covers>>,
     /// Claims the shown panes' terminals back whenever this window comes to the front.
     _activation: Option<Subscription>,
-    /// The window is being resized (until it rests this long): panes follow it at once instead of gliding.
+    /// The window is being resized (until it rests this long, when it is saved).
     resizing: Option<Task<()>>,
     _bounds: Option<Subscription>,
     /// Wears the design again whenever a setting changes (`live`).

@@ -147,6 +147,7 @@ pub(super) fn window_for(state: State, moved: Option<Moved>, cx: &mut App) {
         width: cx
             .primary_display()
             .map(|d| f32::from(d.bounds().size.width)),
+        still: cx.reduce_motion(),
     };
     let ui = sized(&live::design(cx).ui, screen).ui;
     let w = &ui.window;
@@ -259,6 +260,7 @@ impl Scute {
         };
         // A tight window starts with the side rail shut, so the terminal keeps its room.
         let viewport = window.viewport_size().map(f32::from);
+        let stage = super::motion::Stage::new(&look);
         let tabs_open = match room(viewport, look.ui.grid, &look.ui.fit).0 {
             Room::Tight => false,
             Room::Regular | Room::Wide => true,
@@ -301,6 +303,7 @@ impl Scute {
             _tick: None,
             seen: Rc::new(Cell::new([[0.; 4]; 3])),
             covers: Rc::default(),
+            stage,
             _activation: None,
             resizing: None,
             _bounds: None,
@@ -381,7 +384,9 @@ impl Scute {
             }
         }));
         self._bounds = Some(cx.observe_window_bounds(window, |s, window, cx| {
-            let rest = std::time::Duration::from_secs_f32(s.look.ui.motion.moving / 1000.);
+            // The design's own time, not the worn one: with motion off a resize still rests before it is saved.
+            let rest =
+                std::time::Duration::from_secs_f32(live::design(cx).ui.motion.moving / 1000.);
             s.resizing = Some(cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(rest).await;
                 let _ = this.update_in(cx, |s, window, cx| {

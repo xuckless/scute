@@ -20,7 +20,7 @@
         "cards": [["ui/wallpaper/file", "ui/pane/opacity", "ui/pane/frost", "ui/backdrop/fps"]],
         "roots": ["ui/backdrop", "ui/wallpaper", "ui/window/opacity", "ui/window/blur"]},
       {"id": "layout", "name": "Layout and motion", "icon": "split-right",
-        "cards": [["ui/tabs/side", "ui/pane/gap", "ui/pane/radius", "ui/pane/restDim"]],
+        "cards": [["ui/tabs/side", "ui/pane/gap", "ui/pane/radius", "ui/pane/restDim"], ["ui/motion/mode", "ui/motion/speed", "ui/motion/paneFrom"]],
         "roots": ["ui/tabs", "ui/pane", "ui/splits", "ui/motion"]}
     ]},
     {"name": "Scute", "pages": [
@@ -130,6 +130,10 @@
     ["ui/motion/press", {"unit": null, "min": 0.8, "max": 1, "step": 0.01, "name": "Press scale"}],
     ["ui/motion/out", {"kind": "bezier", "name": "Ease out", "unit": null}],
     ["ui/motion/inOut", {"kind": "bezier", "name": "Ease in and out", "unit": null}],
+    ["ui/motion/mode", {"name": "Motion", "unit": null, "choices": ["off", "calm", "lively"], "help": "Off where your system asks for less motion, until you choose here"}],
+    ["ui/motion/speed", {"name": "Speed", "unit": "%", "min": 25, "max": 300, "step": 5}],
+    ["ui/motion/paneFrom", {"name": "New panes grow from", "unit": null, "choices": ["middle", "edge"], "labels": {"middle": "Their middle", "edge": "The split"}}],
+    ["ui/motion/paces", {"hidden": true}],
     ["ui/backdrop/fps", {"name": "Field movement", "unit": "fps", "min": 0, "max": 60, "help": "0 holds the field still"}],
     ["ui/backdrop/drift", {"unit": "px/s", "min": 0, "max": 40}],
     ["ui/backdrop/size", {"name": "Scale", "unit": "px", "min": 40, "max": 2000}],

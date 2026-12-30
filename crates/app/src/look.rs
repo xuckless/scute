@@ -7,10 +7,10 @@ use parallax::gpui::{
     FontWeight, Global, Hsla, Keystroke, LineCap, LineJoin, Pixels, Size, Window, font, px, rgb,
 };
 use parallax::motion::curves::Cubic;
-use parallax::motion::{Timing, Transition};
+use parallax::motion::{ReduceMotion, Timing, Transition};
 use parallax::platform::behaviour::current_behaviour;
 use parallax::widgets::theme::{Appearance, Theme};
-use scute_config::{Chord, Design, Field, FitUi, Icons, RAMPS, Rgb, Roles, Ui, mix};
+use scute_config::{Chord, Design, Field, FitUi, Icons, Moves, Pace, RAMPS, Rgb, Roles, Ui, mix};
 use std::time::Duration;
 
 /// The bundled mono face first, then the usual fallbacks (Parallax's `mono_families` is a static list).
@@ -38,6 +38,8 @@ pub struct Screen {
     pub scale: f32,
     /// The display's width, logical px; `None` while no display is known.
     pub width: Option<f32>,
+    /// The system asks for less motion.
+    pub still: bool,
 }
 
 impl Screen {
@@ -45,6 +47,7 @@ impl Screen {
     pub const PLAIN: Screen = Screen {
         scale: 1.,
         width: None,
+        still: false,
     };
 
     /// The screen `window` is on now.
@@ -52,6 +55,7 @@ impl Screen {
         Screen {
             scale: window.scale_factor(),
             width: window.display(cx).map(|d| f32::from(d.bounds().size.width)),
+            still: cx.reduce_motion(),
         }
     }
 }
@@ -171,7 +175,10 @@ pub struct Look {
     pub light: bool,
     pub ansi: [Rgb; 16],
     /// The design with the chrome's sizes for `screen` (`sized`); the terminal's own sizes as the person set them.
+    /// Its times are as worn: scaled by the motion mode and speed (`Motion::worn`).
     pub ui: Ui,
+    /// How the window moves in the mode in force.
+    pub moves: Moves,
     pub icons: Icons,
     /// The screen it is sized for: the icons and every size are drawn for its density and width.
     pub screen: Screen,
@@ -240,6 +247,11 @@ impl Look {
                 "ctrl".into()
             };
         }
+        // The one place every time of the interface is read through: menus, sheets, popups and the cursor's glide all
+        // follow the motion mode and speed.
+        let (motion, moves) = ui.motion.worn(screen.still);
+        ui.prompt.glide *= motion.moving / ui.motion.moving.max(1.);
+        ui.motion = motion;
         // Which Option key is down is not told apart, so an older `left` or `right` means both.
         if matches!(ui.keyboard.option_as_alt.as_str(), "left" | "right") {
             ui.keyboard.option_as_alt = "both".into();
@@ -249,6 +261,7 @@ impl Look {
             light: t.is_light(&design.ui.derive),
             ansi: t.ansi(&design.ui.derive),
             ui,
+            moves,
             icons: design.icons.clone(),
             screen,
             grow,
@@ -470,6 +483,12 @@ impl Look {
                 Cubic::new(a, b, c, d),
             ))
         };
+        // A mode chosen by hand stands against the system's wish; Off holds everything that moves by itself.
+        theme.motion.reduce_motion = match m.mode {
+            Pace::System => theme.motion.reduce_motion,
+            Pace::Off => ReduceMotion::Always,
+            Pace::Calm | Pace::Lively => ReduceMotion::Never,
+        };
         theme.motion.hover = crisp(m.hover);
         theme.motion.toggle = crisp(m.hover);
         theme.motion.fast_spatial = crisp(m.moving);
@@ -665,6 +684,7 @@ mod tests {
                 Screen {
                     scale,
                     width: Some(width),
+                    still: false,
                 },
             );
             for (what, got, want) in [("grid", sizing.ui.grid, grid), ("text", sizing.text, text)] {
@@ -1115,6 +1135,7 @@ mod tests {
         "motion.pulse",
         "motion.out.*",
         "motion.inOut.*",
+        "motion.speed",
         "rex.backoffMs.*",
         "rex.resizeBatchMs",
         "rex.pingMs",
@@ -1166,6 +1187,7 @@ mod tests {
             Screen {
                 scale: 1.,
                 width: Some(3.),
+                still: false,
             },
         );
         assert_eq!((sizing.grow, sizing.text), (3., 9.));
@@ -1178,7 +1200,8 @@ mod tests {
         for (path, v) in &seen {
             let (grows, kept) = (
                 GROWS.contains(&path.as_str()),
-                KEPT.contains(&path.as_str()),
+                // Each mode's numbers are times and shares of a size, never a px size of the chrome.
+                KEPT.contains(&path.as_str()) || path.starts_with("motion.paces."),
             );
             assert!(
                 grows != kept,
