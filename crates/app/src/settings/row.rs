@@ -267,9 +267,9 @@ impl Settings {
             v => v.to_string(),
         };
         let kind = row.kind;
-        let (text, ink) = match (text.is_empty(), self.dress()) {
-            (true, Dress::Page) => (row.meta.empty.clone(), r.ink3),
-            (true, Dress::Welcome) | (false, _) => (text, r.ink),
+        let (text, ink) = match text.is_empty() {
+            true => (row.meta.empty.clone(), r.ink3),
+            false => (text, r.ink),
         };
         // The welcome's text wells stay plain.
         let after = Some(&row.meta.icon).filter(|i| !i.is_empty() && self.dress() == Dress::Page);
