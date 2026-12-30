@@ -392,7 +392,8 @@ impl Scute {
             .into_any_element()
     }
 
-    /// A tab's coloured tile: its program's icon, or its mark, pinging when it wants attention.
+    /// A tab's coloured tile: its program's icon, or its mark, pinging when it wants attention. The ping draws the
+    /// window again on every frame, for as long as an agent works: it rests while the app isn't in front.
     fn tab_tile(&self, i: usize, t: &Tab, cx: &App) -> impl IntoElement + use<> {
         let p = t.focused.read(cx);
         let command = p.program();
@@ -402,7 +403,7 @@ impl Scute {
             &command,
             self.look.ui.programs.state(state_of(p)),
             own,
-            ("ping", i),
+            cx.active_window().map(|_| ("ping", i).into()),
         )
     }
 
