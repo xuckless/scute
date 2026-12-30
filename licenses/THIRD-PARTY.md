@@ -4,7 +4,7 @@ Made by scripts/third-party.sh from the lockfile. Scute's own crates are left ou
 comes with its source on crates.io. Where a crate offers a choice (`A OR B`) we take the permissive one.
 Crates under MPL-2.0 are used unmodified, as they come from crates.io.
 
-## MIT OR Apache-2.0 (394)
+## MIT OR Apache-2.0 (397)
 
 - accesskit 0.25.2
 - accesskit_consumer 0.39.3
@@ -63,7 +63,9 @@ Crates under MPL-2.0 are used unmodified, as they come from crates.io.
 - digest 0.10.7
 - digest 0.11.3
 - dirs 5.0.1
+- dirs 6.0.0
 - dirs-sys 0.4.1
+- dirs-sys 0.5.0
 - displaydoc 0.2.7
 - document-features 0.2.12
 - dyn-clone 1.0.20
@@ -160,10 +162,10 @@ Crates under MPL-2.0 are used unmodified, as they come from crates.io.
 - once_cell 1.21.4
 - once_cell_polyfill 1.70.2
 - ordered-stream 0.2.0
-- parallax-accesskit-atspi-common 0.21.2-parallax.gpui.0.3.1.0.gpui.20261226.2.gdae5f99
-- parallax-accesskit-macos 0.27.3-parallax.gpui.0.3.1.0.gpui.20261226.2.gdae5f99
-- parallax-accesskit-unix 0.24.2-parallax.gpui.0.3.1.0.gpui.20261226.2.gdae5f99
-- parallax-accesskit-windows 0.35.3-parallax.gpui.0.3.1.0.gpui.20261226.2.gdae5f99
+- parallax-accesskit-atspi-common 0.21.2-parallax.gpui.0.3.1.0.gpui.20261226.3.gdae5f99
+- parallax-accesskit-macos 0.27.3-parallax.gpui.0.3.1.0.gpui.20261226.3.gdae5f99
+- parallax-accesskit-unix 0.24.2-parallax.gpui.0.3.1.0.gpui.20261226.3.gdae5f99
+- parallax-accesskit-windows 0.35.3-parallax.gpui.0.3.1.0.gpui.20261226.3.gdae5f99
 - parking_lot 0.12.5
 - parking_lot 0.13.0
 - parking_lot_core 0.10.0
@@ -302,9 +304,10 @@ Crates under MPL-2.0 are used unmodified, as they come from crates.io.
 - xattr 1.7.0
 - zed-font-kit 0.14.1-zed
 
-## MIT (158)
+## MIT (159)
 
 - ashpd 0.14.3
+- auto-launch 0.6.1
 - av-data 0.4.4
 - base62 2.2.6
 - block2 0.6.2
@@ -549,26 +552,26 @@ Crates under MPL-2.0 are used unmodified, as they come from crates.io.
 - wait-timeout 0.2.1
 - winapi 0.3.9
 
-## Apache-2.0 (26)
+## Apache-2.0 (25)
 
 - codespan-reporting 0.13.1
 - gethostname 1.1.0
 - gl_generator 0.14.0
 - glutin_wgl_sys 0.6.1
 - khronos_api 3.1.0
-- parallax-charts 0.11.1
-- parallax-gpui-derive-refineable 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
-- parallax-gpui-http-client 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
-- parallax-gpui-macros 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
-- parallax-gpui-metal 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
-- parallax-gpui-platform 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
-- parallax-gpui-refineable 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
-- parallax-gpui-scheduler 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
-- parallax-gpui-shared-string 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
-- parallax-gpui-sum-tree 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
-- parallax-gpui-util 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
-- parallax-gpui-wgpu 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
-- parallax-media-keys 0.11.1
+- parallax-animated-svg 0.11.2
+- parallax-charts 0.11.2
+- parallax-desktop-app-lifecycle 0.11.2
+- parallax-gpui-derive-refineable 0.3.1-parallax.0.gpui.20261226.3.gdae5f99
+- parallax-gpui-http-client 0.3.1-parallax.0.gpui.20261226.3.gdae5f99
+- parallax-gpui-macros 0.3.1-parallax.0.gpui.20261226.3.gdae5f99
+- parallax-gpui-platform 0.3.1-parallax.0.gpui.20261226.3.gdae5f99
+- parallax-gpui-refineable 0.3.1-parallax.0.gpui.20261226.3.gdae5f99
+- parallax-gpui-scheduler 0.3.1-parallax.0.gpui.20261226.3.gdae5f99
+- parallax-gpui-shared-string 0.3.1-parallax.0.gpui.20261226.3.gdae5f99
+- parallax-gpui-sum-tree 0.3.1-parallax.0.gpui.20261226.3.gdae5f99
+- parallax-gpui-util 0.3.1-parallax.0.gpui.20261226.3.gdae5f99
+- parallax-media-keys 0.11.2
 - spirv 0.4.0+sdk-1.4.341.0
 - unicode-linebreak 0.1.5
 
@@ -602,33 +605,35 @@ Crates under MPL-2.0 are used unmodified, as they come from crates.io.
 - jiff-tzdb-platform 1.0.0
 - memchr 2.8.4
 
-## Apache-2.0 AND BSD-3-Clause (10)
+## Apache-2.0 AND BSD-3-Clause AND MIT (11)
 
-- parallax-ext 0.11.1
-- parallax-gpui 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
-- parallax-gpui-linux 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
-- parallax-gpui-macos 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
-- parallax-gpui-windows 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
-- parallax-router 0.11.1
+- parallax-android 0.11.2
+- parallax-gpui 0.3.1-parallax.0.gpui.20261226.3.gdae5f99
+- parallax-gpui-apple 0.3.1-parallax.0.gpui.20261226.3.gdae5f99
+- parallax-gpui-d3d11 0.3.1-parallax.0.gpui.20261226.3.gdae5f99
+- parallax-looks 0.11.2
+- parallax-motion 0.11.2
+- parallax-platform 0.11.2
+- parallax-style 0.11.2
 
-## Apache-2.0 AND BSD-3-Clause AND MIT (9)
+## Apache-2.0 AND MIT (10)
 
-- parallax-android 0.11.1
-- parallax-gpui-apple 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
-- parallax-gpui-d3d11 0.3.1-parallax.0.gpui.20261226.2.gdae5f99
-- parallax-looks 0.11.1
-- parallax-motion 0.11.1
-- parallax-platform 0.11.1
-- parallax-style 0.11.1
+- parallax-gpui-metal 0.3.1-parallax.0.gpui.20261226.3.gdae5f99
+- parallax-gpui-wgpu 0.3.1-parallax.0.gpui.20261226.3.gdae5f99
+- parallax-inlay 0.11.2
+- parallax-inlay-pdf 0.11.2
+- parallax-inlay-video 0.11.2
+- parallax-inlay-web-view 0.11.2
+- parallax-notifications 0.11.2
+- parallax-permissions 0.11.2
 
-## Apache-2.0 AND MIT (7)
+## Apache-2.0 AND BSD-3-Clause (8)
 
-- parallax-inlay 0.11.1
-- parallax-inlay-pdf 0.11.0
-- parallax-inlay-video 0.11.0
-- parallax-inlay-web-view 0.11.0
-- parallax-notifications 0.11.0
-- parallax-permissions 0.11.1
+- parallax-ext 0.11.2
+- parallax-gpui-linux 0.3.1-parallax.0.gpui.20261226.3.gdae5f99
+- parallax-gpui-macos 0.3.1-parallax.0.gpui.20261226.3.gdae5f99
+- parallax-gpui-windows 0.3.1-parallax.0.gpui.20261226.3.gdae5f99
+- parallax-router 0.11.2
 
 ## BSD-3-Clause (7)
 
@@ -691,11 +696,11 @@ Crates under MPL-2.0 are used unmodified, as they come from crates.io.
 
 ## Apache-2.0 AND ISC AND MIT (2)
 
-- parallax-icons 0.11.1
+- parallax-icons 0.11.2
 
 ## Apache-2.0 AND OFL-1.1 (2)
 
-- parallax 0.11.1
+- parallax 0.11.2
 
 ## Apache-2.0 OR MIT OR Zlib (2)
 
@@ -736,11 +741,11 @@ Crates under MPL-2.0 are used unmodified, as they come from crates.io.
 
 ## Apache-2.0 AND BSD-3-Clause AND ISC AND MIT (1)
 
-- parallax-widgets 0.11.1
+- parallax-widgets 0.11.2
 
 ## Apache-2.0 AND MIT AND BSD-3-Clause (1)
 
-- parallax-system 0.11.1
+- parallax-system 0.11.2
 
 ## Apache-2.0 / MIT (1)
 

@@ -1,11 +1,12 @@
 //! The command line: `scute [folder]`, `scute -e command...`, `--version`, `--help`. `main.rs` parses it once and
 //! leaves the result in [`LAUNCH`]; the window reads it with [`launch`] when it opens the first pane.
 
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
 /// What the first pane should start with.
-#[derive(Debug, Default, PartialEq, Eq, Clone)]
+#[derive(Debug, Default, PartialEq, Eq, Clone, Serialize, Deserialize)]
 pub struct Launch {
     /// The folder the first shell starts in (`scute ~/Dev`).
     pub folder: Option<PathBuf>,
@@ -77,7 +78,8 @@ pub static LAUNCH: Mutex<Launch> = Mutex::new(Launch {
     command: Vec::new(),
 });
 
-/// Takes the command line's launch: the first window's, plain for every one after it (and for the twin, tests).
+/// Takes what is left for the next window: the command line's launch, or a later start's (`instance.rs`). Plain once
+/// taken (and for the twin, tests).
 pub fn launch() -> Launch {
     LAUNCH
         .lock()

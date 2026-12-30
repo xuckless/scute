@@ -97,17 +97,13 @@ pub fn draw(
         })
     });
     let grey = amount("colour") <= -100.;
-    let (still, moving) = match show.src.contains("://") {
-        true => (img(show.src.clone()), None),
-        false => {
-            let key = (PathBuf::from(&show.src), cx.reduce_motion());
-            let Some(read) = window.use_asset::<PictureFile>(&key, cx) else {
-                return Ok(div().into_any_element());
-            };
-            let read = read?;
-            (img(ImageSource::Render(read.still)), read.moving)
-        }
+    // A picture from an address is in the cache by now (`fetch.rs`).
+    let key = (PathBuf::from(&show.src), cx.reduce_motion());
+    let Some(read) = window.use_asset::<PictureFile>(&key, cx) else {
+        return Ok(div().into_any_element());
     };
+    let read = read?;
+    let (still, moving) = (img(ImageSource::Render(read.still)), read.moving);
     // Out of the flow: in it, the picture's own shape would set its height, past a split's.
     let (left, top) = (
         relative(view.at[0] * (1. - view.zoom)),

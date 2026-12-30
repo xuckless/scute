@@ -3,6 +3,7 @@
 //! resizes, and what a change does to the command that made it (`Show::rewrite`).
 
 mod cache;
+mod fetch;
 mod job;
 pub(crate) mod keys;
 pub(crate) mod media;
@@ -13,11 +14,12 @@ mod table;
 mod view;
 pub(crate) mod web;
 use cache::{Pin, keep};
+use fetch::From;
 use job::{Job, Read, cut_words};
 pub use view::{button, draw, retold, rounded, tell};
 
 use crate::live;
-use crate::look::{Look, hsla};
+use crate::look::{Look, hsla, vt};
 use crate::menu::{Place, Row};
 use crate::pane::TermPane;
 use parallax::gpui::prelude::FluentBuilder as _;
@@ -38,6 +40,8 @@ use scute_config::{Allow, InlayUi, TrustRules};
 use scute_session::{Remote, default_socket};
 
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
+use std::rc::Rc;
 
 use std::path::{Path, PathBuf};
 
@@ -564,15 +568,15 @@ impl Shown {
 
     /// The host its trust rules are kept under: a page's own, else the one the command ran on.
     fn trust_host(&self) -> String {
-        match source(&self.show.src) {
-            Source::Url => scute_config::host_of(&self.show.src).unwrap_or_default(),
+        match source(self.origin()) {
+            Source::Url => scute_config::host_of(self.origin()).unwrap_or_default(),
             Source::Path | Source::Refused => self.host.clone(),
         }
     }
 
     /// The trust rule this kind of thing is held by: (its `trust.json` name, what it allows).
     fn rule(&self, rules: &TrustRules) -> (&'static str, Allow) {
-        match (self.show.kind, source(&self.show.src)) {
+        match (self.show.kind, source(self.origin())) {
             (Kind::Web, Source::Url) => ("web_pages", rules.web_pages),
             (Kind::Film | Kind::Audio, Source::Url) => ("video", rules.video),
             (_, Source::Url) => ("remote_images", rules.remote_images),
@@ -670,6 +674,10 @@ impl Shown {
                 };
                 match (source(&self.show.src), remote) {
                     (Source::Refused, _) => Body::Broken(REFUSED.into()),
+                    (Source::Url, _) if self.show.kind == Kind::Image => {
+                        let from = From::Web(live::design(cx).trust.clone());
+                        self.fetch(from, ui, pane, cx)
+                    }
                     (Source::Url, _) => self.shape(),
                     // A file that isn't on this computer comes over from the Rex host, once, into the cache. Another
                     // host's path is always fetched: the same one here is another file. Once fetched, it is here.
@@ -678,32 +686,7 @@ impl Shown {
                             && (!default_socket().is_some_and(|s| s == remote.link.socket())
                                 || !Path::new(&self.show.src).exists()) =>
                     {
-                        let (remote, src, pane, id) =
-                            (remote.clone(), self.show.src.clone(), pane.clone(), self.id);
-                        // A fetched file is kept in the cache, so the cache's size is the most one may be
-                        // (`maxBytes` is for text read into a page or table, far too small for a picture or film).
-                        let limit = ui.cache_bytes;
-                        Body::Fetching(cx.spawn(async move |cx| {
-                            let got = match remote.download(&src, limit).await {
-                                Err(e) => Err(format!("{e:?}")),
-                                Ok(bytes) => {
-                                    let ending =
-                                        Path::new(&src).extension().map_or(String::new(), |e| {
-                                            e.to_string_lossy().into_owned()
-                                        });
-                                    cx.background_executor()
-                                        .spawn(async move {
-                                            let dir = scute_config::store::cache_dir().ok_or_else(
-                                                || std::io::Error::other("no cache folder"),
-                                            )?;
-                                            keep(&dir.join("inlay"), &bytes, &ending, limit)
-                                        })
-                                        .await
-                                        .map_err(|e| e.to_string())
-                                }
-                            };
-                            let _ = pane.update(cx, |p, cx| p.inlay(id, Do::Fetched(got), cx));
-                        }))
+                        self.fetch(From::Host(remote.clone()), ui, pane, cx)
                     }
                     (Source::Path, Some(_) | None) => {
                         self.stamp += 1;
@@ -724,6 +707,37 @@ impl Shown {
                 }
             }
         };
+    }
+
+    /// The state of one being brought from `from` into the cache; the pane hears how it went.
+    fn fetch(&self, from: From, ui: &InlayUi, pane: &WeakEntity<TermPane>, cx: &mut App) -> Body {
+        let (src, pane, id) = (self.show.src.clone(), pane.clone(), self.id);
+        // A fetched file is kept in the cache, so the cache's size is the most one may be (`maxBytes` is for text
+        // read into a page or table, far too small for a picture or film).
+        let limit = ui.cache_bytes;
+        Body::Fetching(cx.spawn(async move |cx| {
+            let got = match from.bytes(&src, limit, cx.background_executor()).await {
+                Err(e) => Err(e),
+                Ok(bytes) => {
+                    // An address may carry a query after its name.
+                    let name = src.split(['?', '#']).next().unwrap_or_default();
+                    let ending = (Path::new(name).extension())
+                        .and_then(|e| e.to_str())
+                        .filter(|e| e.chars().all(char::is_alphanumeric))
+                        .unwrap_or_default()
+                        .to_owned();
+                    cx.background_executor()
+                        .spawn(async move {
+                            let dir = scute_config::store::cache_dir()
+                                .ok_or_else(|| std::io::Error::other("no cache folder"))?;
+                            keep(&dir.join("inlay"), &bytes, &ending, limit)
+                        })
+                        .await
+                        .map_err(|e| e.to_string())
+                }
+            };
+            let _ = pane.update(cx, |p, cx| p.inlay(id, Do::Fetched(got), cx));
+        }))
     }
 
     /// Moves the hand on: `Hand::next` decides, this does.
@@ -988,8 +1002,8 @@ impl Shown {
             Pick::CopyCommand => crate::toast::copy(cx, ClipboardItem::new_string(line)),
             Pick::RunAgain => return Effect::Run(line),
             Pick::PutAtPrompt => return Effect::Type(line),
-            Pick::OpenWithSystem => match source(&self.show.src) {
-                Source::Url => cx.open_url(&self.show.src),
+            Pick::OpenWithSystem => match source(self.origin()) {
+                Source::Url => cx.open_url(self.origin()),
                 Source::Path => cx.open_with_system(&path),
                 Source::Refused => {}
             },

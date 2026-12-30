@@ -34,7 +34,7 @@ impl Render for TermPane {
             window.focus(&keys, cx);
         }
         let focused = self.focus.is_focused(window);
-        let frame = self.frame.clone();
+        let mut frame = self.frame.clone();
         let look = self.look.clone();
         let this = cx.entity().downgrade();
         let mouse = this.clone();
@@ -134,27 +134,21 @@ impl Render for TermPane {
         let mut pictures = Vec::new();
         let remote = self.remote().cloned();
         let remote = remote.as_ref();
-        let ground = frame.as_ref().map(|f| vt(f.bg));
         let aside = self.aside.iter().map(|a| &a.shown);
         for s in self.shown.iter().chain(aside) {
             // The command ends on the row above the thing; drawn only when all of it is on screen.
             let typed = s.row.checked_sub(1).and_then(|end| {
-                let start = self.term.command_start(end);
-                let from = start.checked_sub(top)?;
-                let frame = frame.as_ref()?;
-                let lines = frame
-                    .rows
-                    .get(from as usize..=(end.checked_sub(top)?) as usize)?;
-                Some((lines, (from, frame.cols)))
+                let breaks = s.first.iter().map(|w| w.matches('\n').count()).sum();
+                let start = self.term.command_start(end, s.first.first()?, breaks);
+                Some(start.checked_sub(top)? as usize..=end.checked_sub(top)? as usize)
             });
-            if let (Some((lines, at)), Some(ground), false) = (typed, ground, alt) {
+            if let (Some(rows), Some(frame), false) = (typed, frame.as_mut(), alt) {
                 pictures.extend(crate::inlay::retold(
                     s,
-                    lines,
-                    at,
+                    frame,
+                    rows,
                     self.cell_size,
                     px(metrics.size),
-                    ground,
                     &look,
                 ));
             }
