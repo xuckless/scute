@@ -7,6 +7,13 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Tabs slide like workspaces, up and down when they are at the side, and the pill glides to the active one. New panes pop
+  open, closed ones fade away, and the others glide to their new places.
+- Windows: Scute draws its own bar and window buttons, and the menu bar is gone. Alt+F4 closes the window instead of
+  going to the program.
+- Mac: Cmd+, opens the settings, as Cmd+E still does, and the shortcuts are on Cmd+/.
+- Closing one of several windows ends its programs, as closing its tabs would. Sessions you opened whole keep running.
+- Every setting has a plain name, long pages scroll smoothly, and the keyboard brings what it reaches into view.
 - The settings have a new layout. The pages are in three groups down the side: Everyday, Looks and Scute. Each page
   shows what most people look for; everything else on it is in an Advanced fold, and the raw values have pages of their
   own under Advanced.
@@ -28,6 +35,13 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Motion, under Layout and motion: Off, Calm or Lively, how fast, and where a new pane grows from. It is Off where your
+  system asks for less motion, until you choose.
+- Install Rex from the settings, fetched from Superlogical when you press it, and see whether its server runs, with Stop.
+- Add `scee`'s line to your shell from the settings, and take it out again.
+- Choose the shell that new tabs start, and which Rex server to use.
+- Keep a prompt of your own, and turn suggestions or command colours off.
+- The licences are in Updates and about.
 - Make your own: a copy of the theme you wear, with its colours open.
 - Reset all changes, at the foot of the settings' side. It asks once first.
 - A page's title has a reset for that page alone when something on it differs.
@@ -35,6 +49,18 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- What you do while Rex is reconnecting is no longer lost, your panes are yours again afterwards, and a pane that opens
+  at that moment waits for it.
+- An accent typed as the first key after a film, a picture or a table combines.
+- A download that a web page can't do in Scute opens in your browser.
+- `clear` removes pictures even when more output follows at once, and a changed command shows when it wraps.
+- Text fields treat emoji and accented letters as one.
+- "Go to folder" works with fish and with names that start with a dash.
+- The find count follows new output.
+- A program left holding a closed terminal no longer keeps it open inside Scute, and an ssh host that never answers is
+  given up in time.
+- A full-screen window comes back full screen, and the smallest window size is right on high-density screens.
+- A `rex` in `~/.local/bin` is found even when it isn't on the PATH.
 - Giving the theme you wear another name no longer takes it off.
 - The window can be dragged by its frame, wherever the pattern shows, and not by the bar alone.
 - Mac: the pattern no longer goes flat after a while (Parallax 0.11.2).
