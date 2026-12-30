@@ -486,6 +486,14 @@ impl Settings {
                 let ui = (Dress::Page, &self.row_ui());
                 crate::card::recommendations(look, ui, tip, Cards::Agents, cx)
             }
+            Part::Lines => {
+                let ui = (Dress::Page, &self.row_ui());
+                crate::card::recommendations(look, ui, tip, Cards::Lines, cx)
+            }
+            Part::Rex => {
+                let ui = (Dress::Page, &self.row_ui());
+                crate::card::rex::rows(look, ui, tip, cx)
+            }
             Part::Sample => vec![self.sample().into_any_element()],
             Part::About => vec![crate::update::about(look, cx)],
             Part::Welcome => vec![self.said(

@@ -1808,6 +1808,8 @@ pub struct Prompt {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InlayUi {
+    /// How long a page's load that brought nothing waits for another before it is a refused download, ms.
+    pub download_ms: u64,
     /// Where `scee` shows things when its command line (`--in`) doesn't say.
     pub opens: scee::Opens,
     /// The terminal's share of the pane when a split opens beside it for a shown thing (0..1).
@@ -2016,6 +2018,10 @@ pub struct ShellKit {
     pub recommend: Vec<Recommend>,
     /// Recommendations' row for agents (the welcome's agents step).
     pub agents: AgentsRow,
+    /// The rows that add `scee`'s line to a shell's own startup file.
+    pub line: LineRow,
+    /// Rex: where it is fetched from, and the words of its rows.
+    pub rex: RexKit,
     /// Path links open in skink instead of the system's app.
     pub open_files_in_skink: bool,
 }
@@ -2028,6 +2034,74 @@ pub struct Recommend {
     pub name: String,
     pub icon: String,
     pub help: String,
+}
+
+/// The words of the rows that add `scee`'s line to a startup file. `{line}` and `{file}` are filled in.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LineRow {
+    pub help: String,
+    pub add: String,
+    pub adds: String,
+    pub added: String,
+    pub theirs: String,
+    pub missing: String,
+    pub broken: String,
+}
+
+/// Rex, by others: fetched from their source on the person's press, never bundled.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RexKit {
+    pub terms: String,
+    pub page: String,
+    /// How often an opened installer is looked after, ms.
+    pub watch_ms: u64,
+    pub words: RexSetupWords,
+    /// By system, as Rust names it (`linux`, `macos`, `windows`).
+    pub sources: BTreeMap<String, RexSource>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RexSetupWords {
+    pub name: String,
+    pub icon: String,
+    pub help: String,
+    pub looking: String,
+    pub missing: String,
+    pub fetching: String,
+    pub installing: String,
+    pub installed: String,
+    pub failed: String,
+    pub nothing: String,
+    pub install: String,
+    pub again: String,
+    pub page: String,
+    pub by: String,
+    pub terms: String,
+    pub at: String,
+    pub folder: String,
+}
+
+/// What a fetched Rex file is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RexHow {
+    /// A shell script we run.
+    Script,
+    /// An installer or disk image the system opens, for the person to finish.
+    Open,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RexSource {
+    /// HTTPS only; plain HTTP is taken from this computer alone.
+    pub url: String,
+    pub how: RexHow,
+    pub args: Vec<String>,
+    /// What to do in the window that opened.
+    pub then: String,
+    /// Apps that are Rex too, where no `rex` program is found.
+    pub apps: Vec<String>,
 }
 
 /// Recommendations' row for agents: what it's called, its icon and hover help, and what it says set up or not.

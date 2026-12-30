@@ -5,7 +5,7 @@
         "cards": [["ui/tabs/startIn", "ui/tabs/endPrograms", "ui/restore/tabs", "ui/mouse/copyOnSelect", "ui/notify/desktop"]],
         "roots": ["ui/restore", "ui/mouse", "ui/notify", "ui/scroll", "ui/links", "ui/find", "ui/keyboard", "ui/pictures", "ui/inlay", "ui/toast", "ui/tabs/keepClosed", "ui/tabs/reopen"]},
       {"id": "shell", "name": "Shell and Rex", "icon": "terminal",
-        "cards": [["shell/preset"], ["@recommend"], ["@agents"]],
+        "cards": [["shell/preset"], ["@recommend"], ["@rex"], ["@lines"], ["@agents"]],
         "roots": ["shell"]},
       {"id": "shortcuts", "name": "Shortcuts", "icon": "keyboard", "cards": [["@shortcuts"]], "roots": ["ui/keys"]},
       {"id": "privacy", "name": "Privacy", "icon": "shield", "cards": [["@choices"]],
@@ -31,7 +31,7 @@
         {"id": "programs", "name": "Programs and icons", "icon": "pulse", "roots": ["ui/programs", "icons"]},
         {"id": "drawing", "name": "Colours and shader", "icon": "contrast", "roots": ["ui/derive", "ui/frost", "ui/wash", "ui/backdrop/shader", "ui/backdrop/field"]},
         {"id": "rex", "name": "Rex connection", "icon": "sessions", "roots": ["ui/rex"]},
-        {"id": "kit", "name": "Shell setup", "icon": "package", "roots": ["shell/tools", "shell/recommend", "shell/agents", "shell/card", "shell/names"]},
+        {"id": "kit", "name": "Shell setup", "icon": "package", "roots": ["shell/tools", "shell/recommend", "shell/agents", "shell/card", "shell/names", "shell/line", "shell/rex"]},
         {"id": "commands", "name": "Commands", "icon": "command", "roots": ["commands"]},
         {"id": "files", "name": "Files as JSON", "icon": "code", "cards": [["@folder"]]}
       ]}

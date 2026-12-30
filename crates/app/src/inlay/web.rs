@@ -13,6 +13,9 @@ use parallax_inlay::{Inlay, NativeObject};
 use parallax_inlay_pdf::{PdfView, PdfViewEvent};
 use parallax_inlay_web_view::{WebSession, WebSessionEvent, WebView};
 use scute_config::scee::Show;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
 
 /// A page: one value for where it is in its life, with what each state holds.
 pub enum Web {
@@ -51,6 +54,153 @@ impl Turn {
             Turn::Last => pages.unwrap_or(page),
         }
         .clamp(1, pages.unwrap_or(u32::MAX).max(1))
+    }
+}
+
+/// Tells us what the engine doesn't: that a new document arrived, and where a click was going. Run in every page.
+const WATCH: &str = "(() => { const say = t => window.parallax.postMessage('scute:' + t); say('page'); \
+    addEventListener('click', e => { if (e.isTrusted) say('click:' + (e.target.closest?.('a[href]')?.href ?? '')) }, true); })();";
+
+/// Whether this engine drops a response it can't show (a download) without a word: WebKit does, on Linux and macOS.
+/// Windows' WebView2 downloads by itself.
+const REFUSES_DOWNLOADS: bool = cfg!(any(target_os = "linux", target_os = "macos"));
+
+/// What the engine or [`WATCH`] said of a page's loading.
+#[derive(Clone, Debug, PartialEq)]
+enum Said {
+    /// A trusted click, with its link's address (empty: no link).
+    Click(String),
+    /// A new document arrived.
+    Document,
+    /// A load is under way, at this address.
+    Loading(String),
+    /// Nothing is loading.
+    Stopped,
+    Failed,
+    /// The wait after an empty load is over.
+    Settled(String),
+}
+
+/// Where a page's loading stands, to tell a load that brought nothing: no new document and no failure means the
+/// engine refused what came, a download. Every change goes through `Nav::next`.
+#[derive(Clone, Debug, PartialEq)]
+enum Nav {
+    Still,
+    /// The person asked for something (a click and its link, or the page's first load).
+    Asked(String),
+    /// A load: the address it began at, where it was sent on to, and what the person asked for.
+    Going {
+        from: String,
+        via: Option<String>,
+        asked: Option<String>,
+    },
+    /// A load ended with nothing. A load taken over by the next one ends so too, and that one starts at once: the
+    /// address goes to the browser only when nothing follows in `ui.json` `inlay.downloadMs`.
+    Empty(String),
+}
+
+/// What the change asks for.
+#[derive(Debug, PartialEq)]
+enum Then {
+    Nothing,
+    /// Say `Said::Settled` with this address in a moment.
+    Wait(String),
+    /// A refused download: to the browser.
+    Open(String),
+}
+
+impl Nav {
+    /// Every (state, event) is written out here. Only a click or the first load leads to the browser, so a page
+    /// can't send an address there by itself again and again.
+    fn next(self, said: Said) -> (Nav, Then) {
+        match (self, said) {
+            (Nav::Still | Nav::Asked(_) | Nav::Empty(_), Said::Click(to)) => {
+                (Nav::Asked(to), Then::Nothing)
+            }
+            (Nav::Going { from, via, .. }, Said::Click(to)) => {
+                let asked = Some(to);
+                (Nav::Going { from, via, asked }, Then::Nothing)
+            }
+            (Nav::Still, Said::Loading(from)) => {
+                let (via, asked) = (None, None);
+                (Nav::Going { from, via, asked }, Then::Nothing)
+            }
+            // The load after one that was taken over keeps what was asked for.
+            (Nav::Asked(to) | Nav::Empty(to), Said::Loading(from)) => {
+                let (via, asked) = (None, Some(to));
+                (Nav::Going { from, via, asked }, Then::Nothing)
+            }
+            // A redirect shows for a moment, then the address goes back: the last other one is kept.
+            (Nav::Going { from, via, asked }, Said::Loading(at)) => {
+                let via = match at == from {
+                    true => via,
+                    false => Some(at),
+                };
+                (Nav::Going { from, via, asked }, Then::Nothing)
+            }
+            (Nav::Going { from, via, asked }, Said::Stopped) => {
+                let to = asked.and_then(|asked| {
+                    [via, Some(asked), Some(from)]
+                        .into_iter()
+                        .flatten()
+                        .find(|url| source(url) == Source::Url)
+                });
+                match to {
+                    Some(to) => (Nav::Empty(to.clone()), Then::Wait(to)),
+                    None => (Nav::Still, Then::Nothing),
+                }
+            }
+            (Nav::Empty(to), Said::Settled(of)) if to == of => (Nav::Still, Then::Open(to)),
+            (
+                s @ (Nav::Still | Nav::Asked(_) | Nav::Going { .. } | Nav::Empty(_)),
+                Said::Settled(_),
+            )
+            | (s @ (Nav::Still | Nav::Asked(_) | Nav::Empty(_)), Said::Stopped) => {
+                (s, Then::Nothing)
+            }
+            (
+                Nav::Still | Nav::Asked(_) | Nav::Going { .. } | Nav::Empty(_),
+                Said::Document | Said::Failed,
+            ) => (Nav::Still, Then::Nothing),
+        }
+    }
+}
+
+/// Feeds the machine and does what it asks.
+fn heard(nav: &Rc<RefCell<Nav>>, said: Said, wait: u64, cx: &mut App) {
+    let (next, then) = nav.replace(Nav::Still).next(said);
+    nav.replace(next);
+    match then {
+        Then::Nothing => {}
+        Then::Wait(to) => {
+            let nav = nav.clone();
+            cx.spawn(async move |cx| {
+                let timer = cx.background_executor().timer(Duration::from_millis(wait));
+                timer.await;
+                cx.update(|cx| heard(&nav, Said::Settled(to), wait, cx));
+            })
+            .detach();
+        }
+        Then::Open(url) => {
+            cx.open_url(&url);
+            crate::toast::say(cx, "downloadSent");
+        }
+    }
+}
+
+/// What an engine's event says of loading, if anything.
+fn said(e: &WebSessionEvent) -> Option<Said> {
+    match e {
+        WebSessionEvent::PageStateChanged(s) if s.is_loading => {
+            Some(Said::Loading(s.url.to_string()))
+        }
+        WebSessionEvent::PageStateChanged(_) => Some(Said::Stopped),
+        WebSessionEvent::LoadingFailed(_) => Some(Said::Failed),
+        WebSessionEvent::PageMessageReceived(m) => match m.strip_prefix("scute:")? {
+            "page" => Some(Said::Document),
+            other => Some(Said::Click(other.strip_prefix("click:")?.to_owned())),
+        },
+        _ => None,
     }
 }
 
@@ -142,10 +292,18 @@ pub fn draw(
             Source::Url => show.src.clone(),
             Source::Path | Source::Refused => file_url(&show.src),
         };
-        *page = match NativeObject::new(WebSession::new(url), window, cx) {
+        let download_ms = look.ui.inlay.download_ms;
+        let session = WebSession::new(url).scripts_run_before_page([WATCH]);
+        *page = match NativeObject::new(session, window, cx) {
             Ok(s) => {
                 let pane = pane.clone();
+                // The first load is as good as asked for.
+                let nav = Rc::new(RefCell::new(Nav::Asked(String::new())));
+                let wait = download_ms;
                 s.on_event(move |_, e, cx| {
+                    if let Some(said) = said(e).filter(|_| REFUSES_DOWNLOADS) {
+                        heard(&nav, said, wait, cx);
+                    }
                     let what = match e {
                         WebSessionEvent::LoadingFailed(why) => Do::Fail(why.to_string()),
                         // A load ended: the first one opens the page, later ones are followed links.
@@ -262,7 +420,195 @@ pub fn pdf(
 
 #[cfg(test)]
 mod tests {
-    use super::{Turn, file_url};
+    use super::{Nav, Said, Then, Turn, file_url};
+
+    #[test]
+    fn a_load_that_brings_nothing_is_a_download() {
+        let url = |u: &str| format!("http://a/{u}");
+        let going = |via: Option<&str>, asked: Option<&str>| Nav::Going {
+            from: url("page"),
+            via: via.map(url),
+            asked: asked.map(url),
+        };
+        let asked = || Nav::Asked(url("f.zip"));
+        let empty = |u: &str| Nav::Empty(url(u));
+        let buttoned = Nav::Going {
+            from: url("page"),
+            via: None,
+            asked: Some(String::new()),
+        };
+        let (click, loading) = (|u| Said::Click(url(u)), |u| Said::Loading(url(u)));
+        let settled = |u| Said::Settled(url(u));
+        let (none, wait) = (|| Then::Nothing, |u| Then::Wait(url(u)));
+        // name, state, event, next state, what it asks for
+        let table = [
+            ("click", Nav::Still, click("f.zip"), asked(), none()),
+            (
+                "another click",
+                Nav::Asked(url("x")),
+                click("f.zip"),
+                asked(),
+                none(),
+            ),
+            (
+                "click after empty",
+                empty("x"),
+                click("f.zip"),
+                asked(),
+                none(),
+            ),
+            (
+                "click while loading",
+                going(None, None),
+                click("f.zip"),
+                going(None, Some("f.zip")),
+                none(),
+            ),
+            (
+                "own load",
+                Nav::Still,
+                loading("page"),
+                going(None, None),
+                none(),
+            ),
+            (
+                "asked load",
+                asked(),
+                loading("page"),
+                going(None, Some("f.zip")),
+                none(),
+            ),
+            (
+                "load taking over",
+                empty("f.zip"),
+                loading("page"),
+                going(None, Some("f.zip")),
+                none(),
+            ),
+            (
+                "redirect",
+                going(None, None),
+                loading("r"),
+                going(Some("r"), None),
+                none(),
+            ),
+            (
+                "redirect back",
+                going(Some("r"), None),
+                loading("page"),
+                going(Some("r"), None),
+                none(),
+            ),
+            (
+                "refused link",
+                going(None, Some("f.zip")),
+                Said::Stopped,
+                empty("f.zip"),
+                wait("f.zip"),
+            ),
+            (
+                "refused redirect",
+                going(Some("r"), Some("f")),
+                Said::Stopped,
+                empty("r"),
+                wait("r"),
+            ),
+            // Asked with no link: the page's own address goes.
+            (
+                "refused button",
+                buttoned,
+                Said::Stopped,
+                empty("page"),
+                wait("page"),
+            ),
+            (
+                "refused unasked",
+                going(Some("r"), None),
+                Said::Stopped,
+                Nav::Still,
+                none(),
+            ),
+            (
+                "nothing followed",
+                empty("f"),
+                settled("f"),
+                Nav::Still,
+                Then::Open(url("f")),
+            ),
+            (
+                "an older wait",
+                empty("f"),
+                settled("x"),
+                empty("f"),
+                none(),
+            ),
+            (
+                "late wait, still",
+                Nav::Still,
+                settled("f"),
+                Nav::Still,
+                none(),
+            ),
+            ("late wait, asked", asked(), settled("f"), asked(), none()),
+            (
+                "late wait, going",
+                going(None, None),
+                settled("f"),
+                going(None, None),
+                none(),
+            ),
+            (
+                "arrived",
+                going(None, Some("f.zip")),
+                Said::Document,
+                Nav::Still,
+                none(),
+            ),
+            (
+                "failed",
+                going(None, Some("f.zip")),
+                Said::Failed,
+                Nav::Still,
+                none(),
+            ),
+            ("idle stop", Nav::Still, Said::Stopped, Nav::Still, none()),
+            ("asked stop", asked(), Said::Stopped, asked(), none()),
+            ("empty stop", empty("f"), Said::Stopped, empty("f"), none()),
+            (
+                "idle document",
+                Nav::Still,
+                Said::Document,
+                Nav::Still,
+                none(),
+            ),
+            (
+                "asked document",
+                asked(),
+                Said::Document,
+                Nav::Still,
+                none(),
+            ),
+            (
+                "empty document",
+                empty("f"),
+                Said::Document,
+                Nav::Still,
+                none(),
+            ),
+            ("idle failure", Nav::Still, Said::Failed, Nav::Still, none()),
+            ("asked failure", asked(), Said::Failed, Nav::Still, none()),
+            (
+                "empty failure",
+                empty("f"),
+                Said::Failed,
+                Nav::Still,
+                none(),
+            ),
+        ];
+        for (name, state, said, want, then) in table {
+            assert_eq!(state.next(said), (want, then), "{name}");
+        }
+    }
 
     #[test]
     fn a_page_turns_within_its_document() {
