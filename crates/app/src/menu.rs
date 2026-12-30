@@ -158,8 +158,9 @@ fn list<T: Clone + 'static>(
             None => (None, None, None),
         };
         match row {
+            // As tall as its words: a question may name a long command.
             Row::Head(words) => div()
-                .h(g(m.head))
+                .min_h(g(m.head))
                 .px(g(m.pad_x))
                 .flex()
                 .items_center()

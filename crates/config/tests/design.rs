@@ -425,8 +425,6 @@ fn the_program_of_a_process_and_its_parents() {
     }
 }
 
-/// Real command lines (from shell marks, `/proc/<pid>/cmdline`, Rex's `process` or a tab title) and the program each
-/// runs, seen through wrappers, runners, paths and versions.
 #[test]
 fn a_pane_is_busy_unless_its_own_shell_waits() {
     let programs = Design::defaults().unwrap().ui.programs;
@@ -444,6 +442,8 @@ fn a_pane_is_busy_unless_its_own_shell_waits() {
     }
 }
 
+/// Real command lines (from shell marks, `/proc/<pid>/cmdline`, Rex's `process` or a tab title) and the program each
+/// runs, seen through wrappers, runners, paths and versions.
 #[test]
 fn the_program_a_command_line_runs() {
     let design = Design::defaults().unwrap();

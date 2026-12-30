@@ -1074,7 +1074,8 @@ pub fn marks() -> &'static [Program] {
 pub struct Programs {
     /// The states a tab can show; add a row to show a new one.
     pub states: Vec<State>,
-    /// The programs we know; anything else wears the `shell`'s row, whose commands are the shells. A row with a `mark` wears it before any shipped one.
+    /// The programs we know; anything else wears the `shell`'s row, whose commands are the shells. A row with a `mark`
+    /// wears it before any shipped one.
     pub known: Vec<Program>,
     pub shell: Program,
     /// Whether programs wear the marks we ship; off, they wear our glyphs.
