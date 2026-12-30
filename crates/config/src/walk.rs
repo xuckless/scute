@@ -102,7 +102,10 @@ pub enum Part {
     Recommend,
     #[serde(rename = "@agents")]
     Agents,
-    /// Rex's server, and the button that stops it.
+    /// The rows that add `scee`'s line to a shell's startup file.
+    #[serde(rename = "@lines")]
+    Lines,
+    /// Rex: installing it, and whether it is here.
     #[serde(rename = "@rex")]
     Rex,
     /// `choices`.
@@ -185,12 +188,10 @@ pub struct Words {
     pub welcome: String,
     pub again: String,
     pub licences: String,
-    /// Rex's row: its name, how it is (`{}` sessions, or just the one), and its button.
-    pub rex: String,
+    /// Rex's server on its row: how it is (`{}` sessions, or just the one), and its button.
     pub running: String,
     pub session: String,
     pub stopped: String,
-    pub absent: String,
     pub stopping: String,
     pub stop: String,
     pub unstopped: String,
@@ -220,6 +221,8 @@ pub struct Settings {
     /// Shortcut groups, in order: (name, the actions in it). An action in none goes under `general`.
     pub groups: Vec<(String, Vec<String>)>,
     pub general: String,
+    /// The system's menu bar after the app's own menu: (name, its runs of actions, a line between each).
+    pub menu_bar: Vec<(String, Vec<Vec<String>>)>,
     /// Paths listed first in their fold, in this order (what a person looks for first).
     pub first: Vec<String>,
     /// What the first start offers, all of it off until turned on.

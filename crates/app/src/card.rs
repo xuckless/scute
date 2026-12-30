@@ -4,6 +4,8 @@
 //! over a full-screen program, never without the `Offers` global (the twin and tests don't install it), never when
 //! `shell.json` `offer` is off.
 
+pub mod rex;
+
 use crate::controls::{self, Dress};
 use crate::live::{self, Live};
 use crate::look::{Look, Screen, hsla};
@@ -15,6 +17,7 @@ use parallax::gpui::{
 };
 use parallax::icons::icon;
 use scute_config::{RowUi, ShellKit};
+use scute_kit::dotfile::{self, Line, Startup};
 use scute_kit::{self as kit, Answer};
 use std::collections::HashMap;
 use std::path::Path;
@@ -42,6 +45,9 @@ pub enum Job {
     /// One recommended tool, by its name in `shell.json` `tools`.
     Install(String),
     RemoveTool(String),
+    /// `scee`'s line into a shell's startup file, and out again.
+    AddLine(Startup),
+    RemoveLine(Startup),
 }
 
 /// What happens to the card.
@@ -202,6 +208,8 @@ fn work(job: Job, cx: &mut App) {
             Job::RemoveAgents => home().and_then(|h| kit::remove_agents(&h, &data)),
             Job::Install(name) => tool(name).and_then(|t| kit::install_tool(t, &data)),
             Job::RemoveTool(name) => tool(name).and_then(|t| kit::remove_tool(t, &data)),
+            Job::AddLine(startup) => startup.add(),
+            Job::RemoveLine(startup) => startup.remove(),
         }
         .map_err(|e| e.to_string())
     });
@@ -345,6 +353,8 @@ pub enum Cards<'a> {
     Tools(&'a [String]),
     /// The agents' row alone (the welcome's agents step).
     Agents,
+    /// A row for each shell's startup file that `scee`'s line can go in.
+    Lines,
 }
 
 /// Recommendations' rows, among the settings' own: each tool (or agents) with its name, state and its one button; then
@@ -430,7 +440,14 @@ pub fn recommendations(
             });
             line(SharedString::from(format!("rec-{id}")), glyph, name.into())
                 .tooltip(move |_, cx| tip(help.clone(), cx))
-                .child(div().flex_none().text_color(hsla(r.ink3)).child(state))
+                .child(
+                    div()
+                        .flex_initial()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(hsla(r.ink3))
+                        .child(state),
+                )
                 .children(press)
                 .into_any_element()
         });
@@ -462,7 +479,9 @@ pub fn recommendations(
                 ))
                 .into_any_element(),
         ],
-        (Card::Quiet, Cards::Tools(_) | Cards::Agents) => Vec::new(),
+        (Card::Quiet, Cards::Tools(_) | Cards::Agents | Cards::Lines) => Vec::new(),
+        // A job's news is told once, under the tools.
+        (Card::Working(_) | Card::Failed(_), Cards::Lines) => Vec::new(),
     };
     rows.chain(foot).collect()
 }
@@ -534,7 +553,58 @@ fn facts(shell: &ShellKit, data: &Path, cards: Cards) -> Vec<Facts> {
                 Some(act),
             )]
         }
+        Cards::Lines => lines(shell),
     }
+}
+
+/// A path as a person writes it, with `~` for their home.
+fn short(path: &Path) -> String {
+    let home = scute_config::store::home_dir();
+    match home.and_then(|h| path.strip_prefix(h).ok().map(Path::to_path_buf)) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
+/// The startup files' rows: what each has of `scee`'s line, and the one button that changes it.
+fn lines(shell: &ShellKit) -> Vec<Facts> {
+    let words = &shell.line;
+    let env = |k: &str| std::env::var(k).ok();
+    let scee = scute_config::store::program("scee").is_some();
+    dotfile::startups(&env)
+        .into_iter()
+        .map(|startup| {
+            let file = short(&startup.file);
+            let say = |text: &str| {
+                text.replace("{file}", &file)
+                    .replace("{line}", startup.line)
+            };
+            let press = |label: &str, main, job| Some((label.to_owned(), main, job));
+            let (state, act) = match startup.state() {
+                Ok(Line::Absent) if scee => (
+                    say(&words.adds),
+                    press(&words.add, true, Job::AddLine(startup.clone())),
+                ),
+                Ok(Line::Absent) => (words.missing.clone(), None),
+                Ok(Line::Ours) => (
+                    say(&words.added),
+                    press(&shell.card.remove, false, Job::RemoveLine(startup.clone())),
+                ),
+                Ok(Line::Theirs) => (say(&words.theirs), None),
+                Err(_) => (say(&words.broken), None),
+            };
+            let id = startup.kit.id();
+            let name = shell.names.get(id).cloned().unwrap_or_else(|| id.into());
+            (
+                format!("line-{id}"),
+                "terminal".to_owned(),
+                name,
+                words.help.clone(),
+                state,
+                act,
+            )
+        })
+        .collect()
 }
 
 /// One of the rows' buttons, as the settings' page or the welcome has them.

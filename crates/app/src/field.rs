@@ -13,6 +13,7 @@ use parallax::gpui::{
     Window, div, fill, point, px, relative, size,
 };
 use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation as _;
 
 /// What a field tells whoever holds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,9 +97,9 @@ pub struct Field {
     placeholder: SharedString,
     look: Look,
     pub ground: Ground,
-    /// The selection in bytes; the caret is its end, or its start when `reversed`.
-    sel: Range<usize>,
-    reversed: bool,
+    /// The selection, in bytes: from where it was begun to where the caret is (the same place when nothing is).
+    anchor: usize,
+    caret: usize,
     /// Text the input method is still composing.
     marked: Option<Range<usize>>,
     /// Earlier and undone states, (words, selection).
@@ -130,8 +131,8 @@ impl Field {
             placeholder: placeholder.to_owned().into(),
             look,
             ground: Ground::Well,
-            sel: text.len()..text.len(),
-            reversed: false,
+            anchor: text.len(),
+            caret: text.len(),
             marked: None,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -153,7 +154,7 @@ impl Field {
             return;
         }
         self.text = text.to_owned();
-        self.sel = text.len()..text.len();
+        self.pick(text.len()..text.len());
         self.marked = None;
         self.undo.clear();
         self.redo.clear();
@@ -163,8 +164,7 @@ impl Field {
 
     /// Every word picked, so the first letter typed takes their place.
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
-        self.sel = 0..self.text.len();
-        self.reversed = false;
+        self.pick(0..self.text.len());
         cx.notify()
     }
 
@@ -173,62 +173,20 @@ impl Field {
         cx.notify()
     }
 
-    fn caret(&self) -> usize {
-        if self.reversed {
-            self.sel.start
-        } else {
-            self.sel.end
-        }
+    /// The selection, start first.
+    fn sel(&self) -> Range<usize> {
+        self.anchor.min(self.caret)..self.anchor.max(self.caret)
     }
 
-    /// Where a move of `step` from `at` lands, backwards or on.
-    fn reach(&self, at: usize, step: Step, back: bool) -> usize {
-        let t = &self.text;
-        let char_back = |i: usize| t[..i].char_indices().next_back().map_or(0, |(j, _)| j);
-        let char_on = |i: usize| t[i..].chars().next().map_or(i, |c| i + c.len_utf8());
-        match (step, back) {
-            (Step::Char, true) => char_back(at),
-            (Step::Char, false) => char_on(at),
-            (Step::Line, true) => 0,
-            (Step::Line, false) => t.len(),
-            // A word: skip the spaces and marks, then the letters.
-            (Step::Word, true) => {
-                let mut i = at;
-                while i > 0 && !word_char(&t[char_back(i)..i]) {
-                    i = char_back(i);
-                }
-                while i > 0 && word_char(&t[char_back(i)..i]) {
-                    i = char_back(i);
-                }
-                i
-            }
-            (Step::Word, false) => {
-                let mut i = at;
-                while i < t.len() && !word_char(&t[i..char_on(i)]) {
-                    i = char_on(i);
-                }
-                while i < t.len() && word_char(&t[i..char_on(i)]) {
-                    i = char_on(i);
-                }
-                i
-            }
-        }
+    /// Selects `range`, the caret at its end.
+    fn pick(&mut self, range: Range<usize>) {
+        (self.anchor, self.caret) = (range.start, range.end);
     }
 
     fn go(&mut self, to: usize, extend: bool, window: &Window, cx: &mut Context<Self>) {
-        if extend {
-            if self.reversed {
-                self.sel.start = to
-            } else {
-                self.sel.end = to
-            }
-            if self.sel.end < self.sel.start {
-                self.reversed = !self.reversed;
-                self.sel = self.sel.end..self.sel.start;
-            }
-        } else {
-            self.sel = to..to;
-            self.reversed = false;
+        self.caret = to;
+        if !extend {
+            self.anchor = to;
         }
         self.typing = false;
         window.notify_text_selection_changed(&self.focus);
@@ -239,14 +197,13 @@ impl Field {
     fn put(&mut self, range: Range<usize>, new: &str, window: &Window, cx: &mut Context<Self>) {
         let typing = range.is_empty() && !new.is_empty() && !new.contains(' ');
         if !(typing && self.typing) {
-            self.undo.push((self.text.clone(), self.sel.clone()));
+            self.undo.push((self.text.clone(), self.sel()));
             self.redo.clear();
         }
         self.typing = typing;
         self.text.replace_range(range.clone(), new);
         let at = range.start + new.len();
-        self.sel = at..at;
-        self.reversed = false;
+        self.pick(at..at);
         self.marked = None;
         window.notify_text_input_changed(&self.focus);
         cx.emit(FieldEvent::Change);
@@ -262,9 +219,9 @@ impl Field {
         let Some((text, sel)) = from.pop() else {
             return;
         };
-        to.push((std::mem::replace(&mut self.text, text), self.sel.clone()));
-        self.sel = sel;
-        self.reversed = false;
+        let now = self.anchor.min(self.caret)..self.anchor.max(self.caret);
+        to.push((std::mem::replace(&mut self.text, text), now));
+        self.pick(sel);
         self.typing = false;
         // What was being composed was over the old text.
         self.marked = None;
@@ -289,32 +246,25 @@ impl Field {
             (_, true) => Step::Line,
             _ => Step::Char,
         };
-        let caret = self.caret();
-        let picked = self.text[self.sel.clone()].to_owned();
+        let (caret, sel) = (self.caret, self.sel());
+        let picked = self.text[sel.clone()].to_owned();
+        let reach = |step, back| reach(&self.text, caret, step, back);
         match act {
-            Do::Back | Do::On if !m.shift && !self.sel.is_empty() => {
+            Do::Back | Do::On if !m.shift && !sel.is_empty() => {
                 let to = if matches!(act, Do::Back) {
-                    self.sel.start
+                    sel.start
                 } else {
-                    self.sel.end
+                    sel.end
                 };
                 self.go(to, false, window, cx)
             }
-            Do::Back => self.go(self.reach(caret, step, true), m.shift, window, cx),
-            Do::On => self.go(self.reach(caret, step, false), m.shift, window, cx),
+            Do::Back => self.go(reach(step, true), m.shift, window, cx),
+            Do::On => self.go(reach(step, false), m.shift, window, cx),
             Do::Home => self.go(0, m.shift, window, cx),
             Do::End => self.go(self.text.len(), m.shift, window, cx),
-            Do::DelBack | Do::DelOn if !self.sel.is_empty() => {
-                self.put(self.sel.clone(), "", window, cx)
-            }
-            Do::DelBack => {
-                let from = self.reach(caret, step, true);
-                self.put(from..caret, "", window, cx)
-            }
-            Do::DelOn => {
-                let to = self.reach(caret, step, false);
-                self.put(caret..to, "", window, cx)
-            }
+            Do::DelBack | Do::DelOn if !sel.is_empty() => self.put(sel, "", window, cx),
+            Do::DelBack => self.put(reach(step, true)..caret, "", window, cx),
+            Do::DelOn => self.put(caret..reach(step, false), "", window, cx),
             Do::All => {
                 self.go(0, false, window, cx);
                 self.go(self.text.len(), true, window, cx)
@@ -323,7 +273,7 @@ impl Field {
             Do::Copy => crate::toast::copy(cx, ClipboardItem::new_string(picked)),
             Do::Cut => {
                 crate::toast::copy(cx, ClipboardItem::new_string(picked));
-                self.put(self.sel.clone(), "", window, cx)
+                self.put(sel, "", window, cx)
             }
             Do::Paste => {
                 if let Some(t) = cx
@@ -331,7 +281,7 @@ impl Field {
                     .and_then(|c| c.text())
                 {
                     self.typing = false;
-                    self.put(self.sel.clone(), &t.replace(['\n', '\r'], " "), window, cx);
+                    self.put(sel, &t.replace(['\n', '\r'], " "), window, cx);
                     // `put` takes a pasted word for typing, which the next letter would join.
                     self.typing = false;
                 }
@@ -350,9 +300,10 @@ impl Field {
                 // The line is as last painted: of other text, its index may be past this one's end or inside a
                 // letter.
                 let i = line.closest_index_for_x(at.x - b.left() + self.scroll);
-                (0..=i.min(self.text.len()))
-                    .rev()
-                    .find(|i| self.text.is_char_boundary(*i))
+                (self.text.grapheme_indices(true).map(|(at, _)| at))
+                    .chain([self.text.len()])
+                    .take_while(|at| *at <= i)
+                    .last()
                     .unwrap_or(0)
             }
             _ => 0,
@@ -368,9 +319,10 @@ impl Field {
                 self.go(at, ev.modifiers.shift, window, cx)
             }
             2 => {
-                let from = self.reach(self.reach(at, Step::Word, false), Step::Word, true);
+                let end = reach(&self.text, at, Step::Word, false);
+                let from = reach(&self.text, end, Step::Word, true);
                 self.go(from, false, window, cx);
-                let to = self.reach(from, Step::Word, false);
+                let to = reach(&self.text, from, Step::Word, false);
                 self.go(to, true, window, cx)
             }
             _ => {
@@ -406,9 +358,43 @@ impl Field {
     }
 }
 
-/// A letter or digit, or a mark inside a word (`_`).
+/// A letter or digit, or a mark inside a word (`_`), with whatever is joined to it.
 fn word_char(s: &str) -> bool {
-    s.chars().all(|c| c.is_alphanumeric() || c == '_')
+    s.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+}
+
+/// Where a move of `step` from `at` in `t` lands, backwards or on: a `Char` is what reads as one (an accented letter,
+/// a joined emoji).
+fn reach(t: &str, at: usize, step: Step, back: bool) -> usize {
+    let char_back = |i: usize| i - t[..i].graphemes(true).next_back().map_or(0, str::len);
+    let char_on = |i: usize| i + t[i..].graphemes(true).next().map_or(0, str::len);
+    match (step, back) {
+        (Step::Char, true) => char_back(at),
+        (Step::Char, false) => char_on(at),
+        (Step::Line, true) => 0,
+        (Step::Line, false) => t.len(),
+        // A word: skip the spaces and marks, then the letters.
+        (Step::Word, true) => {
+            let mut i = at;
+            while i > 0 && !word_char(&t[char_back(i)..i]) {
+                i = char_back(i);
+            }
+            while i > 0 && word_char(&t[char_back(i)..i]) {
+                i = char_back(i);
+            }
+            i
+        }
+        (Step::Word, false) => {
+            let mut i = at;
+            while i < t.len() && !word_char(&t[i..char_on(i)]) {
+                i = char_on(i);
+            }
+            while i < t.len() && word_char(&t[i..char_on(i)]) {
+                i = char_on(i);
+            }
+            i
+        }
+    }
 }
 
 impl EntityInputHandler for Field {
@@ -431,8 +417,8 @@ impl EntityInputHandler for Field {
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
         Some(UTF16Selection {
-            range: self.range_to(&self.sel),
-            reversed: self.reversed,
+            range: self.range_to(&self.sel()),
+            reversed: self.caret < self.anchor,
         })
     }
 
@@ -442,8 +428,7 @@ impl EntityInputHandler for Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.sel = self.range_from(&range);
-        self.reversed = false;
+        self.pick(self.range_from(&range));
         window.notify_text_selection_changed(&self.focus);
         cx.notify()
     }
@@ -472,7 +457,7 @@ impl EntityInputHandler for Field {
         let r = range
             .map(|r| self.range_from(&r))
             .or(self.marked.clone())
-            .unwrap_or(self.sel.clone());
+            .unwrap_or_else(|| self.sel());
         self.put(r, new, window, cx)
     }
 
@@ -487,15 +472,15 @@ impl EntityInputHandler for Field {
         let r = range
             .map(|r| self.range_from(&r))
             .or(self.marked.clone())
-            .unwrap_or(self.sel.clone());
+            .unwrap_or_else(|| self.sel());
         self.text.replace_range(r.clone(), new);
         self.marked = (!new.is_empty()).then(|| r.start..r.start + new.len());
         let start = self.to_utf16(r.start);
         let len = new.encode_utf16().count();
-        self.sel = new_sel
+        let picked = new_sel
             .map(|s| self.range_from(&(start + s.start.min(len)..start + s.end.min(len))))
             .unwrap_or(r.start + new.len()..r.start + new.len());
-        self.reversed = false;
+        self.pick(picked);
         window.notify_text_input_changed(&self.focus);
         cx.notify()
     }
@@ -613,7 +598,7 @@ impl Element for Words {
         let caret = if f.text.is_empty() {
             px(0.)
         } else {
-            line.x_for_index(f.caret())
+            line.x_for_index(f.caret)
         };
         let room = bounds.size.width;
         let scroll = f
@@ -645,7 +630,7 @@ impl Element for Words {
         };
         let f = self.0.read(cx);
         let focus = f.focus.clone();
-        let (sel, caret, scroll, empty) = (f.sel.clone(), f.caret(), f.scroll, f.text.is_empty());
+        let (sel, caret, scroll, empty) = (f.sel(), f.caret, f.scroll, f.text.is_empty());
         let r = f.look.roles.clone();
         // One icon unit wide: a whole number of device pixels.
         let unit = f.look.unit();
@@ -729,5 +714,29 @@ impl Render for Field {
                 cx.listener(|f, _, _, _| f.selecting = false),
             )
             .child(Words(cx.entity()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_move_takes_what_reads_as_one() {
+        // e + acute, a family of three joined, two flags.
+        let t = "ae\u{301} \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{1F1E8}\u{1F1E6}\u{1F1EB}\u{1F1F7}";
+        let (family, flag) = (5, 23);
+        let rows = [
+            ("on over an accent", 1, Step::Char, false, 4),
+            ("back over an accent", 4, Step::Char, true, 1),
+            ("on over a family", family, Step::Char, false, flag),
+            ("back over a flag", t.len(), Step::Char, true, t.len() - 8),
+            ("a word keeps its accent", t.len(), Step::Word, true, 0),
+            ("on at the end", t.len(), Step::Char, false, t.len()),
+            ("back at the start", 0, Step::Char, true, 0),
+        ];
+        for (row, at, step, back, to) in rows {
+            assert_eq!(reach(t, at, step, back), to, "{row}");
+        }
     }
 }

@@ -65,6 +65,8 @@ struct Fake {
     plugin: Option<Plugin>,
     /// The process id of its block's shell.
     shell: Option<u32>,
+    /// Its block's stream stays open, as a shell that runs on.
+    running: bool,
 }
 
 /// How far a plugin's block (made by `PLUGIN`) is a terminal.
@@ -249,6 +251,10 @@ async fn data(mut ws: WebSocketStream<UnixStream>, seen: Arc<Mutex<Seen>>, fake:
                 reason: "data provider unavailable".into(),
             }))
             .await;
+        return;
+    }
+    if fake.running {
+        while let Some(Ok(_)) = ws.next().await {}
         return;
     }
     if hs[0] == 0x01 {
@@ -518,6 +524,47 @@ fn typing_waits_for_rex_and_is_never_sent_twice() {
         requests(&seen, "com.superlogical.terminal.write", 0).len(),
         2
     );
+    let _ = std::fs::remove_file(path);
+}
+
+/// What happens while Rex is away is made when it is back: a wipe or a change is kept, a claim asked meanwhile is
+/// taken, and a client Rex started afresh asks for its blocks again without taking them from anyone.
+#[test]
+fn what_is_done_while_rex_is_away_is_done_when_it_is_back() {
+    let path = socket("away");
+    let seen = serve(
+        path.clone(),
+        Fake {
+            drop_on: Some("client.keymap"),
+            fresh: true,
+            slow_welcome: Duration::from_millis(400),
+            running: true,
+            ..Fake::default()
+        },
+    );
+    let backend = Backend::Rex {
+        socket: path.clone(),
+        label: "lane-rex-fake".into(),
+        on: On::Focused,
+        tuning: tuning(),
+    };
+    let pane = open(&backend, 80, 24).expect("pane");
+    let remote = pane.remote.clone().expect("remote");
+    let link = remote.link.clone();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    assert!(rt.block_on(link.declare(&[("split", "Split")])).is_err());
+    remote.wipe("clear");
+    pane.input.send_blocking(Input::Claim).expect("input");
+    let wipes = requests(&seen, "com.superlogical.terminal.clear", 1);
+    assert_eq!(wipes[0]["payload"]["block_id"], "block:1");
+    // The first is the pane's opening; after the reconnect one asks (afresh) and one takes (the claim).
+    let claims = requests(&seen, "session.own_block", 3);
+    let modes: Vec<&Value> = claims.iter().map(|c| &c["payload"]["mode"]).collect();
+    assert!(modes[1..].contains(&&json!("request")), "{modes:?}");
+    assert!(modes[1..].contains(&&json!("take")), "{modes:?}");
     let _ = std::fs::remove_file(path);
 }
 

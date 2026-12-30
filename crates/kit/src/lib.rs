@@ -1,10 +1,12 @@
 //! The shell kit: what a host already has (shell, prompt, plugin manager), Starship and Sheldon installed into
 //! Scute's own data folder on one click, and one-click agent setup. Nothing here edits a dotfile of the person's:
 //! the shells Scute starts find the kit through `STARSHIP_CONFIG` and `SHELDON_CONFIG_DIR` (see `scute-session`
-//! `local`), and every change is undone by removing what was added.
+//! `local`), and every change is undone by removing what was added. The one exception is [`dotfile`], on the
+//! person's press.
 
 use scute_config::store::{
-    KIT_BIN as BIN, KIT_DIR as KIT, KIT_ENV, KIT_ON as ON, PROMPT_FILE, write_atomic,
+    KIT_BIN as BIN, KIT_DIR as KIT, KIT_ENV, KIT_ON as ON, PROMPT_FILE, USER_BINS, program,
+    write_atomic,
 };
 use scute_config::{Roles, ShellKit, Tool, tool_name_ok};
 use serde_json::{Map, Value, json};
@@ -65,16 +67,6 @@ const SIGNS: &[(Kit, &str, &[&str], &[&str], &[&str])] = &[
     ),
 ];
 const SHELLS: usize = 4;
-
-/// Where people's own programs are besides the app's PATH, under home (or absolute): an app started from the
-/// launcher has the session's PATH, without what a shell's startup files add, so their Starship looked missing.
-const USER_BINS: &[&str] = &[
-    ".local/bin",
-    "bin",
-    ".cargo/bin",
-    "/opt/homebrew/bin",
-    "/usr/local/bin",
-];
 
 /// A file in `SIGNS` that starts so is in the config folder: `$XDG_CONFIG_HOME`, else `~/.config`. Starship only
 /// ever reads `~/.config`, so its row names that.
@@ -222,6 +214,8 @@ const STARSHIP: &str = "starship";
 /// How long the first fetch of the plugins may take (a slow link, a stalled one); then it is told as failed.
 const FETCH_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 pub use scute_config::store::{data_dir, state_dir};
+pub mod dotfile;
+pub mod rex;
 pub mod update;
 const OFF: &str = "off";
 const DOWNLOADS: &str = "downloads";
@@ -524,7 +518,7 @@ pub fn have(tool: &Tool, data: &Path) -> Have {
     }
     let bin = data.join(KIT).join(BIN);
     let ours = bin.join(exe(tool));
-    match (ours.exists(), which(&exe(tool))) {
+    match (ours.exists(), program(&tool.name)) {
         (true, _) => Have::Ours {
             version: std::fs::read_to_string(bin.join(format!("{}{VERSION}", tool.name)))
                 .unwrap_or_default()
@@ -773,7 +767,7 @@ const EVENTS: &[&str] = &[
 
 /// The files "Set up agents" changes, shown before it runs: (what, where).
 pub fn agents_plan(home: &Path, data: &Path) -> Vec<(String, PathBuf)> {
-    let rex = which("rex").map(|r| {
+    let rex = program("rex").map(|r| {
         (
             format!("Rex's own skill and hook ({} skill setup)", r.display()),
             home.join(".claude"),
@@ -796,31 +790,6 @@ pub fn agents_plan(home: &Path, data: &Path) -> Vec<(String, PathBuf)> {
     .into_iter()
     .chain(rex)
     .collect()
-}
-
-/// A program on PATH: an executable file, as a shell would resolve it (a data file named
-/// `starship` on PATH is not their Starship).
-fn which(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    std::env::split_paths(&path)
-        .chain(
-            home.iter()
-                .flat_map(|h| USER_BINS.iter().map(|d| h.join(d))),
-        )
-        .map(|d| d.join(name))
-        .find(|p| {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                p.metadata()
-                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-            }
-            #[cfg(not(unix))]
-            {
-                p.is_file()
-            }
-        })
 }
 
 /// `settings` with our hook added to every event, leaving what is there alone; adding twice changes nothing.
@@ -937,7 +906,7 @@ pub fn setup_agents(home: &Path, data: &Path) -> std::io::Result<()> {
     let skill = home.join(CLAUDE_SKILL);
     write_atomic(&skill.join("SKILL.md"), SKILL.as_bytes()).inspect_err(|_| undo())?;
     // Rex's part last: nothing of ours can fail after it and leave it set up behind a failed run.
-    if let Some(rex) = which("rex") {
+    if let Some(rex) = program("rex") {
         let mut cmd = Command::new(rex);
         cmd.args(["skill", "setup"]);
         let (done, _, _) = run_timed(&mut cmd, std::time::Duration::from_secs(120))?;
@@ -950,7 +919,7 @@ pub fn setup_agents(home: &Path, data: &Path) -> std::io::Result<()> {
 
 /// Undoes `setup_agents`, Rex's part included.
 pub fn remove_agents(home: &Path, data: &Path) -> std::io::Result<()> {
-    if let Some(rex) = which("rex") {
+    if let Some(rex) = program("rex") {
         let mut cmd = Command::new(rex);
         cmd.args(["skill", "remove"]);
         let (done, _, _) = run_timed(&mut cmd, std::time::Duration::from_secs(120))?;

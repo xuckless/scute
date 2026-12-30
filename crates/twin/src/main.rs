@@ -227,12 +227,12 @@ impl Render for Sheet {
             .flex()
             .flex_wrap()
             .gap(px(10.))
-            .children(all.enumerate().map(|(i, p)| {
+            .children(all.map(|p| {
                 div()
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .child(tile(look, &p.name, None, None, ("ping", i)))
+                    .child(tile(look, &p.name, None, None, None))
                     .child(sign(look, &glyph(programs, &p.name), hsla(look.roles.ink2)))
             }))
     }

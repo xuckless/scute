@@ -930,6 +930,31 @@ fn an_erased_main_screen_is_told() {
         let erased = t.feed(bytes).iter().any(|s| s.kind == Kind::Erased);
         assert_eq!((erased, t.on_screen(&a)), (*told, *on), "{what}");
     }
+    // Output after the erase, in the same piece, moves the erased row into the history: the signal still says
+    // where the screen was.
+    let mut t = Term::new(10, 4, 100, Replies::Drop).unwrap();
+    t.feed(b"a\r\nb");
+    let a = t.anchor(1, 0).unwrap();
+    let signals = t.feed(b"\x1b[H\x1b[2J1\r\n2\r\n3\r\n4\r\n5\r\n6");
+    let top = signals.iter().find(|s| s.kind == Kind::Erased).unwrap().row;
+    assert!(!t.on_screen(&a));
+    assert!(t.row_of(&a).unwrap().0 >= i64::from(top));
+}
+
+#[test]
+fn a_command_starts_above_its_wraps() {
+    // (what, bytes on a 6-column screen, the row the command ends on, the row it begins on).
+    let rows: &[(&str, &[u8], u32, u32)] = &[
+        ("one row", b"$ ls\r\nx", 0, 0),
+        ("soft wrapped", b"a\r\n$ scee long.png", 3, 1),
+        ("carried on", b"a\r\n$ a \\\r\n> b \\\r\n> c", 3, 1),
+        ("after a full line of its own", b"abc\r\nls", 1, 1),
+    ];
+    for (what, bytes, end, start) in rows {
+        let mut t = Term::new(6, 8, 100, Replies::Drop).unwrap();
+        t.feed(bytes);
+        assert_eq!(t.command_start(*end), *start, "{what}");
+    }
 }
 
 #[test]

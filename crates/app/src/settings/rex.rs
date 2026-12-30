@@ -1,11 +1,9 @@
 //! Rex's row on the shell page: how this machine's server is, and the button that stops it.
 
 use super::Settings;
-use crate::controls::{self, Act, act};
+use crate::controls::{Act, act};
 use crate::look::hsla;
-use parallax::gpui::{
-    AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, div, px,
-};
+use parallax::gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
 use scute_session::{Server, rex_server, stop_rex};
 
 /// What the pane knows of the server. Every change goes through `Rex::next`.
@@ -90,14 +88,17 @@ impl Settings {
         .detach();
     }
 
-    /// Rex, a dot, how it is, and Stop while it runs.
-    pub(super) fn rex_row(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (look, ui, words) = (&self.look, self.row_ui(), &self.meta.words);
+    /// What Rex's row says once Rex is here: a dot, how the server is, and Stop while it runs. None until heard.
+    pub(super) fn rex_server(&self, cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {
+        let (look, words) = (&self.look, &self.meta.words);
         let r = &look.roles;
         let (state, colour, running) = match self.rex {
-            Rex::Unread => (String::new(), r.ink3, false),
-            Rex::Known(Server::Missing) => (words.absent.clone(), r.ink3, false),
-            Rex::Known(Server::Stopped) => (words.stopped.clone(), r.ink3, false),
+            Rex::Unread | Rex::Known(Server::Missing) | Rex::Refused(Server::Missing) => {
+                return None;
+            }
+            Rex::Known(Server::Stopped) | Rex::Refused(Server::Stopped) => {
+                (words.stopped.clone(), r.ink3, false)
+            }
             Rex::Known(Server::Running { sessions: 1 }) => (words.session.clone(), r.green, true),
             Rex::Known(Server::Running { sessions }) => {
                 let said = words.running.replace("{}", &sessions.to_string());
@@ -105,32 +106,23 @@ impl Settings {
             }
             Rex::Stopping => (words.stopping.clone(), r.ink3, false),
             Rex::Refused(Server::Running { .. }) => (words.unstopped.clone(), r.red, true),
-            Rex::Refused(Server::Missing) => (words.absent.clone(), r.ink3, false),
-            Rex::Refused(Server::Stopped) => (words.stopped.clone(), r.ink3, false),
         };
         let stop = running.then(|| {
             let press = cx.listener(|s, _, _, cx| s.rex_go(Ask::Press, cx));
             let label = (None, words.stop.clone());
-            act("rex-stop", look, label, Act::Plain, press)
+            act("rex-stop", look, label, Act::Plain, press).into_any_element()
         });
         let dot = px(look.ui.tabs.dot);
-        controls::line(SharedString::from("rex-row"), look, &ui)
-            .child(
-                div()
-                    .flex_none()
-                    .w(look.g(ui.name))
-                    .child(words.rex.clone()),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .size(dot)
-                    .rounded(dot / 2.)
-                    .bg(hsla(colour)),
-            )
-            .child(div().flex_none().child(state))
-            .children(stop)
-            .into_any_element()
+        let dot = div()
+            .flex_none()
+            .size(dot)
+            .rounded(dot / 2.)
+            .bg(hsla(colour));
+        let said = [
+            dot.into_any_element(),
+            div().flex_none().child(state).into_any_element(),
+        ];
+        Some(said.into_iter().chain(stop).collect())
     }
 }
 

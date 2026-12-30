@@ -1,0 +1,8 @@
+# Short links. Release files carry the version in their name, so the per-system links go to the latest release's page:
+# nothing here needs touching when a release is out.
+/install.sh https://github.com/xuckless/scute/releases/latest/download/install.sh 302
+/install.ps1 https://github.com/xuckless/scute/releases/latest/download/install.ps1 302
+/download https://github.com/xuckless/scute/releases/latest 302
+/mac https://github.com/xuckless/scute/releases/latest 302
+/linux https://github.com/xuckless/scute/releases/latest 302
+/windows https://github.com/xuckless/scute/releases/latest 302

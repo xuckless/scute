@@ -496,10 +496,11 @@ pub enum Delivery {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Wire {
     Live,
-    /// Rex is away: typing waits here, and the newest size.
+    /// Rex is away: typing waits here, the newest size, and whether the block is to be claimed again.
     Down {
         queue: Vec<u8>,
         size: Option<Value>,
+        claim: bool,
         since: Instant,
     },
     /// Writes go out one at a time; the front one is in flight until it is answered.
@@ -514,6 +515,10 @@ pub enum Event {
     /// Everything typed since the last event, in order.
     Bytes(Vec<u8>),
     Resize(Value),
+    /// The window is in front: the block is to be ours.
+    Claim,
+    /// Whether the `Act::Claim` made last was sent.
+    Claimed(bool),
     /// The control connection is up (again).
     Linked,
     /// The control connection is given up.
@@ -529,6 +534,7 @@ pub enum Event {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
     Idle,
+    Claim,
     Write(String),
     Resize(Value),
 }
@@ -544,21 +550,24 @@ impl Wire {
 
     /// The next state, what to do now, and how many bytes of typing were lost on the way.
     pub fn on(self, event: Event, now: Instant) -> (Wire, Act, usize) {
+        let down = |queue, size, claim| Wire::Down {
+            queue,
+            size,
+            claim,
+            since: now,
+        };
         match (self, event) {
             (Wire::Live, Event::Bytes(b)) => Self::send(chunk_text(&b), None),
             (Wire::Live, Event::Resize(v)) => (Wire::Live, Act::Resize(v), 0),
-            (Wire::Live, Event::Resized(Delivery::Refused, v)) => (
-                Wire::Down {
-                    queue: Vec::new(),
-                    size: Some(v),
-                    since: now,
-                },
-                Act::Idle,
-                0,
-            ),
+            (Wire::Live, Event::Resized(Delivery::Refused, v)) => {
+                (down(Vec::new(), Some(v), false), Act::Idle, 0)
+            }
+            (Wire::Live, Event::Claim) => (Wire::Live, Act::Claim, 0),
+            (Wire::Live, Event::Claimed(false)) => (down(Vec::new(), None, true), Act::Idle, 0),
             (
                 Wire::Live,
-                Event::Linked
+                Event::Claimed(true)
+                | Event::Linked
                 | Event::Gone
                 | Event::Tick
                 | Event::Wrote(_)
@@ -569,6 +578,7 @@ impl Wire {
                 Wire::Down {
                     mut queue,
                     size,
+                    claim,
                     since,
                 },
                 Event::Bytes(b),
@@ -579,42 +589,97 @@ impl Wire {
                     take -= 1;
                 }
                 queue.extend_from_slice(&b[..take]);
-                (Wire::Down { queue, size, since }, Act::Idle, b.len() - take)
+                let held = Wire::Down {
+                    queue,
+                    size,
+                    claim,
+                    since,
+                };
+                (held, Act::Idle, b.len() - take)
             }
-            (Wire::Down { queue, since, .. }, Event::Resize(v)) => (
+            (
+                Wire::Down {
+                    queue,
+                    claim,
+                    since,
+                    ..
+                },
+                Event::Resize(v),
+            ) => (
                 Wire::Down {
                     queue,
                     size: Some(v),
+                    claim,
                     since,
                 },
                 Act::Idle,
                 0,
             ),
-            (Wire::Down { queue, size, .. }, Event::Linked) => Self::send(chunk_text(&queue), size),
-            (Wire::Down { queue, size, .. }, Event::Gone) => (
+            (
                 Wire::Down {
-                    queue: Vec::new(),
+                    queue, size, since, ..
+                },
+                Event::Claim | Event::Claimed(false),
+            ) => (
+                Wire::Down {
+                    queue,
                     size,
-                    since: now,
+                    claim: true,
+                    since,
                 },
                 Act::Idle,
-                queue.len(),
+                0,
             ),
-            (Wire::Down { queue, size, since }, Event::Tick)
-                if now.duration_since(since) >= HOLD_AGE =>
-            {
-                (
-                    Wire::Down {
-                        queue: Vec::new(),
-                        size,
-                        since: now,
-                    },
-                    Act::Idle,
-                    queue.len(),
-                )
+            // The claim goes first, so what follows is ours; its answer brings the rest.
+            (
+                Wire::Down {
+                    queue,
+                    size,
+                    claim: true,
+                    since,
+                },
+                Event::Linked,
+            ) => (
+                Wire::Down {
+                    queue,
+                    size,
+                    claim: false,
+                    since,
+                },
+                Act::Claim,
+                0,
+            ),
+            (
+                Wire::Down {
+                    queue,
+                    size,
+                    claim: false,
+                    ..
+                },
+                Event::Linked,
+            )
+            | (Wire::Down { queue, size, .. }, Event::Claimed(true)) => {
+                Self::send(chunk_text(&queue), size)
             }
-            (down @ Wire::Down { .. }, Event::Tick | Event::Wrote(_) | Event::Resized(..)) => {
-                (down, Act::Idle, 0)
+            (
+                Wire::Down {
+                    queue, size, claim, ..
+                },
+                Event::Gone,
+            ) => (down(Vec::new(), size, claim), Act::Idle, queue.len()),
+            (
+                Wire::Down {
+                    queue,
+                    size,
+                    claim,
+                    since,
+                },
+                Event::Tick,
+            ) if now.duration_since(since) >= HOLD_AGE => {
+                (down(Vec::new(), size, claim), Act::Idle, queue.len())
+            }
+            (held @ Wire::Down { .. }, Event::Tick | Event::Wrote(_) | Event::Resized(..)) => {
+                (held, Act::Idle, 0)
             }
 
             (Wire::Flushing { mut chunks, size }, Event::Bytes(b)) => {
@@ -629,9 +694,10 @@ impl Wire {
                 Act::Idle,
                 0,
             ),
+            (flushing @ Wire::Flushing { .. }, Event::Claim) => (flushing, Act::Claim, 0),
             (
                 flushing @ Wire::Flushing { .. },
-                Event::Linked | Event::Tick | Event::Resized(..),
+                Event::Claimed(_) | Event::Linked | Event::Tick | Event::Resized(..),
             ) => (flushing, Act::Idle, 0),
             (Wire::Flushing { chunks, .. }, Event::Gone) => {
                 (Wire::Live, Act::Idle, chunks.iter().map(String::len).sum())
@@ -641,15 +707,10 @@ impl Wire {
                 Self::send(chunks, size)
             }
             // Not sent: all that is left waits for Rex, in order.
-            (Wire::Flushing { chunks, size }, Event::Wrote(Delivery::Refused)) => (
-                Wire::Down {
-                    queue: chunks.into_iter().flat_map(String::into_bytes).collect(),
-                    size,
-                    since: now,
-                },
-                Act::Idle,
-                0,
-            ),
+            (Wire::Flushing { chunks, size }, Event::Wrote(Delivery::Refused)) => {
+                let queue = chunks.into_iter().flat_map(String::into_bytes).collect();
+                (down(queue, size, false), Act::Idle, 0)
+            }
             // Rex may have run it: the rest is dropped with it, so no middle is skipped.
             (Wire::Flushing { chunks, size }, Event::Wrote(Delivery::Lost)) => {
                 let (wire, act, _) = Self::send(VecDeque::new(), size);
@@ -975,6 +1036,13 @@ mod tests {
         let down = |queue: &[u8], size: Option<Value>| Wire::Down {
             queue: queue.to_vec(),
             size,
+            claim: false,
+            since: t0,
+        };
+        let owed = |queue: &[u8], size: Option<Value>| Wire::Down {
+            queue: queue.to_vec(),
+            size,
+            claim: true,
             since: t0,
         };
         let full = vec![b'x'; HOLD_BYTES];
@@ -1143,6 +1211,7 @@ mod tests {
                 Wire::Down {
                     queue: vec![],
                     size: Some(size()),
+                    claim: false,
                     since: aged,
                 },
                 Act::Idle,
@@ -1165,6 +1234,7 @@ mod tests {
                 Wire::Down {
                     queue: vec![],
                     size: None,
+                    claim: false,
                     since: aged,
                 },
                 Act::Idle,
@@ -1277,6 +1347,7 @@ mod tests {
                 Wire::Down {
                     queue: b"abc".to_vec(),
                     size: Some(size()),
+                    claim: false,
                     since: aged,
                 },
                 Act::Idle,
@@ -1299,6 +1370,87 @@ mod tests {
                 Wire::Live,
                 Act::Resize(size()),
                 2,
+            ),
+            (
+                "live+claim",
+                Wire::Live,
+                Event::Claim,
+                t0,
+                Wire::Live,
+                Act::Claim,
+                0,
+            ),
+            (
+                "live+claim sent",
+                Wire::Live,
+                Event::Claimed(true),
+                t0,
+                Wire::Live,
+                Act::Idle,
+                0,
+            ),
+            (
+                "live+claim refused",
+                Wire::Live,
+                Event::Claimed(false),
+                t0,
+                owed(b"", None),
+                Act::Idle,
+                0,
+            ),
+            (
+                "down+claim is owed",
+                down(b"a", None),
+                Event::Claim,
+                t0,
+                owed(b"a", None),
+                Act::Idle,
+                0,
+            ),
+            (
+                "down+claim refused",
+                down(b"a", None),
+                Event::Claimed(false),
+                t0,
+                owed(b"a", None),
+                Act::Idle,
+                0,
+            ),
+            (
+                "down+linked, the claim goes first",
+                owed(b"a", Some(size())),
+                Event::Linked,
+                t0,
+                down(b"a", Some(size())),
+                Act::Claim,
+                0,
+            ),
+            (
+                "down+claim sent, then what was held",
+                down(b"a", Some(size())),
+                Event::Claimed(true),
+                t0,
+                flushing(&["a"], Some(size())),
+                write("a"),
+                0,
+            ),
+            (
+                "flushing+claim",
+                flushing(&["a"], None),
+                Event::Claim,
+                t0,
+                flushing(&["a"], None),
+                Act::Claim,
+                0,
+            ),
+            (
+                "flushing+claim sent",
+                flushing(&["a"], None),
+                Event::Claimed(true),
+                t0,
+                flushing(&["a"], None),
+                Act::Idle,
+                0,
             ),
         ];
         for (row, from, event, at, to, act, lost) in rows {

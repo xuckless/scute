@@ -5,6 +5,8 @@ use crate::{Answers, Error, IN_CAP, Input, OUT_CAP, Output, Pane};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use scute_config::store::{KIT_BIN, KIT_DIR, KIT_ENV, KIT_ON, PROMPT_FILE, data_dir};
 use std::io::{Read, Write};
+#[cfg(unix)]
+use std::os::fd::{AsRawFd as _, BorrowedFd};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
@@ -232,6 +234,61 @@ fn integrate(cmd: &mut CommandBuilder, own: bool) {
     }
 }
 
+/// The most a command line and its environment take on macOS (`kern.argmax`).
+#[cfg(target_os = "macos")]
+const ARGS_MOST: usize = 1 << 20;
+
+/// The words process `pid` was started with; none where the system won't say.
+fn command_line(pid: i32) -> Vec<String> {
+    let said = |line: &[u8], most: usize| {
+        line.split(|b| *b == 0)
+            .filter(|w| !w.is_empty())
+            .take(most)
+            .map(|w| String::from_utf8_lossy(w).into_owned())
+            .collect()
+    };
+    #[cfg(not(target_os = "macos"))]
+    return said(
+        &std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default(),
+        usize::MAX,
+    );
+    // macOS has no /proc. KERN_PROCARGS2 gives how many words there are, the file that runs, then the words and the
+    // environment, all ended by zeros; it refuses for another user's process (`sudo`), whose file alone is told.
+    #[cfg(target_os = "macos")]
+    {
+        let mut what = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+        let mut room = vec![0u8; ARGS_MOST];
+        let mut size = room.len();
+        // SAFETY: `what` is three ints and `room` is `size` bytes, both live for the call.
+        let got = unsafe {
+            libc::sysctl(
+                what.as_mut_ptr(),
+                what.len() as libc::c_uint,
+                room.as_mut_ptr().cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if let (0, Some((count, rest))) = (got, room[..size].split_first_chunk::<4>()) {
+            let file = rest.iter().position(|b| *b == 0).unwrap_or(rest.len());
+            return said(
+                &rest[file..],
+                usize::try_from(i32::from_ne_bytes(*count)).unwrap_or(0),
+            );
+        }
+        // SAFETY: `room` is that many bytes and live for the call.
+        let got = unsafe {
+            libc::proc_pidpath(
+                pid,
+                room.as_mut_ptr().cast(),
+                libc::PROC_PIDPATHINFO_MAXSIZE as u32,
+            )
+        };
+        said(&room[..usize::try_from(got).unwrap_or(0)], 1)
+    }
+}
+
 pub fn open(
     command: &[String],
     cwd: Option<&std::path::Path>,
@@ -269,6 +326,15 @@ pub fn open(
     let (out_tx, out_rx) = async_channel::bounded(OUT_CAP);
     let (in_tx, in_rx) = async_channel::bounded::<Input>(IN_CAP);
     let mut reader = pair.master.try_clone_reader().map_err(pty_err)?;
+    // The merger holds one end while it listens: once it lets go, the reader stops and closes its side.
+    #[cfg(unix)]
+    let (stopped, stop) = std::io::pipe()?;
+    // A handle of the reader's own to wait on: the master's closes with the writer, and its number is used again.
+    #[cfg(unix)]
+    let fd = (pair.master.as_raw_fd())
+        // SAFETY: the master is open here, and lent only for this copy.
+        .map(|fd| unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned())
+        .transpose()?;
     let mut writer = pair.master.take_writer().map_err(pty_err)?;
     let master = pair.master;
     let looks = out_tx.clone();
@@ -294,6 +360,24 @@ pub fn open(
         .spawn(move || {
             let mut buf = vec![0u8; 64 * 1024];
             loop {
+                // Wait for bytes (or their end), or for the merger to let go: a grandchild may hold the terminal open
+                // for ever, and a plain read would wait with it.
+                #[cfg(unix)]
+                if let Some(fd) = &fd {
+                    let mut fds = [fd.as_raw_fd(), stopped.as_raw_fd()].map(|fd| libc::pollfd {
+                        fd,
+                        events: libc::POLLIN,
+                        revents: 0,
+                    });
+                    // SAFETY: two descriptors held open for as long as this loop runs, and their count.
+                    while unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0
+                        && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+                    {
+                    }
+                    if fds[1].revents != 0 {
+                        return;
+                    }
+                }
                 match reader.read(&mut buf) {
                     Ok(0) | Err(_) => {
                         let _ = read_tx.send(FromPty::Eof);
@@ -316,6 +400,8 @@ pub fn open(
     std::thread::Builder::new()
         .name("scute-pty-out".into())
         .spawn(move || {
+            #[cfg(unix)]
+            let _stop = stop;
             let mut phase = Phase::Running;
             let code = loop {
                 let got = match &phase {
@@ -380,20 +466,13 @@ pub fn open(
                     }
                     // A local shell has no other client to take it back from.
                     Input::Claim => true,
-                    // The terminal's foreground process group leader and its command line, where /proc has it.
+                    // The terminal's foreground process group leader and its command line.
                     Input::Look => {
                         #[cfg(unix)]
                         let leader = master.process_group_leader();
                         #[cfg(not(unix))]
                         let leader: Option<i32> = None;
-                        let line = leader
-                            .and_then(|pid| std::fs::read(format!("/proc/{pid}/cmdline")).ok());
-                        let words: Vec<String> = line
-                            .unwrap_or_default()
-                            .split(|b| *b == 0)
-                            .filter(|w| !w.is_empty())
-                            .map(|w| String::from_utf8_lossy(w).into_owned())
-                            .collect();
+                        let words = leader.map(command_line).unwrap_or_default();
                         let name = "foreground".to_owned();
                         let payload = serde_json::json!(words);
                         looks.send_blocking(Output::Event { name, payload }).is_ok()
@@ -415,4 +494,27 @@ pub fn open(
         remote: None,
         pid,
     })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    #[test]
+    fn a_process_says_what_it_was_started_with() {
+        let mut child = std::process::Command::new("sleep")
+            .args(["5", "0"])
+            .spawn()
+            .unwrap();
+        // The system tells a process's words a moment after it starts.
+        let words = (0..100)
+            .map(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                super::command_line(child.id() as i32)
+            })
+            .find(|words| !words.is_empty())
+            .unwrap_or_default();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(words, ["sleep", "5", "0"]);
+        assert!(super::command_line(-1).is_empty());
+    }
 }

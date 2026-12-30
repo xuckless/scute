@@ -46,13 +46,13 @@ pub fn sign(look: &Look, glyph: &str, colour: Hsla) -> AnyElement {
 }
 
 /// The tile a pane wears in its tab: its state; else the program's own icon (`app_icon`), its mark on its brand
-/// colour, or our glyph on its colour role. `ping` names a pinging state's loop.
+/// colour, or our glyph on its colour role. `ping` names a pinging state's loop; without a name it rests.
 pub fn tile(
     look: &Look,
     command: &str,
     state: Option<&State>,
     own: Option<Arc<Image>>,
-    ping: impl Into<ElementId>,
+    ping: Option<ElementId>,
 ) -> Div {
     let (r, tb, programs) = (&look.roles, &look.ui.tabs, &look.ui.programs);
     let program = programs.of(command);
@@ -86,7 +86,7 @@ pub fn tile(
         Some(s) => div()
             .relative()
             .size(px(tb.dot))
-            .when(s.pings, |d| {
+            .when_some(ping.filter(|_| s.pings), |d, ping| {
                 d.child(
                     div()
                         .absolute()

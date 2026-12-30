@@ -2,6 +2,7 @@
 
 use crate::Error;
 use crate::rex::default_socket;
+use scute_config::store::program;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{PoisonError, RwLock};
@@ -39,7 +40,7 @@ pub enum Server {
 
 /// `rex server <what>`, addressed to the server Scute uses and never starting one.
 fn server(what: &[&str]) -> Command {
-    let mut cmd = Command::new("rex");
+    let mut cmd = Command::new(program("rex").unwrap_or_else(|| "rex".into()));
     cmd.arg("server").args(what).arg("--autostart=false");
     if let Some(socket) = default_socket() {
         cmd.arg("--server").arg(address(&socket));

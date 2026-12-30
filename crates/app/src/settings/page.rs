@@ -98,7 +98,16 @@ impl Render for Settings {
             })
             .rounded(px(ui.pane.radius))
             .corner_shape(CornerShape::Continuous)
-            .bg(hsla(r.ground))
+            // Solid, or what the terminal is about to be: its frost with its ground on that.
+            .map(|d| match self.previews() {
+                true => d.backdrop(look.milk(ui.pane.frost)).child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(hsla(r.ground).opacity(ui.pane.opacity)),
+                ),
+                false => d.bg(hsla(r.ground)),
+            })
             .overflow_hidden()
             .font_family(SharedString::from(ui.kind.text.clone()))
             .text_size(look.text())
@@ -120,6 +129,17 @@ impl Render for Settings {
                 cx.listener(|s, _, _, cx| s.go(Event::Up, cx)),
             )
             .children(inside)
+    }
+}
+
+/// The sliders whose work is behind the terminal's text, which the settings lie over.
+const PREVIEWS: &[&str] = &["ui/pane/opacity", "ui/pane/frost"];
+
+impl Settings {
+    /// Whether the sheet is as see-through as the terminal now: while one of `PREVIEWS` is held.
+    pub fn previews(&self) -> bool {
+        self.look.ui.pane.opacity < 1.
+            && matches!(&self.mode, Mode::Slide { path, .. } if PREVIEWS.contains(&path.as_str()))
     }
 }
 
@@ -511,10 +531,18 @@ impl Settings {
                 let ui = (Dress::Page, &self.row_ui());
                 crate::card::recommendations(look, ui, tip, Cards::Agents, cx)
             }
-            Part::Rex => vec![self.rex_row(cx)],
             Part::Licences => vec![self.said(&said.licences, &said.open, |_, _, cx| {
                 Settings::open_licences(cx)
             })],
+            Part::Lines => {
+                let ui = (Dress::Page, &self.row_ui());
+                crate::card::recommendations(look, ui, tip, Cards::Lines, cx)
+            }
+            Part::Rex => {
+                let ui = (Dress::Page, &self.row_ui());
+                let server = self.rex_server(cx);
+                crate::card::rex::rows(look, ui, tip, server, cx)
+            }
             Part::Sample => vec![self.sample().into_any_element()],
             Part::About => vec![crate::update::about(look, cx)],
             Part::Welcome => vec![self.said(
