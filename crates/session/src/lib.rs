@@ -4,12 +4,14 @@
 mod forward;
 mod kill;
 mod local;
+mod prefer;
 mod remote;
 mod rex;
 mod wire;
 
 pub use forward::{end_forwards, reach};
 pub use local::install_zsh;
+pub use prefer::{Prefer, Server, prefer, rex_server, stop_rex};
 pub use remote::{Colours, Entry, Listing, Remote, SessionRow, Status};
 pub use rex::{Block, Link, New, Notice, blocks, default_socket};
 use std::path::PathBuf;

@@ -5,8 +5,8 @@
         "cards": [["ui/tabs/startIn", "ui/tabs/endPrograms", "ui/restore/tabs", "ui/mouse/copyOnSelect", "ui/notify/desktop"]],
         "roots": ["ui/restore", "ui/mouse", "ui/notify", "ui/scroll", "ui/links", "ui/find", "ui/keyboard", "ui/pictures", "ui/inlay", "ui/toast", "ui/tabs/keepClosed", "ui/tabs/reopen"]},
       {"id": "shell", "name": "Shell and Rex", "icon": "terminal",
-        "cards": [["shell/preset"], ["@recommend"], ["@agents"]],
-        "roots": ["shell"]},
+        "cards": [["shell/preset", "shell/plugins/0/on", "shell/plugins/1/on"], ["@rex", "@agents"], ["@recommend"]],
+        "roots": ["shell", "ui/rex/server"]},
       {"id": "shortcuts", "name": "Shortcuts", "icon": "keyboard", "cards": [["@shortcuts"]], "roots": ["ui/keys"]},
       {"id": "privacy", "name": "Privacy", "icon": "shield", "cards": [["@choices"]],
         "roots": ["trust", "ui/paste", "ui/tabs/confirmClose", "shell/offer"]}
@@ -24,7 +24,7 @@
         "roots": ["ui/tabs", "ui/pane", "ui/splits", "ui/motion"]}
     ]},
     {"name": "Scute", "pages": [
-      {"id": "about", "name": "Updates and about", "icon": "again", "cards": [["@about", "ui/update/check"], ["@welcome"]], "roots": ["ui/update"]},
+      {"id": "about", "name": "Updates and about", "icon": "again", "cards": [["@about", "ui/update/check"], ["@welcome", "@licences"]], "roots": ["ui/update"]},
       {"id": "advanced", "name": "Advanced", "icon": "code", "cards": [["@pages"]], "pages": [
         {"id": "sizes", "name": "Interface sizes", "icon": "sliders", "roots": ["ui", "ui/grid", "ui/fit", "ui/window", "ui/settings", "ui/controls"]},
         {"id": "menus", "name": "Menus and bar", "icon": "tabs-top", "roots": ["ui/bar", "ui/menu", "ui/palette", "ui/activity", "ui/actions"]},
@@ -46,7 +46,8 @@
     "yes": "Reset", "no": "Keep them",
     "pressKeys": "Press keys", "unset": "Not set", "addKey": "Add a binding", "clearKey": "Clear", "resetKey": "Back to the default",
     "themes": "Themes", "unchange": "As it came", "own": "Make your own", "colours": "Change its colours", "done": "Done", "duplicate": "Duplicate", "remove": "Remove",
-    "folder": "Config folder", "open": "Open", "welcome": "The welcome", "again": "Show again"
+    "folder": "Config folder", "open": "Open", "welcome": "The welcome", "again": "Show again", "licences": "Licences",
+    "rex": "Rex", "running": "Running, {} sessions", "session": "Running, 1 session", "stopped": "Not running", "absent": "Not installed", "stopping": "Stopping", "stop": "Stop", "unstopped": "Couldn't stop it"
   },
   "pictures": {
     "theme": [
@@ -97,7 +98,9 @@
     ["ui/type/bold", {"min": 100, "max": 900, "step": 100}],
     ["ui/type/letter", {"name": "Letter spacing", "unit": "px", "min": -2, "max": 4, "step": 0.1}],
     ["ui/type/contrast", {"min": 1, "max": 21, "step": 0.5, "help": "The least contrast between text and its ground; 1 is off"}],
-    ["shell/preset", {"name": "Prompt", "choices": ["agnoster", "plain", "auto"], "labels": {"agnoster": "Agnoster", "plain": "Plain", "auto": "As in Oh My Zsh"}, "help": "For a shell with no prompt of its own; yours is left as it is"}],
+    ["shell/preset", {"name": "Prompt", "choices": ["agnoster", "plain", "own"], "labels": {"agnoster": "Agnoster", "plain": "Plain", "own": "My own"}, "help": "Agnoster and Plain leave a prompt you set up yourself; My own starts no prompt tool either"}],
+    ["shell/command", {"name": "Shell", "empty": "Your own", "help": "What new tabs start, such as fish or /bin/zsh"}],
+    ["ui/rex/server", {"name": "Rex server", "empty": "This computer's", "help": "The socket of the server new tabs use"}],
     ["ui", {"name": "Interface"}],
     ["ui/tabs/keepClosed", {"name": "Undo a closed tab for", "unit": "s", "min": 0, "max": 600, "step": 10, "help": "Reopen closed tab brings it back running until then; 0 ends them at once. In a Rex session opened whole, Rex holds them for about a minute"}],
     ["ui/tabs/cols", {"name": "Tab width", "min": 8, "max": 60, "unit": "cols"}],
@@ -755,6 +758,8 @@
     ["shell/plugins/*/about", {"name": "What it does"}],
     ["shell/plugins/*/licence", {"name": "Licence"}],
     ["shell/plugins/*/on", {"name": "On"}],
+    ["shell/plugins/0/on", {"name": "Suggestions as you type", "help": "In zsh, once Sheldon is set up"}],
+    ["shell/plugins/1/on", {"name": "Colour commands as you type", "help": "In zsh, once Sheldon is set up"}],
     ["shell/tools", {"name": "Tools the setup installs", "item": "Tool"}],
     ["shell/tools/*/name", {"name": "Name"}],
     ["shell/tools/*/version", {"name": "Version"}],

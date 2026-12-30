@@ -102,6 +102,9 @@ pub enum Part {
     Recommend,
     #[serde(rename = "@agents")]
     Agents,
+    /// Rex's server, and the button that stops it.
+    #[serde(rename = "@rex")]
+    Rex,
     /// `choices`.
     #[serde(rename = "@choices")]
     Choices,
@@ -114,6 +117,9 @@ pub enum Part {
     /// The welcome, shown again.
     #[serde(rename = "@welcome")]
     Welcome,
+    /// The licences of what Scute is made of.
+    #[serde(rename = "@licences")]
+    Licences,
     /// The page's own pages.
     #[serde(rename = "@pages")]
     Pages,
@@ -178,6 +184,16 @@ pub struct Words {
     pub open: String,
     pub welcome: String,
     pub again: String,
+    pub licences: String,
+    /// Rex's row: its name, how it is (`{}` sessions, or just the one), and its button.
+    pub rex: String,
+    pub running: String,
+    pub session: String,
+    pub stopped: String,
+    pub absent: String,
+    pub stopping: String,
+    pub stop: String,
+    pub unstopped: String,
 }
 
 /// A small picture of a terminal: its lines, each in pieces of (colour role, colour role under it, words).

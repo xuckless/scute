@@ -13,6 +13,7 @@ mod mode;
 mod numbers;
 mod page;
 mod rail;
+mod rex;
 mod row;
 mod shortcuts;
 mod themes;
@@ -38,7 +39,7 @@ use parallax::gpui::{
     ListState, ScrollHandle, SharedString, Subscription, UniformListScrollHandle, Window, point,
     px,
 };
-use scute_config::walk::{DEFAULT_SETTINGS, Kind, Settings as Meta, under};
+use scute_config::walk::{DEFAULT_SETTINGS, Item, Kind, Part, Settings as Meta, under};
 use scute_config::{Platform, RowUi};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -82,6 +83,8 @@ pub struct Settings {
     /// The themes shown, the one whose colours are open (its path), and where their list is and how wide.
     filter: Filter,
     dyeing: Option<String>,
+    /// Rex's server, as last heard.
+    rex: rex::Rex,
     themes: UniformListScrollHandle,
     across: Rc<Cell<f32>>,
     /// The two answers to the question of resetting everything: yes, no.
@@ -174,6 +177,7 @@ impl Settings {
             resting: None,
             filter: Filter::All,
             dyeing: None,
+            rex: rex::Rex::default(),
             themes: UniformListScrollHandle::new(),
             across: Rc::default(),
             answers,
@@ -191,6 +195,13 @@ impl Settings {
             (None, Some(place)) => place.page,
             (Some(_), _) | (None, None) => at.to_owned(),
         }
+    }
+
+    /// Whether the page `id` draws `part` on a card.
+    fn holds(&self, id: &str, part: Part) -> bool {
+        self.meta
+            .page(id)
+            .is_some_and(|p| (p.cards.iter().flatten()).any(|item| *item == Item::Part(part)))
     }
 
     /// The design again, sized for `screen`.
@@ -274,6 +285,10 @@ impl Settings {
             Turn::To(view) => view,
             Turn::Close => return cx.emit(SettingsEvent::Close),
         };
+        // Looked at again, Rex's row asks again.
+        if matches!(&view, View::Page(id) if self.holds(id, Part::Rex)) {
+            self.rex_go(rex::Ask::Look, cx);
+        }
         if view == self.view {
             return cx.notify();
         }

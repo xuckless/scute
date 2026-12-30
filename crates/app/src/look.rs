@@ -1120,6 +1120,7 @@ mod tests {
         // Counts.
         "settings.segment.most",
         "settings.segment.letters",
+        "settings.page.long",
         "tabs.keepClosed",
         "tabs.reopen",
         "bar.stripAt",

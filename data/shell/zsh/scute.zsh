@@ -78,7 +78,7 @@ _scute_precmd() {
   builtin print -Pn -- $'\e]2;%~\a'
   [[ -n ${_scute_ps1-} ]] && PS1=$_scute_ps1 RPS1=$_scute_rps1
   # A prompt of theirs is never one of the defaults, so it stays.
-  [[ $_scute_prompt != plain ]] && (( ${_scute_defaults[(Ie)$PS1]} )) && PS1=$_scute_agnoster
+  [[ $_scute_prompt != (plain|own) ]] && (( ${_scute_defaults[(Ie)$PS1]} )) && PS1=$_scute_agnoster
   [[ $PS1 == *"$_scute_agnoster"* ]] && _scute_git
   # Themes may rewrite the prompt before each one: mark it again whenever the marks are gone.
   [[ $PS1 == *$'\e]133;A'* ]] || PS1=$'%{\e]133;A;redraw=1\a%}'"$PS1"$'%{\e]133;B\a%}'
@@ -117,7 +117,7 @@ _scute_kit() {
   [[ -r $kit/sheldon/plugins.zsh ]] && source $kit/sheldon/plugins.zsh
   # Starship sets the prompt once; a theme that rebuilds it before every prompt (Powerlevel10k, pure) would win from the
   # second prompt on, so what Starship set is put back each time, last (`_scute_precmd`).
-  (( $+commands[starship] )) && eval "$(starship init zsh)" && typeset -g _scute_ps1=$PS1 _scute_rps1=$RPS1
+  [[ $_scute_prompt != own ]] && (( $+commands[starship] )) && eval "$(starship init zsh)" && typeset -g _scute_ps1=$PS1 _scute_rps1=$RPS1
 }
 
 # Our prompt hook runs after every other one, so it marks the prompt the theme has just built. Prompt hooks are
@@ -130,7 +130,7 @@ _scute_first() {
   _scute_kit
   for hook in ${precmd_functions:|before}; do $hook; done
   # A Starship with no config of the person's own draws agnoster too.
-  [[ $_scute_prompt != plain && -n ${STARSHIP_SHELL-} && -z ${STARSHIP_CONFIG-} && ! -e $HOME/.config/starship.toml ]] &&
+  [[ $_scute_prompt != (plain|own) && -n ${STARSHIP_SHELL-} && -z ${STARSHIP_CONFIG-} && ! -e $HOME/.config/starship.toml ]] &&
     export STARSHIP_CONFIG=$_scute_root/shell/starship/agnoster.toml
   precmd_functions=(${precmd_functions:#_scute_precmd} _scute_precmd)
   _scute_precmd

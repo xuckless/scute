@@ -195,9 +195,7 @@ impl Settings {
         let page = page.as_ref();
         let on = page.map(|p| self.meta.opener(&p.id).unwrap_or(p).id.clone());
         let rail = self.rail_column(shape, on.as_deref(), cx);
-        let themed = page.is_some_and(|p| {
-            (p.cards.iter().flatten()).any(|item| *item == Item::Part(Part::Themes))
-        });
+        let themed = page.is_some_and(|p| self.holds(&p.id, Part::Themes));
         // What stands over the page, then the page.
         let mut body: Vec<Block> = Vec::new();
         match shape {
@@ -513,6 +511,10 @@ impl Settings {
                 let ui = (Dress::Page, &self.row_ui());
                 crate::card::recommendations(look, ui, tip, Cards::Agents, cx)
             }
+            Part::Rex => vec![self.rex_row(cx)],
+            Part::Licences => vec![self.said(&said.licences, &said.open, |_, _, cx| {
+                Settings::open_licences(cx)
+            })],
             Part::Sample => vec![self.sample().into_any_element()],
             Part::About => vec![crate::update::about(look, cx)],
             Part::Welcome => vec![self.said(

@@ -90,4 +90,34 @@ fn plugins_are_fetched_at_install_and_a_failure_is_said() {
             "{name}: a program at its pinned version is not downloaded again"
         );
     }
+    // A switch pressed later: (what, Sheldon's mode, plugins on, plugins.zsh after).
+    let rows: &[(&str, &str, bool, Option<&str>)] = &[
+        ("on again", "source four", true, Some("source four\n")),
+        (
+            "nothing changed, nothing run",
+            "fail",
+            true,
+            Some("source four\n"),
+        ),
+        ("off", "source five", false, None),
+        (
+            "offline: the old list stays, to try again",
+            "fail",
+            true,
+            None,
+        ),
+        ("tried again", "source six", true, Some("source six\n")),
+    ];
+    for (name, mode, on, file) in rows {
+        std::fs::write(sheldon.join("mode"), mode).expect("mode");
+        kit.plugins.iter_mut().for_each(|p| p.on = *on);
+        let _ = replugin(&kit, &data);
+        assert_eq!(
+            std::fs::read_to_string(sheldon.join("plugins.zsh"))
+                .ok()
+                .as_deref(),
+            *file,
+            "{name}"
+        );
+    }
 }
