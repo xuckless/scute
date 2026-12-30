@@ -69,6 +69,14 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 - A split's pane without the keys keeps the same glass as the other: only its text dims.
 - A new pane no longer starts with a stray `%` in zsh.
+- A drawing (SVG) shown with `scee` can no longer load other files, and one that is far too large or deep is refused.
+- Animated GIFs move, and so do drawings with CSS animations. A picture from a web address shows.
+- Starting Scute again opens a new window in the one already running, from the folder you are in. Two at once wrote over
+  each other's saved tabs.
+- A command rewritten by the mouse shows also when its quotes hold a line break, and no old text shines through it in a
+  pane out of focus.
+- Stopping Rex's server holds on Linux, where systemd started it again at once, and a server is found where there is no
+  runtime folder.
 - A switch's knob no longer stays large and on its old side after a press.
 - Larger terminal text no longer makes the menus, settings and text boxes larger: the interface has a size of its own.
 - A tab's name is changed in a real text field: it starts picked whole, the caret goes anywhere, and a press elsewhere
@@ -76,8 +84,6 @@ and the project follows [Semantic Versioning](https://semver.org/).
 - The settings open at once: they no longer wait for the list of fonts, and what they list is found much faster.
 - Dragging a slider no longer writes the shell's prompt files at every step.
 - The words in a menu's filter are in the middle of the field, with room under it.
-- A drawing (SVG) shown with `scee` can no longer load other files, and one that is far too large or deep is refused.
-- Animated GIFs move, and so do drawings with CSS animations.
 - What you do while Rex is reconnecting is no longer lost, your panes are yours again afterwards, and a pane that opens
   at that moment waits for it.
 - An accent typed as the first key after a film, a picture or a table combines.

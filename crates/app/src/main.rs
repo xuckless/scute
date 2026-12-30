@@ -78,7 +78,7 @@ fn main() -> Result<(), parallax::platform::Error> {
     };
     // The window opens after this, on the same thread, so the global is set before anything reads it.
     if let Ok(mut l) = args::LAUNCH.lock() {
-        *l = launch;
+        *l = launch.clone();
     }
 
     // Before the log file makes today's state folder: folders of the app's former name move first.
@@ -103,5 +103,5 @@ fn main() -> Result<(), parallax::platform::Error> {
     for m in moved {
         log::info!("{m}");
     }
-    parallax::run(scute::shell::open)
+    scute::instance::run(launch)
 }

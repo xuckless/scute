@@ -943,17 +943,22 @@ fn an_erased_main_screen_is_told() {
 
 #[test]
 fn a_command_starts_above_its_wraps() {
-    // (what, bytes on a 6-column screen, the row the command ends on, the row it begins on).
-    let rows: &[(&str, &[u8], u32, u32)] = &[
-        ("one row", b"$ ls\r\nx", 0, 0),
-        ("soft wrapped", b"a\r\n$ scee long.png", 3, 1),
-        ("carried on", b"a\r\n$ a \\\r\n> b \\\r\n> c", 3, 1),
-        ("after a full line of its own", b"abc\r\nls", 1, 1),
+    // (what, bytes on a 6-column screen, the row the command ends on, the breaks inside its quotes, the row it begins
+    // on). The command's word is `ls`.
+    let rows: &[(&str, &[u8], u32, usize, u32)] = &[
+        ("one row", b"$ ls\r\nx", 0, 0, 0),
+        ("soft wrapped", b"a\r\n$ ls long.png", 2, 0, 1),
+        ("carried on", b"a\r\n$ a \\\r\n> b \\\r\n> c", 3, 0, 1),
+        ("after a full line of its own", b"abc\r\nls", 1, 0, 1),
+        ("a break in quotes", b"a\r\n$ ls 'a\r\n> b'", 2, 1, 1),
+        ("two breaks", b"$ ls '\r\n> \r\n> b'", 2, 2, 0),
+        ("a break written, not typed", b"a\r\n$ ls b", 1, 1, 1),
+        ("its word gone off the top", b"> b'", 0, 1, 0),
     ];
-    for (what, bytes, end, start) in rows {
+    for (what, bytes, end, breaks, start) in rows {
         let mut t = Term::new(6, 8, 100, Replies::Drop).unwrap();
         t.feed(bytes);
-        assert_eq!(t.command_start(*end), *start, "{what}");
+        assert_eq!(t.command_start(*end, "ls", *breaks), *start, "{what}");
     }
 }
 

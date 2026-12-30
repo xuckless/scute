@@ -47,12 +47,29 @@ pub fn default_socket() -> Option<PathBuf> {
     if let Ok(s) = std::env::var("REX_SERVER") {
         return Some(socket_path(&s));
     }
-    let base = if cfg!(target_os = "macos") {
-        scute_config::store::home_dir()?.join("Library/Application Support")
-    } else {
-        runtime_dir()?
-    };
-    Some(base.join("rex/server.sock"))
+    if cfg!(target_os = "macos") {
+        let home = scute_config::store::home_dir()?;
+        return Some(home.join("Library/Application Support/rex/server.sock"));
+    }
+    runtime_socket().or_else(|| {
+        let ours = scute_config::store::state_dir()?;
+        Some(ours.with_file_name("rex").join("run/server.sock"))
+    })
+}
+
+/// The socket in the runtime folder. Rex takes that folder only while nobody else can enter it; without one (some SSH
+/// logins, containers) its socket is with its state.
+pub(crate) fn runtime_socket() -> Option<PathBuf> {
+    let dir = runtime_dir()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&dir).ok()?.permissions().mode();
+        if mode & 0o077 != 0 {
+            return None;
+        }
+    }
+    Some(dir.join("rex/server.sock"))
 }
 
 /// The path in a server's address. `unix://` addresses are percent-encoded: on a Mac, Rex's own `REX_SERVER` spells

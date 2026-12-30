@@ -20,7 +20,7 @@ use crate::field::{Field, FieldEvent};
 use crate::find::Find;
 use crate::grid::paint;
 use crate::inlay::{Effect, Shown, Stands};
-use crate::look::{Look, caps, pressed, to_vt, vt};
+use crate::look::{Look, caps, pressed, to_vt};
 use crate::menu::{Place, Row};
 use crate::metrics::{Face, Metrics};
 use crate::restore::Saved;

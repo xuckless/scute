@@ -59,6 +59,22 @@ fn reaches_through_a_fake_ssh() {
         unsafe { std::env::set_var("REX_SERVER", address) };
         assert_eq!(default_socket().as_deref(), Some(path), "{address}");
     }
+    #[cfg(target_os = "linux")]
+    {
+        // Rex keeps out of a runtime folder others can enter.
+        let state = dir.join("state");
+        unsafe {
+            std::env::remove_var("REX_SERVER");
+            std::env::set_var("XDG_STATE_HOME", &state);
+        }
+        for (mode, socket) in [
+            (0o700, dir.join("rex/server.sock")),
+            (0o755, state.join("rex/run/server.sock")),
+        ] {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).expect("chmod");
+            assert_eq!(default_socket(), Some(socket), "{mode:o}");
+        }
+    }
 
     let typed = [
         ("ssh://me@box", Some(("ssh://me@box", "box"))),

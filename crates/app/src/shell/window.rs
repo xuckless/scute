@@ -132,6 +132,12 @@ pub fn open(cx: &mut App) {
     cx.activate(true);
 }
 
+/// A window of its own for a later start of Scute (`instance.rs`), in front.
+pub fn another(state: State, cx: &mut App) {
+    window_for(state, None, cx);
+    cx.activate(true);
+}
+
 /// The page and reply of the notification last opened, for the window that has its tab.
 #[derive(Default)]
 struct Opened(Option<String>, Option<String>);

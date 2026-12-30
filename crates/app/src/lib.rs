@@ -11,6 +11,7 @@ pub mod field;
 pub mod find;
 pub mod grid;
 pub mod inlay;
+pub mod instance;
 pub mod kitty;
 pub mod live;
 pub mod look;
