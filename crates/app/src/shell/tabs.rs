@@ -137,10 +137,14 @@ impl Scute {
         // Without `/d`, cmd stays on the drive it is on.
         let drive = match dialect {
             Dialect::Cmd => "/d ",
-            Dialect::Posix | Dialect::PowerShell => "",
+            Dialect::Posix | Dialect::Fish | Dialect::PowerShell => "",
         };
         // A quoted `~` is no home to a shell, so the folder goes out in full.
-        let folder = real(folder).display().to_string();
+        let mut folder = real(folder).display().to_string();
+        // A name that begins with a dash reads as an option (a lone `-` is the folder before, left as it is).
+        if folder.starts_with('-') && folder.len() > 1 {
+            folder.insert_str(0, "./");
+        }
         let to = format!("{drive}{}", quote_for(dialect, &[folder]));
         let line = self.look.ui.palette.cd.replace("{}", &to);
         p.update(cx, |p, cx| p.put(&line, cx));

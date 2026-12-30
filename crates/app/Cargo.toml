@@ -10,6 +10,7 @@ name = "scute"
 path = "src/main.rs"
 
 [dependencies]
+unicode-segmentation = "1.14"
 parallax = { version = "0.11", features = ["inspector"] }
 scute-config = { path = "../config" }
 scute-session = { path = "../session" }

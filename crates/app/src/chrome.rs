@@ -46,9 +46,15 @@ const USUAL_KEYS: &[(&str, Usual)] = &[
 impl Usual {
     fn run(self, cx: &mut App) {
         match self {
+            #[cfg(target_os = "macos")]
             Usual::Hide => cx.hide(),
+            #[cfg(target_os = "macos")]
             Usual::HideOthers => cx.hide_other_apps(),
+            #[cfg(target_os = "macos")]
             Usual::ShowAll => cx.unhide_other_apps(),
+            // Only a Mac hides apps; elsewhere no menu bar offers it.
+            #[cfg(not(target_os = "macos"))]
+            Usual::Hide | Usual::HideOthers | Usual::ShowAll => {}
             Usual::Quit => cx.quit(),
             Usual::Minimize => Self::in_front(cx, |window| window.minimize_window()),
             Usual::Zoom => Self::in_front(cx, |window| window.zoom_window()),
