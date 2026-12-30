@@ -232,6 +232,8 @@ pub fn flag_in<'a>(argv: &'a [String], flag: &str) -> Option<&'a str> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dialect {
     Posix,
+    /// Unlike POSIX, a backslash inside single quotes escapes a quote or itself.
+    Fish,
     PowerShell,
     /// `%NAME%` is expanded even inside quotes, and nothing on a typed line escapes it.
     Cmd,
@@ -249,13 +251,20 @@ struct Quoting {
 }
 
 /// One row per dialect, in `Dialect`'s order.
-const QUOTING: [Quoting; 3] = [
+const QUOTING: [Quoting; 4] = [
     Quoting {
         dialect: Dialect::Posix,
-        programs: &["sh", "bash", "zsh", "fish", "dash", "ksh", "nu"],
+        programs: &["sh", "bash", "zsh", "dash", "ksh", "nu"],
         bare: "-_./=:,+@%",
         quote: '\'',
         inside: &[('\'', r"'\''")],
+    },
+    Quoting {
+        dialect: Dialect::Fish,
+        programs: &["fish"],
+        bare: "-_./=:,+@%",
+        quote: '\'',
+        inside: &[('\'', r"\'"), ('\\', r"\\")],
     },
     // PowerShell takes the curly single quotes for straight ones.
     Quoting {
@@ -783,6 +792,8 @@ mod tests {
         // (the shell's program, the word, the line)
         let shells: &[(&str, &str, &str)] = &[
             ("/usr/bin/zsh", "it's here", r"'it'\''s here'"),
+            ("bash", "a $b \\c", r"'a $b \c'"),
+            ("fish", "it's $b\\", r"'it\'s $b\\'"),
             ("powershell.exe", "it's here", "'it''s here'"),
             (r"C:\tools\pwsh.exe", "a\u{2019};b", "'a\u{2019}\u{2019};b'"),
             ("pwsh", r"C:\Users\me", r"C:\Users\me"),

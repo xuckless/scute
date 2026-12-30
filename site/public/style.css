@@ -1,0 +1,75 @@
+@font-face{font-family:Geist;src:url(fonts/GeistPlus-Regular.woff) format("woff");font-display:swap}
+@font-face{font-family:Geist;src:url(fonts/GeistPlus-Medium.woff) format("woff");font-weight:500;font-display:swap}
+@font-face{font-family:Geist;src:url(fonts/GeistPlus-SemiBold.woff) format("woff");font-weight:600;font-display:swap}
+@font-face{font-family:"Geist Mono";src:url(fonts/GeistMono-Regular.woff) format("woff");font-display:swap}
+
+:root{
+  --night:#1a1b26;--ink:#e6eaff;--ink2:#a9b1d6;--card:#222436;--line:#ffffff1a;--link:#7aa2f7;
+  --edge:linear-gradient(135deg,#73daca,#7aa2f7 55%,#bb9af7);--out:cubic-bezier(.16,1,.3,1);
+}
+@media (prefers-color-scheme:light){
+  :root{--night:#f4f5fb;--ink:#1a1b26;--ink2:#474b66;--card:#fff;--line:#1a1b2621;--link:#2d5bb9}
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html{font-size:clamp(100%,.45vw + .7rem,131.25%);scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{background:var(--night);color:var(--ink);font:1rem/1.6 Geist,system-ui,sans-serif;overflow-wrap:break-word}
+a{color:var(--link);text-underline-offset:.2em}
+:focus-visible{outline:2px solid var(--link);outline-offset:3px;border-radius:4px}
+header,main,footer{max-width:70rem;margin:0 auto;padding-inline:clamp(1rem,4vw,2rem)}
+header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:1rem;padding-block:1.25rem}
+header img{display:block}
+nav{display:flex;gap:1.5rem}
+nav a,footer a{display:inline-block;padding-block:.35rem}
+nav a{color:var(--ink);text-decoration:none}
+nav a:hover{text-decoration:underline}
+h1{font-size:clamp(1.75rem,4vw,2.75rem);font-weight:600;line-height:1.2;letter-spacing:-.015em;max-width:24em;margin-block:clamp(2rem,6vw,4rem) 2rem;text-wrap:balance}
+h2{font-size:1.5rem;font-weight:600;line-height:1.3;margin-bottom:.75rem}
+p{color:var(--ink2);max-width:36em;margin-bottom:.75rem}
+code,kbd{font:.875em "Geist Mono",ui-monospace,monospace}
+p code{color:var(--ink);white-space:nowrap}
+video,figure img{display:block;width:100%;height:auto;border-radius:.875rem;background:#030a22;border:1px solid var(--line)}
+video{aspect-ratio:16/9;object-fit:cover}
+section{margin-top:clamp(3.5rem,8vw,6rem);scroll-margin-top:1rem}
+
+.commands{list-style:none;display:grid;gap:.75rem;margin-bottom:1.25rem}
+.commands li{display:grid;grid-template-columns:1fr auto;align-items:center;gap:.25rem 1rem;padding:.875rem 1rem;border-radius:.875rem;background:var(--card);border:1px solid var(--line)}
+.commands li.yours{order:-1;border:2px solid transparent;background:linear-gradient(var(--card),var(--card)) padding-box,var(--edge) border-box}
+.system{grid-column:1/-1;font-weight:500}
+.commands code{grid-column:1;min-width:0;overflow-x:auto;white-space:nowrap;padding-block:.35rem}
+button{font:500 .9375rem Geist,system-ui,sans-serif;color:var(--ink);background:var(--line);border:0;border-radius:.625rem;min-width:5.5rem;min-height:2.25rem;padding:0 .875rem;cursor:pointer;transition:transform .12s var(--out),filter .12s}
+button:hover{filter:brightness(1.2)}
+button:active{transform:scale(.97)}
+figure a{display:block;border-radius:.875rem}
+
+.feature{display:grid;gap:1.5rem clamp(2rem,4vw,3.5rem);align-items:center}
+.pair{display:grid;gap:1rem}
+figcaption{color:var(--ink2);font-size:.875rem;margin-top:.5rem}
+@media (min-width:56rem){
+  .feature{grid-template-columns:minmax(0,2fr) minmax(0,3fr)}
+  .feature:nth-of-type(odd){grid-template-columns:minmax(0,3fr) minmax(0,2fr)}
+  .feature:nth-of-type(odd)>:first-child{order:1}
+}
+@media (min-width:34rem){.pair{grid-template-columns:1fr 1fr}}
+.feature.wide{grid-template-columns:minmax(0,1fr)}
+.feature.wide>:first-child{order:0}
+
+.table{overflow-x:auto;margin-block:1rem}
+table{border-collapse:collapse;width:100%;max-width:44rem;text-align:left}
+th,td{padding:.5rem .75rem .5rem 0;border-bottom:1px solid var(--line);vertical-align:baseline}
+th{font-weight:400}
+thead th{font-weight:600}
+kbd{display:inline-block}
+
+footer{margin-top:clamp(4rem,9vw,7rem);padding-block:2rem 3rem;border-top:1px solid var(--line);font-size:.875rem}
+footer a{margin-right:1.25rem}
+footer p:not(:nth-child(2)) a{margin:0;padding:0;display:inline}
+
+@media (max-width:30rem){
+  .commands code{grid-column:1/-1;white-space:normal;overflow-wrap:anywhere}
+  .commands button{justify-self:start}
+  th,td{padding-right:.5rem;font-size:.875rem}
+}
+@media (prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  button{transition:none}
+}

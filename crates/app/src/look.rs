@@ -964,6 +964,7 @@ mod tests {
         "inlay.followGap",
         "inlay.bar",
         "inlay.tick",
+        "inlay.downloadMs",
         "inlay.maxRows",
         "inlay.maxBytes",
         "inlay.waveBars",

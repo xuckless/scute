@@ -100,6 +100,12 @@ pub enum Part {
     Recommend,
     #[serde(rename = "@agents")]
     Agents,
+    /// The rows that add `scee`'s line to a shell's startup file.
+    #[serde(rename = "@lines")]
+    Lines,
+    /// Rex: installing it, and whether it is here.
+    #[serde(rename = "@rex")]
+    Rex,
     /// `choices`.
     #[serde(rename = "@choices")]
     Choices,
@@ -202,6 +208,8 @@ pub struct Settings {
     /// Shortcut groups, in order: (name, the actions in it). An action in none goes under `general`.
     pub groups: Vec<(String, Vec<String>)>,
     pub general: String,
+    /// The system's menu bar after the app's own menu: (name, its runs of actions, a line between each).
+    pub menu_bar: Vec<(String, Vec<Vec<String>>)>,
     /// Paths listed first in their fold, in this order (what a person looks for first).
     pub first: Vec<String>,
     /// What the first start offers, all of it off until turned on.
@@ -438,8 +446,11 @@ impl Settings {
             _ => Vec::new(),
         };
         for (k, v) in kids {
-            // An item of a list is named by its own `name` when it has one (a theme).
-            let named = v.get("name").and_then(Value::as_str).map(str::to_owned);
+            // An item of a list is named by its own `name` or `label` when it has one (a theme, a button of the bar).
+            let named = (["name", "label"].iter())
+                .find_map(|k| v.get(k).and_then(Value::as_str))
+                .filter(|_| kind == Kind::List)
+                .map(str::to_owned);
             let item = (kind == Kind::List)
                 .then(|| format!("Item {}", k.parse::<usize>().map_or(0, |i| i + 1)));
             self.walk_into(&join(path, &k), v, depth + 1, named.or(item), out);

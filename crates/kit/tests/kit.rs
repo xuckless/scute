@@ -1,5 +1,6 @@
 #![cfg(unix)]
 use scute_config::{Design, Tool};
+use scute_kit::dotfile::{self, Line};
 use scute_kit::*;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -455,4 +456,97 @@ fn updates_compare_versions_and_know_how_a_copy_came() {
     std::os::unix::fs::symlink(root.join("var/me"), root.join("me")).expect("link");
     assert_eq!(how(&real, Some(&root.join("me")), None), How::Script);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+const ZSH: &str = r#"eval "$(scee --init zsh)""#;
+
+#[test]
+fn the_shell_line_goes_in_once_and_comes_out_to_the_same_bytes() {
+    // (name, the file before)
+    let files: &[(&str, &str)] = &[
+        ("empty", ""),
+        ("ends a line", "export A=1\n"),
+        ("ends mid-line", "export A=1\nalias l=ls"),
+        ("windows ends", "export A=1\r\nalias l=ls\r\n"),
+        ("windows, mid-line", "export A=1\r\nalias l=ls"),
+        ("blank lines", "a\n\n\n"),
+    ];
+    for (name, before) in files {
+        let after = dotfile::with_line(before.as_bytes(), ZSH);
+        assert_eq!(dotfile::line_in(&after, ZSH), Line::Ours, "{name}");
+        assert!(after.starts_with(before.as_bytes()), "{name}");
+        let crlf = |t: &[u8]| String::from_utf8_lossy(t).matches('\r').count();
+        assert_eq!(crlf(&after) > 0, before.contains('\r'), "{name}");
+        assert_eq!(
+            dotfile::without_line(&after, ZSH),
+            before.as_bytes(),
+            "{name}"
+        );
+        // What the person adds after it stays.
+        let more = [&after[..], b"\nlater\n"].concat();
+        let left = dotfile::without_line(&more, ZSH);
+        assert!(
+            left.ends_with(b"later\n") && left.starts_with(before.as_bytes()),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn the_shell_line_is_told_from_the_persons_own() {
+    let ours = String::from_utf8(dotfile::with_line(b"", ZSH)).expect("utf8");
+    let changed = ours.replace(ZSH, "eval \"$(scee --init zsh)\" || true");
+    let rows: &[(&str, &str, Line)] = &[
+        ("nothing", "", Line::Absent),
+        ("other things", "export A=1\n", Line::Absent),
+        ("a comment", "# eval \"$(scee --init zsh)\"\n", Line::Absent),
+        (
+            "their line",
+            "  eval \"$(scee --init zsh)\"\n",
+            Line::Theirs,
+        ),
+        (
+            "the printed line",
+            "source ~/.local/share/scute/shell/zsh/scute.zsh\n",
+            Line::Theirs,
+        ),
+        ("ours", &ours, Line::Ours),
+        ("ours, changed", &changed, Line::Theirs),
+    ];
+    for (name, text, want) in rows {
+        assert_eq!(dotfile::line_in(text.as_bytes(), ZSH), *want, "{name}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_shell_file_keeps_its_link_and_mode() {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    let home = scratch("rc");
+    let (real, link) = (home.join("dots/zshrc"), home.join(".zshrc"));
+    std::fs::create_dir_all(home.join("dots")).expect("dots");
+    std::fs::write(&real, "a\n").expect("rc");
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).expect("mode");
+    symlink(&real, &link).expect("link");
+    let env = |k: &str| match k {
+        "HOME" => Some(home.display().to_string()),
+        "SHELL" => Some("/bin/zsh".to_owned()),
+        _ => None,
+    };
+    let found = dotfile::startups(&env);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let zsh = &found[0];
+    zsh.add().expect("add");
+    zsh.add().expect("add again");
+    let text = std::fs::read_to_string(&real).expect("rc");
+    assert_eq!(text.matches("scee --init").count(), 1, "{text}");
+    assert!(link.is_symlink());
+    let mode = std::fs::metadata(&real).expect("meta").permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    zsh.remove().expect("remove");
+    assert_eq!(std::fs::read_to_string(&real).expect("rc"), "a\n");
+    // A second hard link is not cut off.
+    std::fs::hard_link(&real, home.join("other")).expect("hard link");
+    assert!(zsh.add().is_err());
+    assert_eq!(std::fs::read_to_string(&real).expect("rc"), "a\n");
 }

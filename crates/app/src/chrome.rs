@@ -6,8 +6,8 @@ use crate::live;
 use crate::look::{Look, hsla};
 use crate::shell::ACTIONS;
 use parallax::gpui::{
-    Action, App, Div, Menu, MenuItem, OsAction, Pixels, Point, Role, SystemMenuType, Window,
-    WindowControlArea, WindowOptions, div, point, px,
+    Action, App, Div, KeyBinding, Menu, MenuItem, MouseButton, OsAction, Pixels, Point, Role,
+    SystemMenuType, Window, WindowControlArea, WindowOptions, div, point, px,
 };
 use parallax::icons::icon;
 use parallax::prelude::*;
@@ -28,10 +28,52 @@ pub const CHROME: WindowChrome = if cfg!(target_os = "windows") {
 #[action(namespace = scute, no_json)]
 pub struct Run(pub &'static str);
 
-/// Ends the app, from the system's menu bar.
-#[derive(Clone, PartialEq, Action)]
+/// What a Mac app's menus do in every app, with the keys they have everywhere.
+#[derive(Clone, Copy, Debug, PartialEq, Action)]
 #[action(namespace = scute, no_json)]
-pub struct Quit;
+enum Usual {
+    Hide,
+    HideOthers,
+    ShowAll,
+    Quit,
+    Minimize,
+    Zoom,
+}
+
+const USUAL_KEYS: &[(&str, Usual)] = &[
+    ("cmd-h", Usual::Hide),
+    ("alt-cmd-h", Usual::HideOthers),
+    ("cmd-q", Usual::Quit),
+    ("cmd-m", Usual::Minimize),
+];
+
+impl Usual {
+    fn run(self, cx: &mut App) {
+        match self {
+            #[cfg(target_os = "macos")]
+            Usual::Hide => cx.hide(),
+            #[cfg(target_os = "macos")]
+            Usual::HideOthers => cx.hide_other_apps(),
+            #[cfg(target_os = "macos")]
+            Usual::ShowAll => cx.unhide_other_apps(),
+            // Only a Mac hides apps; elsewhere no menu bar offers it.
+            #[cfg(not(target_os = "macos"))]
+            Usual::Hide | Usual::HideOthers | Usual::ShowAll => {}
+            Usual::Quit => cx.quit(),
+            Usual::Minimize => Self::in_front(cx, |window| window.minimize_window()),
+            Usual::Zoom => Self::in_front(cx, |window| window.zoom_window()),
+        }
+    }
+
+    fn in_front(cx: &mut App, then: fn(&mut Window)) {
+        if let Some(window) = cx.active_window() {
+            let _ = window.update(cx, |_, window, _| then(window));
+        }
+    }
+}
+
+/// The menu macOS keeps its list of open windows in, by name.
+const WINDOW_MENU: &str = "Window";
 
 /// The actions the system knows by a name of its own, so its Edit menu and its keys treat them as it does anywhere.
 const OS: &[(&str, OsAction)] = &[
@@ -99,6 +141,8 @@ pub fn controls(look: &Look, window: &Window) -> Option<Div> {
                     .justify_center()
                     .size(look.g(caption.button))
                     .window_control_area(area)
+                    // The press is the button's: the frame under it must not take it for a window drag.
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .role(Role::Button)
                     .aria_label(label)
                     .child(
@@ -133,14 +177,14 @@ pub fn options(options: WindowOptions, lights: &Lights, bar: &Bar) -> WindowOpti
     options
 }
 
-/// The app's menus for the system's menu bar: the app's own menu first (macOS names it after the app), then one per
-/// shortcut group (`settings.json` `groups`) with that group's actions under their labels. The system shows it only
-/// where it has a menu bar of its own.
+/// The app's menus for the system's menu bar: the app's own menu first (macOS names it after the app), then those of
+/// `settings.json` `menuBar`, a line between the runs of each. The system shows them only where it has a menu bar of
+/// its own.
 pub fn menus(cx: &mut App) {
     let design = live::design(cx);
     let words = &design.ui.window.words;
-    let groups = match Meta::parse(DEFAULT_SETTINGS) {
-        Ok(meta) => meta.groups,
+    let bar = match Meta::parse(DEFAULT_SETTINGS) {
+        Ok(meta) => meta.menu_bar,
         Err(e) => {
             log::warn!("menu bar: {e}");
             Vec::new()
@@ -154,31 +198,78 @@ pub fn menus(cx: &mut App) {
             None => MenuItem::action(label, Run(name)),
         })
     };
-    let app = Menu::new(words.app.clone()).items(
-        [
-            item("interface"),
-            Some(MenuItem::separator()),
-            Some(MenuItem::os_submenu(
-                words.services.clone(),
-                SystemMenuType::Services,
-            )),
-            Some(MenuItem::separator()),
-            Some(MenuItem::action(words.quit.clone(), Quit)),
-        ]
-        .into_iter()
-        .flatten(),
-    );
-    let rest = groups
-        .into_iter()
-        .map(|(group, names)| Menu::new(group).items(names.iter().filter_map(|n| item(n))));
-    let menus: Vec<Menu> = std::iter::once(app).chain(rest).collect();
+    let usual = |label: &String, act| MenuItem::action(label.clone(), act);
+    let app = lined(vec![
+        item("interface").into_iter().collect(),
+        vec![MenuItem::os_submenu(
+            words.services.clone(),
+            SystemMenuType::Services,
+        )],
+        vec![
+            usual(&words.hide, Usual::Hide),
+            usual(&words.hide_others, Usual::HideOthers),
+            usual(&words.show_all, Usual::ShowAll),
+        ],
+        vec![usual(&words.quit, Usual::Quit)],
+    ]);
+    let rest = bar.into_iter().map(|(name, runs)| {
+        let own = (name == WINDOW_MENU).then(|| {
+            vec![
+                usual(&words.minimize, Usual::Minimize),
+                usual(&words.zoom, Usual::Zoom),
+            ]
+        });
+        let runs = runs
+            .iter()
+            .map(|run| run.iter().filter_map(|n| item(n)).collect());
+        Menu::new(name).items(lined(own.into_iter().chain(runs).collect()))
+    });
+    let menus: Vec<Menu> = std::iter::once(Menu::new(words.app.clone()).items(app))
+        .chain(rest)
+        .collect();
+    // Bound first: a menu shows the keys its actions have by then.
+    if cfg!(target_os = "macos") {
+        cx.bind_keys(
+            USUAL_KEYS
+                .iter()
+                .map(|(keys, act)| KeyBinding::new(keys, *act, None)),
+        );
+    }
     parallax_system::set_app_menus(cx, menus);
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|usual: &Usual, cx| usual.run(cx));
+}
+
+/// The runs of a menu, a line between each two.
+fn lined(runs: Vec<Vec<MenuItem>>) -> Vec<MenuItem> {
+    let mut items = Vec::new();
+    for run in runs {
+        if !items.is_empty() {
+            items.push(MenuItem::separator());
+        }
+        items.extend(run);
+    }
+    items
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_menu_bar_names_actions_once_each() {
+        let bar = Meta::parse(DEFAULT_SETTINGS).unwrap().menu_bar;
+        let names: Vec<String> = bar
+            .into_iter()
+            .flat_map(|(_, runs)| runs)
+            .flatten()
+            .collect();
+        let known = |name: &String| ACTIONS.iter().any(|(n, ..)| n == name);
+        let once = |name: &String| names.iter().filter(|n| *n == name).count() == 1;
+        for name in &names {
+            assert!(known(name) && once(name), "{name}");
+        }
+        assert!(names.iter().any(|n| n == "copy"));
+    }
 
     #[test]
     fn the_lights_sit_in_the_bar() {

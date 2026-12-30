@@ -13,9 +13,18 @@ and the project follows [Semantic Versioning](https://semver.org/).
 - A number has a slider with a mark at the value Scute comes with, and a field with minus and plus. Hold one of them to
   keep going, press the value to type it, drag it sideways, or use the arrow keys (Shift for ten steps). Press the
   slider twice to go back. The wheel changes a number only once you have moved the pointer onto it.
+- The welcome has the same sliders, in percent. While you hold Terminal opacity or Terminal frost, the settings are as
+  see-through as the terminal will be. A row's help shows over its name and no longer covers its value.
 - Themes are cards, each a small terminal in its own colours. Press one to wear it, or its pen to change its colours.
 - Your choices are now on the Privacy page, and Recommendations on Shell and Rex.
 - The settings work from the keyboard: Tab and the arrows go from control to control.
+- Mac: the menu bar has File, Edit, View, Panes, Window and Help instead of fourteen menus, with the Hide, Quit, Minimize
+  and Zoom of any Mac app and their keys.
+- A tab's icon is that of the program running in it, or of the one that started it (`git log` is Git, not its pager).
+  Words in a title no longer pick it.
+- Behind another window Scute draws at full pace, where it was held to 30 frames a second, and the pattern goes on
+  moving. A tab's pulse rests there.
+- The rows of Menus and bar have names, and the bar's buttons and the menus' rows are chosen from a list of actions.
 
 ### Added
 
@@ -27,6 +36,10 @@ and the project follows [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - Giving the theme you wear another name no longer takes it off.
+- The window can be dragged by its frame, wherever the pattern shows, and not by the bar alone.
+- Mac: the pattern no longer goes flat after a while (Parallax 0.11.2).
+- Mac: a shell without Rex shows its program's icon in its tab.
+- The welcome says None where no wallpaper is chosen, and no longer says that everything on its last page is off.
 
 ## [1.1.2] - 2026-12-29
 
