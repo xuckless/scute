@@ -5,7 +5,7 @@ use crate::Error;
 use crate::rex::socket_path;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -14,6 +14,24 @@ const SOCKET_PATH_MAX: usize = 100;
 /// What follows a forward socket's host in its name: `.`, eight hex digits, `.sock`.
 const SOCKET_TAIL: usize = 14;
 const WAIT_STEP: Duration = Duration::from_millis(50);
+
+/// Runs the command it is given and ends it once our end of its input closes, which the system does for us however
+/// we end. Where a child can't be tied to its parent (macOS), ssh runs under this.
+#[cfg(unix)]
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+const TETHER: &str = r#"exec 3<&0; "$@" </dev/null 3<&- & c=$!; { read -r _ <&3; kill $c; } 2>/dev/null & w=$!; wait $c; s=$?; kill $w 2>/dev/null; exit $s"#;
+
+/// `command` under `TETHER`, with the input that holds it.
+#[cfg(unix)]
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+fn tethered(command: &Command) -> Command {
+    let mut c = Command::new("/bin/sh");
+    c.args(["-c", TETHER, "sh"])
+        .arg(command.get_program())
+        .args(command.get_args())
+        .stdin(Stdio::piped());
+    c
+}
 
 /// A running `ssh -N`, ended (and reaped) when dropped.
 struct Forward(Child);
@@ -26,7 +44,10 @@ impl Forward {
 
 impl Drop for Forward {
     fn drop(&mut self) {
-        let _ = self.0.kill();
+        // A tethered one ends ssh itself once its input closes; killing it first would leave ssh running.
+        if self.0.stdin.take().is_none() {
+            let _ = self.0.kill();
+        }
         let _ = self.0.wait();
     }
 }
@@ -55,16 +76,31 @@ fn listening(path: &Path) -> bool {
     };
 }
 
-/// Waits until something answers on `path`, or `wait_ms` passes.
-fn wait_listen(local: &Path, wait_ms: u64) -> bool {
+/// Waits until `done`, or `wait_ms` passes.
+fn within(wait_ms: u64, mut done: impl FnMut() -> bool) -> bool {
     let end = Instant::now() + Duration::from_millis(wait_ms);
     while Instant::now() < end {
-        if listening(local) {
+        if done() {
             return true;
         }
         std::thread::sleep(WAIT_STEP);
     }
     false
+}
+
+/// What `command` says, ended when it has said nothing for `wait_ms`: ssh by itself waits for a silent host far longer.
+/// For short answers only, as its output is read once it has ended.
+fn answer(mut command: Command, wait_ms: u64) -> Result<Output, Error> {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if !within(wait_ms, || !matches!(child.try_wait(), Ok(None))) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(Error::Unreachable("ssh didn't answer in time".into()));
+    }
+    Ok(child.wait_with_output()?)
 }
 
 fn ssh(args: &[&str]) -> Command {
@@ -144,11 +180,11 @@ pub fn reach(endpoint: &str, wait_ms: u64) -> Result<PathBuf, Error> {
     let Some(host) = endpoint.strip_prefix("ssh://") else {
         return Err(Error::Unreachable(format!("can't reach {endpoint} yet")));
     };
-    let remote = ssh(&[
+    let ask = ssh(&[
         host,
         "printf %s \"${REX_SERVER:-$XDG_RUNTIME_DIR/rex/server.sock}\"",
-    ])
-    .output()?;
+    ]);
+    let remote = answer(ask, wait_ms)?;
     if !remote.status.success() {
         // ssh's own last line says why (a refused key, an unknown host, no route).
         let why = String::from_utf8_lossy(&remote.stderr);
@@ -183,7 +219,7 @@ pub fn reach(endpoint: &str, wait_ms: u64) -> Result<PathBuf, Error> {
         }
     };
     started?;
-    if wait_listen(&local, wait_ms) {
+    if within(wait_ms, || listening(&local)) {
         Ok(local)
     } else {
         Err(Error::Protocol(format!(
@@ -192,9 +228,9 @@ pub fn reach(endpoint: &str, wait_ms: u64) -> Result<PathBuf, Error> {
     }
 }
 
-/// Starts `ssh -N` forwarding `local` to `remote` on `host`. On Linux it ends with the process that started it, which
-/// is why it starts on our runtime's own thread: that signal follows the starting *thread*, and callers' threads
-/// come and go.
+/// Starts `ssh -N` forwarding `local` to `remote` on `host`, which ends with us however we end: on Linux by the
+/// parent's death signal, which is why it starts on our runtime's own thread (the signal follows the starting
+/// *thread*, and callers' threads come and go); on other Unixes under `TETHER`.
 fn spawn(host: &str, local: &Path, remote: &str) -> Result<Child, Error> {
     let forward = format!("{}:{remote}", local.display());
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
@@ -217,6 +253,8 @@ fn spawn(host: &str, local: &Path, remote: &str) -> Result<Child, Error> {
             });
         }
     }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    let mut cmd = tethered(&cmd);
     let (tx, rx) = std::sync::mpsc::channel();
     crate::rex::runtime()?.spawn(async move {
         let _ = tx.send(cmd.spawn());
@@ -229,6 +267,37 @@ fn spawn(host: &str, local: &Path, remote: &str) -> Result<Child, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_silent_host_is_given_up_in_time() {
+        let mut silent = Command::new("sleep");
+        silent.arg("5");
+        let asked = Instant::now();
+        assert!(answer(silent, 100).is_err());
+        assert!(asked.elapsed() < Duration::from_secs(2));
+    }
+
+    /// The tether holds on every Unix, though only those without a parent's death signal use it.
+    #[cfg(unix)]
+    #[test]
+    fn a_tethered_child_ends_when_our_end_closes() {
+        let said = std::env::temp_dir().join(format!("scute-tether-{}", std::process::id()));
+        let script = format!("echo $$ >'{}'; exec sleep 30", said.display());
+        let mut child = Command::new("sh");
+        child.args(["-c", &script]);
+        let held = Forward(tethered(&child).spawn().expect("sh"));
+        let mut pid = None;
+        assert!(within(2000, || {
+            pid = (std::fs::read_to_string(&said).ok())
+                .and_then(|p| p.trim().parse::<libc::pid_t>().ok());
+            pid.is_some()
+        }));
+        let _ = std::fs::remove_file(said);
+        drop(held);
+        // SAFETY: signal 0 only asks whether the process is there.
+        assert!(within(2000, || pid
+            .is_some_and(|p| unsafe { libc::kill(p, 0) } != 0)));
+    }
 
     #[test]
     fn socket_names_fit_and_differ() {
