@@ -4,7 +4,7 @@
 
 use parallax::gpui::{
     App, BackdropMaterial, Font, FontFallbacks, FontFeatureTag, FontFeatures, FontStyle,
-    FontWeight, Hsla, Keystroke, LineCap, LineJoin, Pixels, Size, Window, font, px, rgb,
+    FontWeight, Global, Hsla, Keystroke, LineCap, LineJoin, Pixels, Size, Window, font, px, rgb,
 };
 use parallax::motion::curves::Cubic;
 use parallax::motion::{Timing, Transition};
@@ -25,6 +25,10 @@ pub fn vt(c: scute_vt::Rgb) -> Hsla {
 pub fn to_vt(c: Rgb) -> scute_vt::Rgb {
     scute_vt::Rgb(c.0[0], c.0[1], c.0[2])
 }
+
+/// The screen Parallax's theme, one for the whole app, was last sized for (`Look::apply`).
+pub struct Worn(pub Screen);
+impl Global for Worn {}
 
 /// The screen a window is on, as far as the chrome's size goes: its density and its width. One value, so a move to
 /// another monitor or an OS zoom is one comparison (`Scute::render`).
@@ -524,6 +528,7 @@ impl Look {
             }
         }
         theme.set(cx);
+        cx.set_global(Worn(self.screen));
     }
 }
 

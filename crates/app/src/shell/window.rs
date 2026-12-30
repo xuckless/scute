@@ -4,8 +4,8 @@
 use super::frame::{Frame, Part};
 use super::{Closed, Film, Moved, Over, Scute, Shut, TYPING, on_block};
 use crate::live::{self, Live};
-use crate::look::{Look, Room, Screen, room, sized};
-use crate::restore::{Saved, State};
+use crate::look::{Look, Room, Screen, Worn, fit, room, sized};
+use crate::restore::{Mode, Saved, State};
 use crate::settings::Open;
 use crate::wallpaper;
 use parallax::gpui::{
@@ -122,7 +122,7 @@ pub fn open(cx: &mut App) {
                 state.tabs.clear();
             }
             if !restore.window {
-                (state.window, state.maximized) = (None, false);
+                (state.window, state.mode) = (None, Mode::Windowed);
             }
             window_for(state, None, cx)
         }
@@ -153,11 +153,16 @@ pub(super) fn window_for(state: State, moved: Option<Moved>, cx: &mut App) {
     let [width, height] = state.window.unwrap_or([w.width, w.height]);
     // `centered` keeps a restored or default size inside the display's visible bounds: never larger than the screen.
     let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
-    let [least_w, least_h] = w.least.map(|n| px(n * ui.grid));
+    // The least is set once, before the window's density is known: the design's grid at this screen's fit, not put on
+    // device pixels, as that would take one density for another.
+    let design = live::design(cx);
+    let grid = design.ui.grid * fit(screen.width.unwrap_or(f32::NAN), &design.ui.fit);
+    let [least_w, least_h] = w.least.map(|n| px(n * grid));
     let options = WindowOptions {
-        window_bounds: Some(match state.maximized {
-            true => WindowBounds::Maximized(bounds),
-            false => WindowBounds::Windowed(bounds),
+        window_bounds: Some(match state.mode {
+            Mode::Windowed => WindowBounds::Windowed(bounds),
+            Mode::Maximized => WindowBounds::Maximized(bounds),
+            Mode::Fullscreen => WindowBounds::Fullscreen(bounds),
         }),
         window_min_size: Some(size(least_w, least_h)),
         window_background: background,
@@ -359,6 +364,14 @@ impl Scute {
         // session may have taken it: coming to the front takes it back.
         self._activation = Some(cx.observe_window_activation(window, |s, window, cx| {
             if window.is_window_active() {
+                // Parallax's theme is one for the app: windows on screens of two sizes take turns, the one in use
+                // wearing its own. (Sizing it as each draws would have them redraw each other for ever.)
+                if cx
+                    .try_global::<Worn>()
+                    .is_some_and(|w| w.0 != s.look.screen)
+                {
+                    s.look.apply(cx);
+                }
                 s.claim(cx);
                 // A word said while another app was in front shows now, not never.
                 s.show_said(cx);
@@ -383,9 +396,7 @@ impl Scute {
                     s.open(Over::Quit(window.mouse_position()), window, cx);
                     return false;
                 }
-                s.save(window, cx);
-                s.forget(window);
-                s.end_closed(&[], cx);
+                s.leave(window, cx);
                 true
             })
             .unwrap_or(true)
