@@ -5,8 +5,8 @@ use super::svg::PictureFile;
 use crate::look::hsla;
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
-    AnyElement, App, ImageSource, IntoElement, ObjectFit, ParentElement, Styled, StyledImage,
-    Window, div, img, relative,
+    AnyElement, App, ImageSource, InteractiveElement, IntoElement, ObjectFit, ParentElement,
+    Styled, StyledImage, Window, div, img, relative,
 };
 use parallax_animated_svg::animated_svg;
 use scute_config::scee::Show;
@@ -123,6 +123,8 @@ pub fn draw(
             .overflow_hidden()
             .into_any_element(),
         None => still
+            // Without an id of its own a moving picture stays on its first frame.
+            .id(("picture", id))
             .absolute()
             .left(left)
             .top(top)
