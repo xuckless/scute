@@ -884,6 +884,7 @@ mod tests {
         "settings.page.mark",
         "settings.page.about",
         "settings.page.version",
+        "settings.page.overdraw",
         "settings.slider.width",
         "settings.slider.least",
         "settings.slider.height",

@@ -627,6 +627,8 @@
     ["ui/settings/page/slide", {"name": "Fold slide distance", "unit": "steps", "min": 0, "max": 12, "step": 0.5}],
     ["ui/settings/page/mark", {"name": "App mark size", "unit": "steps", "min": 6, "max": 40, "step": 1}],
     ["ui/settings/page/about", {"name": "About row height", "unit": "steps", "min": 8, "max": 48, "step": 1}],
+    ["ui/settings/page/long", {"name": "Rows made at once", "min": 1, "max": 100, "step": 1, "help": "A longer card is drawn a row at a time, only what shows"}],
+    ["ui/settings/page/overdraw", {"name": "Rows kept beyond the edge", "unit": "steps", "min": 0, "max": 400, "step": 10}],
     ["ui/settings/page/version", {"name": "Version text size", "unit": "steps", "min": 2, "max": 10, "step": 0.25}],
     ["ui/settings/slider", {"name": "Slider"}],
     ["ui/settings/slider/width", {"name": "Width", "unit": "steps", "min": 20, "max": 120, "step": 1}],

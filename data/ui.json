@@ -42,7 +42,7 @@
     "row": {"height": 11, "pad": 3, "gap": 4, "radius": 2.25, "hover": 0.05, "name": 49, "nameTight": 30, "nameLong": 88},
     "welcomeRow": {"height": 9, "pad": 3, "gap": 2, "radius": 2, "hover": 0.04, "name": 56, "nameTight": 32, "nameLong": 130},
     "rail": {"width": 54, "pad": [3, 2, 2, 3], "row": 8, "inset": 2.5, "radius": 2.25, "gap": 0.5, "head": [4, 1.5]},
-    "page": {"pad": [4.5, 7, 10, 6], "title": 5, "titleRow": 7, "titleGap": 3.5, "card": 160, "cardPad": 1.5, "cardGap": 3, "cardRadius": 3.5, "more": 9, "slide": 2, "mark": 14, "about": 22, "version": 4},
+    "page": {"pad": [4.5, 7, 10, 6], "title": 5, "titleRow": 7, "titleGap": 3.5, "card": 160, "cardPad": 1.5, "cardGap": 3, "cardRadius": 3.5, "more": 9, "slide": 2, "mark": 14, "about": 22, "version": 4, "long": 10, "overdraw": 100},
     "slider": {"width": 60, "least": 20, "height": 7, "groove": 1, "tick": [0.5, 1], "tickAt": 5.25, "knob": 4, "hover": 1.12, "press": 1.25},
     "number": {"width": 26, "height": 7, "button": 6, "radius": 2, "repeatMs": [350, 60]},
     "switch": {"width": 9, "height": 5, "knob": 3.5, "inset": 0.75},

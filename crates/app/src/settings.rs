@@ -8,6 +8,7 @@
 mod changes;
 mod choice;
 mod items;
+mod list;
 mod mode;
 mod numbers;
 mod page;
@@ -34,7 +35,8 @@ use crate::live::{self, Live};
 use crate::look::{Lie, Look, Room, Screen, room};
 use parallax::gpui::{
     AnyWindowHandle, AppContext as _, Context, Entity, EventEmitter, FocusHandle, KeyDownEvent,
-    ScrollHandle, Subscription, UniformListScrollHandle, Window, point, px,
+    ListState, ScrollHandle, SharedString, Subscription, UniformListScrollHandle, Window, point,
+    px,
 };
 use scute_config::walk::{DEFAULT_SETTINGS, Kind, Settings as Meta, under};
 use scute_config::{Platform, RowUi};
@@ -69,7 +71,11 @@ pub struct Settings {
     unfolded: HashSet<String>,
     /// Groups of Your choices pressed shut (they start open).
     shut: HashSet<String>,
+    /// The welcome's scroll.
     scroll: ScrollHandle,
+    /// The page's list, and what stands down it: each block's key, and the handle that says the keyboard is in it.
+    list: ListState,
+    shown: Vec<(SharedString, FocusHandle)>,
     /// The number the pointer was last moved onto: the only one the wheel turns, so a page scrolling under a pointer
     /// at rest changes nothing.
     resting: Option<String>,
@@ -142,6 +148,12 @@ impl Settings {
             &look.ui.fit,
         );
         let answers = [cx.focus_handle(), cx.focus_handle()];
+        let list = Self::empty_list(px(look.px(look.ui.settings.page.overdraw).into()));
+        // A page scrolling under a pointer at rest turns no number.
+        let me = cx.entity().downgrade();
+        list.set_scroll_handler(move |_, _, cx| {
+            let _ = me.update(cx, |s: &mut Settings, _| s.resting = None);
+        });
         let first = meta.pages().next().map(|p| p.id.clone());
         let view = View::Page(first.unwrap_or_default());
         let mut pane = Settings {
@@ -157,6 +169,8 @@ impl Settings {
             unfolded: HashSet::new(),
             shut: HashSet::new(),
             scroll: ScrollHandle::new(),
+            list,
+            shown: Vec::new(),
             resting: None,
             filter: Filter::All,
             dyeing: None,
@@ -271,6 +285,7 @@ impl Settings {
             }
         });
         self.scroll.set_offset(point(px(0.), px(0.)));
+        self.list.scroll_to(Default::default());
         cx.notify()
     }
 
@@ -322,14 +337,17 @@ impl Settings {
             }
             Act::Walk { back } => {
                 cx.stop_propagation();
-                self.in_window(cx, move |_, window, cx| match back {
-                    true => window.focus_prev(cx),
-                    false => window.focus_next(cx),
+                self.in_window(cx, move |s, window, cx| {
+                    match back {
+                        true => window.focus_prev(cx),
+                        false => window.focus_next(cx),
+                    }
+                    s.reveal(window, cx)
                 })
             }
             Act::Other => {
                 cx.stop_propagation();
-                self.in_window(cx, Self::other_answer)
+                self.in_window(cx, |s, window, cx| s.other_answer(window, cx))
             }
             Act::Type(path) => self.edit(&path, Kind::Number, cx),
         }
@@ -340,7 +358,7 @@ impl Settings {
     fn in_window(
         &self,
         cx: &mut Context<Self>,
-        f: impl FnOnce(&Self, &mut Window, &mut Context<Self>) + 'static,
+        f: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let (me, window) = (cx.entity(), self.window);
         cx.defer(move |cx| {

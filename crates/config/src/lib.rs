@@ -614,6 +614,10 @@ pub struct PageUi {
     pub mark: f32,
     pub about: f32,
     pub version: f32,
+    /// A card of more rows than this is made a row at a time, only what is on show.
+    pub long: usize,
+    /// How far beyond the page's edges rows are still made, so the keyboard walks on into them.
+    pub overdraw: f32,
 }
 
 /// The slider (grid): its track narrows to `least` where the row is short of room.

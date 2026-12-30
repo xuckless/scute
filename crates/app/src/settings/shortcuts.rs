@@ -1,5 +1,6 @@
 //! The shortcuts: every action, grouped, each with its bindings to record, clear and reset.
 
+use super::list::{Block, make};
 use super::mode::{Event, Mode};
 use super::row::{on_hover, tool};
 use super::view::{Go, View};
@@ -15,6 +16,7 @@ use parallax::gpui::{
 use scute_config::walk::{join, words};
 use scute_config::{Chord, Keys, Platform};
 use serde_json::json;
+use std::rc::Rc;
 
 impl Settings {
     /// The shortcuts page narrowed to `action` (searched by its `label`), waiting for its first binding's new
@@ -101,9 +103,9 @@ impl Settings {
         &self,
         query: &str,
         cx: &mut Context<Self>,
-    ) -> Vec<(String, Vec<AnyElement>)> {
+    ) -> Vec<(String, Vec<Block>)> {
         let platform = Platform::current();
-        let names = self.every_action(cx);
+        let names = Rc::new(self.every_action(cx));
         // The groups in order, each with its actions as settings.json lists them; one in no group comes after all.
         let grouped =
             |name: &str| (self.meta.groups.iter()).any(|(_, of)| of.iter().any(|n| n == name));
@@ -122,7 +124,7 @@ impl Settings {
         let q = query.to_lowercase();
         let mut out = Vec::new();
         for (group, actions) in groups {
-            let mut rows: Vec<AnyElement> = Vec::new();
+            let mut rows: Vec<Block> = Vec::new();
             for (name, label) in actions {
                 let specs = specs_of(cx, name);
                 // Each chord keeps its place among the specs as the file holds them: that place is what `bind`
@@ -143,7 +145,12 @@ impl Settings {
                 {
                     continue;
                 }
-                rows.push(self.action_row((name, label), &names, (specs.len(), chords), cx));
+                let (name, label, names) = (name.clone(), label.clone(), names.clone());
+                let (key, count) = (SharedString::from(format!("key {name}")), specs.len());
+                let row = make(move |s, cx| {
+                    s.action_row((&name, &label), &names, (count, chords.clone()), cx)
+                });
+                rows.push((key, row));
             }
             out.push((group, rows));
         }
