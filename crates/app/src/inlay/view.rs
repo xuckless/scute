@@ -48,7 +48,7 @@ pub fn button(
         .active(|d| d.bg(wash(0.14)))
         .aria_label(label)
         .on_click(on)
-        .child(icon(glyph).color(hsla(r.ink)))
+        .child(icon(glyph).morphs(id).color(hsla(r.ink)))
         .into_any_element()
 }
 

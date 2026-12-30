@@ -6,7 +6,7 @@ use super::mode::{Event, Mode};
 use super::rail::{Rail, rail};
 use super::row::{Tip, tool};
 use super::values::{Known, Walked};
-use super::view::{Go, View};
+use super::view::{Go, Open, View};
 use super::{SHORTCUTS, Settings, SettingsEvent, toggle};
 use crate::card::Cards;
 use crate::controls::{self, Act, Dress, act, reach};
@@ -17,7 +17,7 @@ use parallax::gpui::{
     AnyElement, AnyView, App, AppContext as _, Context, CornerShape, Div, FontWeight,
     InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, ParentElement, Render, Role,
     SharedString, Stateful, StatefulInteractiveElement, Styled, StyledTransform as _, Window, div,
-    px, turns,
+    px,
 };
 use parallax::icons::icon;
 use parallax::prelude::ActiveTheme as _;
@@ -25,6 +25,16 @@ use parallax_style::transition::{Props, TransitionExt as _};
 use scute_config::walk::{Item, Kind, Page, Part, Spot, under, words};
 use serde_json::Value;
 use std::rc::Rc;
+
+/// What the settings stand on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ground {
+    Solid,
+    /// What the terminal is about to be: its frost with its ground on that.
+    Terminal,
+    /// The welcome's panel alone, with the field around it.
+    Field,
+}
 
 /// The settings a card's part draws itself, so they are not rows as well.
 const DRAWN: &[&str] = &["themes", SHORTCUTS];
@@ -38,7 +48,8 @@ pub(super) fn head(look: &Look, words: String) -> AnyElement {
     div()
         .flex_none()
         .h(look.g(8.))
-        .pl(look.g(3.))
+        // Over its rows' names.
+        .pl(look.g(look.ui.settings.row.pad))
         .pt(look.g(2.))
         .flex()
         .items_center()
@@ -65,13 +76,6 @@ impl Render for Settings {
         let r = &look.roles;
         let ui = &look.ui;
         let walked = self.walked(cx);
-        let me = cx.entity().downgrade();
-        let fold = move |name: String, cx: &mut App| {
-            let _ = me.update(cx, |s, cx| {
-                toggle(&mut s.shut, &name);
-                cx.notify()
-            });
-        };
         let tip = {
             let look = look.clone();
             move |help: String, cx: &mut App| -> AnyView {
@@ -79,7 +83,13 @@ impl Render for Settings {
             }
         };
         let inside: Vec<AnyElement> = match &self.view {
-            View::Welcome(id) => self.welcome(id, shape, &walked.rows, fold, tip, cx),
+            View::Welcome(id) => self.welcome(
+                id,
+                (shape, window.viewport_size().map(f32::from)),
+                &walked,
+                tip,
+                cx,
+            ),
             View::Page(_) | View::Search { .. } | View::Found { .. } => {
                 self.pages(shape, &walked, tip, cx)
             }
@@ -98,15 +108,18 @@ impl Render for Settings {
             })
             .rounded(px(ui.pane.radius))
             .corner_shape(CornerShape::Continuous)
-            // Solid, or what the terminal is about to be: its frost with its ground on that.
-            .map(|d| match self.previews() {
-                true => d.backdrop(look.milk(ui.pane.frost)).child(
+            .map(|d| match self.ground() {
+                Ground::Terminal => d.backdrop(look.milk(ui.pane.frost)).child(
                     div()
                         .absolute()
                         .inset_0()
                         .bg(hsla(r.ground).opacity(ui.pane.opacity)),
                 ),
-                false => d.bg(hsla(r.ground)),
+                Ground::Solid => d.bg(hsla(r.ground)),
+                Ground::Field => d,
+            })
+            .when(self.ground() != Ground::Field, |d| {
+                d.shadow(look.shadows().sm)
             })
             .overflow_hidden()
             .font_family(SharedString::from(ui.kind.text.clone()))
@@ -136,8 +149,17 @@ impl Render for Settings {
 const PREVIEWS: &[&str] = &["ui/pane/opacity", "ui/pane/frost"];
 
 impl Settings {
-    /// Whether the sheet is as see-through as the terminal now: while one of `PREVIEWS` is held.
-    pub fn previews(&self) -> bool {
+    /// What the settings stand on now.
+    pub fn ground(&self) -> Ground {
+        match self.dress() {
+            Dress::Welcome => Ground::Field,
+            Dress::Page if self.previews() => Ground::Terminal,
+            Dress::Page => Ground::Solid,
+        }
+    }
+
+    /// Whether what stands under the rows is as see-through as the terminal: while one of `PREVIEWS` is held.
+    pub(super) fn previews(&self) -> bool {
         self.look.ui.pane.opacity < 1.
             && matches!(&self.mode, Mode::Slide { path, .. } if PREVIEWS.contains(&path.as_str()))
     }
@@ -222,13 +244,12 @@ impl Settings {
             Rail::Named => {}
             // With no words in the rail, the search and the import go over the page.
             Rail::Icons | Rail::Top => {
-                let finder = make(|s, cx| {
+                let finder = make(|s, _| {
                     let (look, ui) = (&s.look, &s.look.ui.settings);
                     div()
                         .flex_none()
-                        .pr(look.g(ui.button.height))
                         .pb(look.g(ui.page.card_gap))
-                        .child(s.finder(cx).max_w(look.g(ui.page.card / 2.)))
+                        .child(s.finder().max_w(look.g(ui.page.card / 2.)))
                         .into_any_element()
                 });
                 body.push(("finder".into(), finder));
@@ -280,24 +301,6 @@ impl Settings {
                 column.child(list.pt(look.g(top)).pb(look.g(bottom)).flex_1())
             }
         };
-        let close = tool(
-            "close-settings".into(),
-            &look,
-            "x",
-            self.meta.words.close.clone(),
-            {
-                let me = cx.entity().downgrade();
-                move |_, cx| {
-                    let _ = me.update(cx, |_, cx| cx.emit(SettingsEvent::Close));
-                }
-            },
-        );
-        // At the page's own corner, under a rail along the top.
-        let corner = div()
-            .absolute()
-            .top(look.g(look.ui.settings.rail.pad[0]))
-            .right(look.g(look.ui.settings.rail.pad[0]))
-            .child(close);
         let beside = div()
             .relative()
             .flex_1()
@@ -305,8 +308,19 @@ impl Settings {
             .min_h_0()
             .flex()
             .child(column)
-            .child(corner);
+            .children((!crate::chrome::BAR_CROSS).then(|| self.corner(cx)));
         vec![rail.into_any_element(), beside.into_any_element()]
+    }
+
+    /// The cross in the page's corner, where the bar has none (`chrome::BAR_CROSS`).
+    fn corner(&self, cx: &mut Context<Self>) -> Div {
+        let (look, me) = (&self.look, cx.entity().downgrade());
+        let inset = look.g(look.ui.settings.rail.pad[0]);
+        let label = self.meta.words.close.clone();
+        let close = tool("close-settings".into(), look, "x", label, move |_, cx| {
+            let _ = me.update(cx, |_, cx| cx.emit(SettingsEvent::Close));
+        });
+        div().absolute().top(inset).right(inset).child(close)
     }
 
     /// The field the settings are pasted in, while one is open.
@@ -316,7 +330,6 @@ impl Settings {
             Mode::Idle
             | Mode::Edit { .. }
             | Mode::AddKey { .. }
-            | Mode::Choice(_)
             | Mode::Colour { .. }
             | Mode::Bezier(_)
             | Mode::Scrub { .. }
@@ -379,6 +392,22 @@ impl Settings {
                 },
             )
         });
+        // The shortcuts are found by their keys too, and what a chord does leads on to the next.
+        let find = match (&self.view, page) {
+            (View::Found { .. }, _) => true,
+            (View::Page(_), Some(p)) => self.holds(&p.id, Part::Shortcuts),
+            (View::Page(_) | View::Search { .. } | View::Welcome(_), _) => false,
+        };
+        let find = find.then(|| {
+            let me = cx.entity().downgrade();
+            let label = (Some("keyboard"), said.find_key.clone());
+            act("find-key", look, label, Act::Plain, move |_, window, cx| {
+                let _ = me.update(cx, |s, cx| {
+                    window.focus(&s.focus, cx);
+                    s.go(Event::Open(Mode::FindKey), cx)
+                });
+            })
+        });
         div()
             .flex_none()
             .h(look.g(ui.title_row))
@@ -397,6 +426,7 @@ impl Settings {
                     .child(title),
             )
             .children(reset)
+            .children(find)
     }
 
     /// A card with `rows` on it.
@@ -418,7 +448,8 @@ impl Settings {
             .flex_col()
             .rounded(look.g(ui.card_radius))
             .corner_shape(CornerShape::Continuous)
-            .bg(hsla(look.roles.rest))
+            .bg(hsla(look.card()))
+            .shadow(look.shadows().sm)
             .when(!top, |d| d.pt(none).rounded_tl(none).rounded_tr(none))
             .when(!bottom, |d| {
                 d.pb(none).mb(none).rounded_bl(none).rounded_br(none)
@@ -427,7 +458,7 @@ impl Settings {
     }
 
     /// Cards under quiet heads.
-    fn grouped(&self, groups: Vec<(String, Vec<Block>)>) -> Vec<Block> {
+    pub(super) fn grouped(&self, groups: Vec<(String, Vec<Block>)>) -> Vec<Block> {
         (groups.into_iter())
             .filter(|(_, rows)| !rows.is_empty())
             .flat_map(|(name, rows)| {
@@ -548,7 +579,12 @@ impl Settings {
             Part::Welcome => vec![self.said(
                 &said.welcome,
                 &said.again,
-                cx.listener(|s, _, _, cx| s.turn(Go::Begin, cx)),
+                cx.listener(|s, _, _, cx| s.open(Open::Welcome, cx)),
+            )],
+            Part::News => vec![self.said(
+                &said.news,
+                &said.again,
+                cx.listener(|s, _, _, cx| s.open(Open::News(""), cx)),
             )],
             Part::Folder => vec![self.said(&said.folder, &said.open, |_, _, cx| {
                 Settings::open_folder(cx)
@@ -615,8 +651,6 @@ impl Settings {
         let (look, ui) = (&self.look, &self.look.ui.settings);
         let open = self.unfolded.contains(page);
         let (id, name) = (page.to_owned(), self.meta.words.advanced.clone());
-        let motion = cx.theme().motion.clone();
-        let turned = turns(if open { 0.25 } else { 0. });
         reach(div().id(SharedString::from(format!("more {id}"))), look)
             .flex_none()
             .self_start()
@@ -639,11 +673,13 @@ impl Settings {
                 cx.notify()
             }))
             .child(
-                div()
-                    .id(SharedString::from(format!("turn {page}")))
-                    .rotate(turned)
-                    .child(icon("chevron-right").color(hsla(look.roles.ink2)))
-                    .transition(Props::ROTATE, motion.fast_spatial.clone()),
+                icon(if open {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                })
+                .morphs(SharedString::from(format!("turn {}", page)))
+                .color(hsla(look.roles.ink2)),
             )
             .child(name)
     }
@@ -753,9 +789,11 @@ impl Settings {
     }
 
     /// Your choices, each a switch after its name; what it means shows on hover. One whose settings all have a row on a
-    /// card is not said twice.
-    fn choice_cards(&self) -> Vec<(String, Vec<Block>)> {
-        let carded = |path: &String| self.meta.place(path).is_some_and(|p| p.spot == Spot::Card);
+    /// card is not said twice on a page; the welcome, which has no such cards, says them all.
+    pub(super) fn choice_cards(&self) -> Vec<(String, Vec<Block>)> {
+        let page = self.dress() == Dress::Page;
+        let carded =
+            |path: &String| page && self.meta.place(path).is_some_and(|p| p.spot == Spot::Card);
         (self.meta.choices.iter())
             .map(|group| {
                 let left = (group.choices.iter()).filter(|c| !c.set.keys().all(carded));
@@ -769,18 +807,18 @@ impl Settings {
                         let row = controls::line(id.clone(), look, &ui)
                             .child(
                                 div()
-                                    .flex_shrink(1.)
-                                    .w(look.g(ui.name_long))
+                                    .map(|d| match s.dress() {
+                                        Dress::Page => d.flex_shrink(1.).w(look.g(ui.name_long)),
+                                        Dress::Welcome => d.flex_1().min_w_0(),
+                                    })
                                     .py(look.g(ui.gap / 4.))
                                     .child(c.name.clone()),
                             )
                             .child(controls::toggle(
                                 SharedString::from(format!("is {}", c.name)),
-                                look,
                                 c.name.clone(),
                                 is,
                                 move |to, _, cx| crate::choices::turn(&set, to, cx),
-                                cx,
                             ));
                         s.tipped(row, c.about.clone()).into_any_element()
                     });

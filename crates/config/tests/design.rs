@@ -1,4 +1,4 @@
-use scute_config::{Allow, Design, Field, FieldOverride, RAMPS, Rgb, contrast};
+use scute_config::{Allow, Design, Field, FieldOverride, RAMPS, Rgb, contrast, mix};
 
 #[test]
 fn roles_match_derive_ts() {
@@ -28,7 +28,17 @@ fn every_theme_reads() {
     let design = Design::defaults().unwrap();
     for theme in &design.themes {
         let r = theme.roles(&design.ui.derive);
+        let lift = design.ui.settings.page.lift[usize::from(!theme.is_light(&design.ui.derive))];
+        let card = mix(r.ground, r.raised, f64::from(lift));
+        // An off switch's track as it lies on a card.
+        let rest = f64::from(design.ui.settings.switch.rest);
+        let track = Rgb([0, 1, 2].map(|i| {
+            let (ink, card) = (f64::from(r.ink.0[i]), f64::from(card.0[i]));
+            (card + (ink - card) * rest).round() as u8
+        }));
         let rows = [
+            ("an off switch on a card", track, card, 3.0),
+            ("an off switch's knob", r.ground, track, 3.0),
             ("ink on ground", r.ink, r.ground, 7.0),
             ("ink on raised", r.ink, r.raised, 7.0),
             ("ink2 on frame", r.ink2, r.frame, 4.5),
@@ -530,5 +540,29 @@ fn every_mark_is_whole() {
             "{}",
             m.name
         );
+    }
+}
+
+#[test]
+fn every_theme_has_a_prompt_of_its_own() {
+    let design = Design::defaults().unwrap();
+    let blocks = |name: &str| {
+        let theme = design.themes.iter().find(|t| t.name == name);
+        theme.expect(name).roles(&design.ui.derive).blocks()
+    };
+    // (theme, folder, clean branch, changed branch): the accent's colour first, then green and yellow where they are free.
+    let table = [
+        ("nacre", [4, 2, 3]),
+        ("walnut", [3, 2, 5]),
+        ("matcha", [2, 6, 3]),
+        ("Everforest Dark", [2, 5, 3]),
+        ("Nord", [6, 2, 3]),
+    ];
+    for (name, want) in table {
+        assert_eq!(blocks(name), want, "{name}");
+    }
+    for theme in &design.themes {
+        let [a, b, c] = blocks(&theme.name);
+        assert!(a != b && b != c && a != c, "{}", theme.name);
     }
 }

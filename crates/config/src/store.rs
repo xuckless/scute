@@ -287,6 +287,12 @@ pub const KIT_ENV: [(&str, &str); 3] = [
 /// The chosen prompt (`shell.json` `preset`) under `data_dir()`: the app writes it, the shells read it.
 pub const PROMPT_FILE: &str = "shell/prompt";
 
+/// The colours of the prompt's blocks (`Roles::blocks`) beside it, read by the shells before each prompt.
+pub const COLOURS_FILE: &str = "shell/colours";
+
+/// The Starship preset a Starship with no config is pointed at, in the same colours.
+pub const AGNOSTER_FILE: &str = "shell/starship/agnoster.toml";
+
 /// `$XDG_STATE_HOME/scute`, `~/.local/state/scute`, or `%LOCALAPPDATA%\scute`.
 pub fn state_dir() -> Option<PathBuf> {
     folder(2)

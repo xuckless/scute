@@ -175,6 +175,7 @@ impl Scute {
             .flex_col()
             .rounded(px(pn.radius))
             .corner_shape(CornerShape::Continuous)
+            .shadow(self.look.shadows().sm)
             .bg(hsla(r.ground))
             .overflow_hidden()
             .child(spot(&self.spots, Spot::Panel(pane.entity_id())))
@@ -330,6 +331,7 @@ impl Scute {
             .flex_col()
             .rounded(px(pn.radius))
             .corner_shape(CornerShape::Continuous)
+            .shadow(self.look.shadows().sm)
             // Solid, or (`pane.opacity` under 1) milky frost over the field, the terminal painting its own
             // ground see-through on top (grid.rs), so nothing is painted twice.
             .map(|d| {

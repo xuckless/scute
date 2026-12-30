@@ -100,17 +100,22 @@ _scute_agnoster() {
     "${PROMPT_USERHOST-}:${PROMPT_SEPARATOR-}:${PROMPT_DIRECTORY-}:${PROMPT_START-}${PROMPT_END-}:${PROMPT_COLOR-}" == '\u@\h:::\w::'3[25] ]] && is=1
   [[ -n $is ]] || return 0
   _scute_git
-  local bad= root= user='\u' git='\[\e[49;34m\]'
+  # The blocks (folder, clean branch, changed branch) take the theme's colours, which the app keeps in a file: read
+  # before each prompt, so a shell already open follows a change of theme.
+  local a= b= c=
+  [[ -r $_scute_root/shell/colours ]] && IFS=' ' builtin read -r a b c <"$_scute_root/shell/colours"
+  a=${a:-4}
+  local bad= root= user='\u' git='\[\e[49;3'$a'm\]'
   (($1)) && bad='\[\e[31m\]✘'
   ((EUID)) || root='\[\e[33m\]⚡' user='\[\e[33m\]\u\[\e[39m\]'
   if [[ -n $_scute_ref ]]; then
-    local bg=2
-    [[ -n $_scute_dirty ]] && bg=3
-    git='\[\e[34;4'$bg'm\]\[\e[30m\] ${_scute_ref} \[\e[49;3'$bg'm\]'
+    local bg=${b:-2}
+    [[ -n $_scute_dirty ]] && bg=${c:-3}
+    git='\[\e[3'$a';4'$bg'm\]\[\e[30m\] ${_scute_ref} \[\e[49;3'$bg'm\]'
   fi
   _scute_own='\[\e[0;40m\] '
   [[ -n $bad$root ]] && _scute_own+=$bad$root'\[\e[39m\] '
-  _scute_own+=$user'@\h \[\e[30;44m\] \w '$git'\[\e[0m\] '
+  _scute_own+=$user'@\h \[\e[30;4'$a'm\] \w '$git'\[\e[0m\] '
   PS1=$_scute_own
 }
 

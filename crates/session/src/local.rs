@@ -116,9 +116,14 @@ pub fn install() -> Option<PathBuf> {
     let written = SHELLS
         .iter()
         .flat_map(|(_, _, files)| files.iter())
-        .chain(SHARED.iter())
+        .map(|(path, text)| (root.join(path), text))
+        // The app writes the shared ones again in the theme's colours: only a missing one is ours to write.
+        .chain(
+            (SHARED.iter())
+                .map(|(path, text)| (root.join(path), text))
+                .filter(|(path, _)| !path.exists()),
+        )
         .try_for_each(|(path, text)| {
-            let path = root.join(path);
             if std::fs::read_to_string(&path).is_ok_and(|t| t == *text) {
                 return Ok(());
             }

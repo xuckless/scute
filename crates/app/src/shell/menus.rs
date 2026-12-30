@@ -4,11 +4,14 @@
 use super::{
     ACTIONS, Ask, Axis, End, Held, Menu, Over, Pick, RexSession, Scute, Shut, Tab, state_of,
 };
+use crate::field::{Field, FieldEvent, Ground};
 use crate::live;
 use crate::look::caps;
 use crate::menu::{Row, Tail};
 use crate::programs::glyph;
-use parallax::gpui::{App, Context, Pixels, Point, SharedString, Window, point, px};
+use parallax::gpui::{
+    App, AppContext as _, Context, Pixels, Point, SharedString, Window, point, px,
+};
 use scute_config::Host;
 use scute_session::{Link, SessionRow, reach, rex_installed, start_rex};
 
@@ -44,20 +47,20 @@ impl Scute {
 
     /// The one way what is open over the window changes. What was open leaves properly: a Rex question not answered
     /// is answered "cancelled", a field goes with its state. The keys go to the new state's field when it has one,
-    /// else back to the terminal (the palette, a name and the filter are typed through the window, `typed`).
+    /// else back to the terminal (the palette and the filter are typed through the window, `typed`).
     pub(super) fn open(&mut self, over: Over, window: &mut Window, cx: &mut Context<Self>) {
         self.answer(serde_json::json!({ "cancelled": true }), cx);
         self.settings = None;
         self.over = over;
         match &self.over {
             Over::Sessions { field, .. }
+            | Over::Rename { field, .. }
             | Over::Prompt {
                 field: Some((field, _)),
                 ..
             } => window.focus(&field.read(cx).focus.clone(), cx),
             Over::None
             | Over::Palette { .. }
-            | Over::Rename { .. }
             | Over::Activity { .. }
             | Over::Commands
             | Over::Tab(_)
@@ -75,12 +78,51 @@ impl Scute {
         }
     }
 
-    /// Names tab `i` in its place.
+    /// Names tab `id` in its place, its name picked whole so typing takes it over. Enter or a press anywhere else keeps
+    /// what is typed; Escape leaves the name as it was.
     pub(super) fn rename(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(t) = self.tabs.iter().find(|t| t.id == id) {
-            let (tab, text) = (t.id, self.tab_name(t, cx));
-            self.open(Over::Rename { tab, text }, window, cx)
+            let (tab, was, look) = (t.id, self.tab_name(t, cx), self.look.clone());
+            let field = cx.new(|cx| {
+                let mut field = Field::new(&was, "", look, cx);
+                field.ground = Ground::Bare;
+                field.select_all(cx);
+                field
+            });
+            let focus = field.read(cx).focus.clone();
+            let _events = [
+                cx.subscribe_in(&field, window, |s, _, ev, window, cx| match ev {
+                    FieldEvent::Change => cx.notify(),
+                    FieldEvent::Submit => s.take_name(window, cx),
+                    FieldEvent::Cancel => s.open(Over::None, window, cx),
+                }),
+                cx.on_blur(&focus, window, Self::take_name),
+            ];
+            let over = Over::Rename {
+                tab,
+                was,
+                field,
+                _events,
+            };
+            self.open(over, window, cx)
         }
+    }
+
+    /// The tab being named takes what was typed, and none of its own when that is empty: its program names it then. A
+    /// name left as it was changes nothing.
+    pub(super) fn take_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Over::Rename {
+            tab, was, field, ..
+        } = &self.over
+        else {
+            return;
+        };
+        let text = field.read(cx).text().trim().to_owned();
+        if let Some(i) = self.at(*tab).filter(|_| text != *was) {
+            self.tabs[i].name = Some(text).filter(|n| !n.is_empty());
+            self.keep_name(i, cx);
+        }
+        self.open(Over::None, window, cx)
     }
 
     pub(super) fn act(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -167,7 +209,14 @@ impl Scute {
             (self.look.ui.rex.hosts.iter()).flat_map(|host| self.host_rows(host, &shown, open));
         // Without Rex here: start it when it is installed, else say sessions run here.
         let missing = (!on_rex && self.server(cx).is_none()).then(|| match rex_installed() {
-            true => row(&w.start, false, String::new(), Pick::StartRex),
+            true => Row::Item {
+                icon: "play".into(),
+                label: w.start.clone().into(),
+                keys: String::new(),
+                on: false,
+                lit: false,
+                pick: Pick::StartRex,
+            },
             false => Row::Head(w.missing.clone().into()),
         });
         field

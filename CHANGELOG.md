@@ -20,8 +20,17 @@ and the project follows [Semantic Versioning](https://semver.org/).
 - A number has a slider with a mark at the value Scute comes with, and a field with minus and plus. Hold one of them to
   keep going, press the value to type it, drag it sideways, or use the arrow keys (Shift for ten steps). Press the
   slider twice to go back. The wheel changes a number only once you have moved the pointer onto it.
-- The welcome has the same sliders, in percent. While you hold Terminal opacity or Terminal frost, the settings are as
-  see-through as the terminal will be. A row's help shows over its name and no longer covers its value.
+- The welcome is one pane of frosted glass that keeps its size and place: the steps on top, the buttons below, and only
+  what is between them changes. Themes are picked from their pictures, and every button and switch ends at the same edge.
+- A long list, such as the fonts, opens at a press and is searched by typing. Lists have no scrollbar.
+- Shadows are real: a fine edge and a tight, short fade under each tab, button, card, menu and pane. The pattern no longer
+  has a shadow painted into it, which could show where nothing stood. How strong they are is under Colours and shader.
+- Cards stand out from the page, and a switch that is off is easy to see in every theme.
+- While you hold Terminal opacity or Terminal frost, the settings are as see-through as the terminal will be. A row's
+  help shows over its name and no longer covers its value. Its reset shows when the pointer is on the row.
+- While the settings or the welcome are open, the bar's last button is the cross that shuts them. The page has none of its
+  own.
+- Finding what a key does is a button of words on the Shortcuts page, no longer an icon beside the search.
 - Themes are cards, each a small terminal in its own colours. Press one to wear it, or its pen to change its colours.
 - Your choices are now on the Privacy page, and Recommendations on Shell and Rex.
 - The settings work from the keyboard: Tab and the arrows go from control to control.
@@ -35,6 +44,8 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- After an update a few pages say what is new and let you try it: themes and glass, how much moves, Rex where you have none.
+  What's new, in Help, the command menu and Updates and about, shows them again. New people get the whole welcome.
 - Motion, under Layout and motion: Off, Calm or Lively, how fast, and where a new pane grows from. It is Off where your
   system asks for less motion, until you choose.
 - Install the Rex server from the settings, fetched from Superlogical when you press it, and remove it again. The same
@@ -47,11 +58,28 @@ and the project follows [Semantic Versioning](https://semver.org/).
 - Reset all changes, at the foot of the settings' side. It asks once first.
 - A page's title has a reset for that page alone when something on it differs.
 - The search finds themes by name.
+- More tabs than fit have an arrow at each end, lit where more wait. The wheel scrolls them.
+- Short notes such as Copied show at the bottom middle of the window.
+- The prompt's blocks take each theme's own colours, and follow when you change the theme.
+- Icons turn into one another: play to pause, a menu's button to its cross.
 
 ### Fixed
 
 - A drawing (SVG) shown with `scee` can no longer load other files, and one that is far too large or deep is refused.
-- Animated GIFs move, and so do drawings with CSS animations.
+- Animated GIFs move, and so do drawings with CSS animations. A picture from a web address shows.
+- Starting Scute again opens a new window in the one already running, from the folder you are in. Two at once wrote over
+  each other's saved tabs.
+- A command rewritten by the mouse shows also when its quotes hold a line break, and no old text shines through it in a
+  pane out of focus.
+- Stopping Rex's server holds on Linux, where systemd started it again at once, and a server is found where there is no
+  runtime folder.
+- A switch's knob no longer stays large and on its old side after a press.
+- Larger terminal text no longer makes the menus, settings and text boxes larger: the interface has a size of its own.
+- A tab's name is changed in a real text field: it starts picked whole, the caret goes anywhere, and a press elsewhere
+  keeps it.
+- The settings open at once: they no longer wait for the list of fonts, and what they list is found much faster.
+- Dragging a slider no longer writes the shell's prompt files at every step.
+- The words in a menu's filter are in the middle of the field, with room under it.
 - What you do while Rex is reconnecting is no longer lost, your panes are yours again afterwards, and a pane that opens
   at that moment waits for it.
 - An accent typed as the first key after a film, a picture or a table combines.
@@ -68,6 +96,7 @@ and the project follows [Semantic Versioning](https://semver.org/).
 - The window can be dragged by its frame, wherever the pattern shows, and not by the bar alone.
 - Mac: the pattern no longer goes flat after a while (Parallax 0.11.2).
 - Mac: a shell without Rex shows its program's icon in its tab.
+- Frosted glass that goes flat on a busy computer keeps its colour.
 - The welcome says None where no wallpaper is chosen, and no longer says that everything on its last page is off.
 
 ## [1.1.2] - 2026-12-29

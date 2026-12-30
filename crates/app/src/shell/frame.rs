@@ -3,7 +3,7 @@
 //! the field draws the frame alone: the bar and the body over it are views of their own (`Part`), kept as they were.
 
 use super::Scute;
-use super::view::{SEEN_BODY, SEEN_PILL, SEEN_SHEET, rgba, tone};
+use super::view::{SEEN_BODY, SEEN_SHEET, rgba, tone};
 use crate::look::hsla;
 use crate::wallpaper;
 use parallax::gpui::{
@@ -368,7 +368,7 @@ impl Scute {
         .size_0()
     }
 
-    /// The field's material, from the theme and where the body, the sheets and the pill landed; `None` while its
+    /// The field's material, from the theme and where the body and the sheets landed; `None` while its
     /// shader is not registered.
     fn field(&self, cx: &App) -> Option<CustomMaterial> {
         let (r, light, ui) = (&self.look.roles, self.look.light, &self.look.ui);
@@ -404,9 +404,8 @@ impl Scute {
                     tone(mix(top_colour, r.accent, b.dot_tone), b.dot_strength),
                 )
                 .param(4, tone(r.ink, b.glyph_strength))
-                .param(5, [b.dots, b.glyphs, ui.pane.radius, b.shadow])
+                .param(5, [b.dots, b.glyphs, 0., 0.])
                 .param(6, local(SEEN_SHEET))
-                .param(7, local(SEEN_PILL))
         })
     }
 

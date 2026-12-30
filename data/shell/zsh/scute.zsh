@@ -32,7 +32,17 @@ typeset -ga _scute_defaults=('%m%# ' '[%n@%m]%~%# ' '%n@%m %1~ %# ')
 # through %-escapes and psvar (11 the ref, 12 set when dirty, 13 set once a command has run), which zsh never
 # expands again, so a branch name is only ever text, with or without prompt_subst. Without 13 the first prompt would
 # show the startup files' own status, and macOS's /etc/zshrc ends in a failed test.
-typeset -g _scute_agnoster='%k%f%b%K{0} %(13V.%(?..%F{1}✘%f%(!.. )).)%(!.%F{3}⚡%f .)%(!.%F{3}%n%f.%n)@%m %F{0}%K{4} %~ %(11V.%F{4}%(12V.%K{3}.%K{2})%F{0} %11v %k%(12V.%F{3}.%F{2}).%k%F{4})%f%k '
+# The blocks (folder, clean branch, changed branch) take the theme's colours, which the app keeps in a file: read before
+# each prompt, so a shell already open follows a change of theme.
+_scute_paint() {
+  emulate -L zsh
+  local a= b= c= was=${_scute_agnoster-}
+  [[ -r $_scute_root/shell/colours ]] && builtin read -r a b c <$_scute_root/shell/colours
+  : ${a:=4} ${b:=2} ${c:=3}
+  typeset -g _scute_agnoster='%k%f%b%K{0} %(13V.%(?..%F{1}✘%f%(!.. )).)%(!.%F{3}⚡%f .)%(!.%F{3}%n%f.%n)@%m %F{0}%K{'$a'} %~ %(11V.%F{'$a'}%(12V.%K{'$c'}.%K{'$b'})%F{0} %11v %k%(12V.%F{'$c'}.%F{'$b'}).%k%F{'$a'})%f%k '
+  [[ -n $was && $PS1 == *"$was"* ]] && PS1=${PS1/"$was"/$_scute_agnoster}
+  return 0
+}
 
 # The branch for the prompt, from one `git status`, cut off after 0.2 s: a huge or slow repository shows none.
 _scute_git() {
@@ -77,6 +87,7 @@ _scute_precmd() {
   builtin print -n -- $'\e]7;file://'"${HOST}${REPLY}"$'\a'
   builtin print -Pn -- $'\e]2;%~\a'
   [[ -n ${_scute_ps1-} ]] && PS1=$_scute_ps1 RPS1=$_scute_rps1
+  _scute_paint
   # A prompt of theirs is never one of the defaults, so it stays.
   [[ $_scute_prompt != (plain|own) ]] && (( ${_scute_defaults[(Ie)$PS1]} )) && PS1=$_scute_agnoster
   [[ $PS1 == *"$_scute_agnoster"* ]] && _scute_git

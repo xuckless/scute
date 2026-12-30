@@ -45,6 +45,8 @@ pub enum Open<'a> {
     Any,
     Page(&'a str),
     Welcome,
+    /// What is newer than this news; all of it after "".
+    News(&'a str),
 }
 
 impl Open<'_> {
@@ -53,7 +55,7 @@ impl Open<'_> {
         match self {
             Open::Any => None,
             Open::Page(at) => Some(Go::Show(at.to_owned())),
-            Open::Welcome => Some(Go::Begin),
+            Open::Welcome | Open::News(_) => Some(Go::Begin),
         }
     }
 }
@@ -141,8 +143,11 @@ impl View {
         match (open, self) {
             (Open::Any, _) => true,
             (Open::Page(at), view) => view.back() == Some(at),
-            (Open::Welcome, View::Welcome(_)) => true,
-            (Open::Welcome, View::Page(_) | View::Search { .. } | View::Found { .. }) => false,
+            (Open::Welcome | Open::News(_), View::Welcome(_)) => true,
+            (
+                Open::Welcome | Open::News(_),
+                View::Page(_) | View::Search { .. } | View::Found { .. },
+            ) => false,
         }
     }
 }

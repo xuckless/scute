@@ -5,8 +5,8 @@
 //! person's press.
 
 use scute_config::store::{
-    KIT_BIN as BIN, KIT_DIR as KIT, KIT_ENV, KIT_ON as ON, PROMPT_FILE, USER_BINS, program,
-    write_atomic,
+    AGNOSTER_FILE, COLOURS_FILE, KIT_BIN as BIN, KIT_DIR as KIT, KIT_ENV, KIT_ON as ON,
+    PROMPT_FILE, USER_BINS, program, write_atomic,
 };
 use scute_config::{Roles, ShellKit, Tool, tool_name_ok};
 use serde_json::{Map, Value, json};
@@ -250,6 +250,27 @@ const PRESETS: &[(&str, &str)] = &[(
     "agnoster",
     include_str!("../../../data/shell/starship/agnoster.toml"),
 )];
+
+/// Starship's names for ANSI colours 1 to 6.
+const ANSI: [&str; 6] = ["red", "green", "yellow", "blue", "purple", "cyan"];
+
+/// A preset with its blocks (folder, clean branch, changed branch: blue, green and yellow as written) in these colours.
+fn coloured(preset: &str, [folder, clean, changed]: [usize; 3]) -> String {
+    let name = ANSI[folder - 1];
+    [
+        ("fg:blue", format!("fg:{name}")),
+        ("bg:blue", format!("bg:{name}")),
+        ("[30;44m", format!("[30;4{folder}m")),
+        ("[34;", format!("[3{folder};")),
+        // The changed one first: a clean branch may take what it is written in.
+        ("bg=43", format!("bg=4{changed}")),
+        ("bg=42", format!("bg=4{clean}")),
+    ]
+    .into_iter()
+    .fold(preset.to_owned(), |text, (from, to)| {
+        text.replace(from, &to)
+    })
+}
 
 /// The Oh My Zsh theme a `.zshrc` sets (`ZSH_THEME="agnoster"`).
 pub fn omz_theme(zshrc: &str) -> Option<&str> {
@@ -654,6 +675,11 @@ pub fn remove_tool(tool: &Tool, data: &Path) -> std::io::Result<()> {
 /// on install and whenever the design changes. `plain` leaves Starship its own look; `own` starts no Starship at all.
 pub fn repaint(kit: &ShellKit, roles: &Roles, data: &Path) -> std::io::Result<()> {
     write_atomic(&data.join(PROMPT_FILE), kit.preset.as_bytes())?;
+    let blocks = roles.blocks();
+    let line = blocks.map(|b| b.to_string()).join(" ") + "\n";
+    write_atomic(&data.join(COLOURS_FILE), line.as_bytes())?;
+    let agnoster = coloured(PRESETS[0].1, blocks);
+    write_atomic(&data.join(AGNOSTER_FILE), agnoster.as_bytes())?;
     let dir = data.join(KIT);
     let home = std::env::var_os("ZDOTDIR")
         .or_else(|| std::env::var_os("HOME"))
@@ -661,7 +687,8 @@ pub fn repaint(kit: &ShellKit, roles: &Roles, data: &Path) -> std::io::Result<()
     let zshrc = home
         .and_then(|h| std::fs::read_to_string(h.join(".zshrc")).ok())
         .unwrap_or_default();
-    let text = preset(kit, &zshrc).map_or_else(|| starship_toml(kit, roles), str::to_owned);
+    let text =
+        preset(kit, &zshrc).map_or_else(|| starship_toml(kit, roles), |t| coloured(t, blocks));
     // Nushell reads its Starship script by name, so it is put aside under another.
     let nu = dir.join(NU_AUTOLOAD);
     let (from, to) = match kit.preset == OWN {

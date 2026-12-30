@@ -99,6 +99,18 @@ async fn open_for_rex(
     }
 }
 
+/// The Rex client's pacing as `ui.json` `rex` has it.
+pub fn tuning(r: &scute_config::RexUi) -> Tuning {
+    Tuning {
+        backoff_ms: r.backoff_ms.clone(),
+        attempts: r.attempts,
+        resize_batch_ms: r.resize_batch_ms,
+        ping_ms: r.ping_ms,
+        silence_ms: r.silence_ms,
+        connect_ms: r.connect_ms,
+    }
+}
+
 impl Scute {
     /// Ends the session `id` on `link`'s server and everything in it; its tabs close as Rex says it is gone
     /// (`PaneEvent::Ended`).
@@ -835,15 +847,7 @@ impl Scute {
 
     /// The Rex client's pacing, from `ui.json` `rex`.
     pub(super) fn tuning(&self) -> Tuning {
-        let r = &self.look.ui.rex;
-        Tuning {
-            backoff_ms: r.backoff_ms.clone(),
-            attempts: r.attempts,
-            resize_batch_ms: r.resize_batch_ms,
-            ping_ms: r.ping_ms,
-            silence_ms: r.silence_ms,
-            connect_ms: r.connect_ms,
-        }
+        tuning(&self.look.ui.rex)
     }
 
     /// The Rex sessions shown in this window's tabs.

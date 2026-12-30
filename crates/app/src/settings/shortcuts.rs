@@ -178,7 +178,6 @@ impl Settings {
             | Mode::Edit { .. }
             | Mode::AddKey { .. }
             | Mode::Import(_)
-            | Mode::Choice(_)
             | Mode::Colour { .. }
             | Mode::Bezier(_)
             | Mode::Scrub { .. }

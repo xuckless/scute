@@ -1,7 +1,7 @@
 //! Rex in one click: the rows that fetch it from its own source, say how far that is and whether it is here. One
 //! piece for the settings and the welcome.
 
-use super::pressed;
+use super::named;
 use crate::controls::{self, Dress};
 use crate::live;
 use crate::look::{Look, hsla};
@@ -341,11 +341,11 @@ pub fn rows(
     } = told(&now, words, then);
     let press = |id: &'static str, label: &str, main: bool, ev: Event| {
         let press = Box::new(move |cx: &mut App| go(ev.clone(), cx));
-        pressed(id.into(), look, dress, (label.to_owned(), main), press)
+        controls::pressed(id.into(), look, (label.to_owned(), main), press)
     };
     let open = |id: &'static str, label: &str, to: String| {
         let press = Box::new(move |cx: &mut App| cx.open_url(&to));
-        pressed(id.into(), look, dress, (label.to_owned(), false), press)
+        controls::pressed(id.into(), look, (label.to_owned(), false), press)
     };
     let quiet = |text: SharedString| {
         div()
@@ -355,37 +355,36 @@ pub fn rows(
             .text_color(hsla(look.roles.ink3))
             .child(text)
     };
-    // A row up to its name's column; the welcome's rows leave room for an icon before it.
+    // What a row with no name says: in the welcome it fills the row, so its button ends at the card's edge.
+    let under = |text: SharedString| match dress {
+        Dress::Page => quiet(text),
+        Dress::Welcome => quiet(text).flex_1(),
+    };
     let row = |id: &'static str, name: &str, glyph: Option<&str>| {
-        let icon_box = matches!(dress, Dress::Welcome).then(|| {
-            div()
-                .flex_none()
-                .size(look.g(4.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .children(glyph.map(|g| {
-                    parallax::icons::icon(SharedString::from(g.to_owned()))
-                        .color(hsla(look.roles.ink2))
-                }))
-        });
-        controls::line(id, look, ui).children(icon_box).child(
-            div()
-                .flex_none()
-                .w(look.g(ui.name))
-                .text_color(hsla(look.roles.ink))
-                .child(name.to_owned()),
-        )
+        let glyph = div().children(glyph.map(|g| {
+            parallax::icons::icon(SharedString::from(g.to_owned())).color(hsla(look.roles.ink2))
+        }));
+        let text = SharedString::from(name.to_owned());
+        named(id.into(), look, (dress, ui), glyph.into_any_element(), text)
     };
     let (help, tip) = (words.help.clone(), tip.clone());
     let first = row("rex", name, Some(&words.icon)).tooltip(move |_, cx| tip(help.clone(), cx));
     let server = server.filter(|_| matches!(now, Rex::There(_)));
+    // In the welcome what can be pressed says how it is, and the page to download it from is one press too many.
+    let (said, page) = match (dress, &now) {
+        (Dress::Welcome, Rex::Missing) => (None, None),
+        (Dress::Welcome, _) => (Some(said), None),
+        (Dress::Page, _) => {
+            let page = open("rex-page", &words.page, rex.page.clone());
+            (Some(said), Some(page))
+        }
+    };
     let first = match server {
         Some(server) => first.children(server),
         None => first
-            .child(quiet(said.into()))
+            .children(said.map(|said| quiet(said.into())))
             .children(install.map(|label| press("rex-install", label, true, Event::Install)))
-            .child(open("rex-page", &words.page, rex.page.clone())),
+            .children(page),
     };
     let second = row("rex-about", "", None);
     let second = match now {
@@ -404,13 +403,13 @@ pub fn rows(
                     let show = folder.map(|folder| {
                         let press = Box::new(move |cx: &mut App| cx.open_with_system(&folder));
                         let label = (words.folder.clone(), false);
-                        pressed("rex-folder".into(), look, dress, label, press)
+                        controls::pressed("rex-folder".into(), look, label, press)
                     });
                     (&words.at, show)
                 }
             };
             second
-                .child(quiet(text.replace("{at}", &at).into()))
+                .child(under(text.replace("{at}", &at).into()))
                 .children(button)
         }
         Rex::Unlooked
@@ -419,7 +418,7 @@ pub fn rows(
         | Rex::Fetching(_)
         | Rex::Installing
         | Rex::Waiting
-        | Rex::Failed(_) => second.child(quiet(words.by.clone().into())).child(open(
+        | Rex::Failed(_) => second.child(under(words.by.clone().into())).child(open(
             "rex-terms",
             &words.terms,
             rex.terms.clone(),
@@ -427,7 +426,7 @@ pub fn rows(
     };
     let third = detail.map(|text| {
         row("rex-detail", "", None)
-            .child(quiet(text.into()))
+            .child(under(text.into()))
             .into_any_element()
     });
     [first.into_any_element()]

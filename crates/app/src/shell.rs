@@ -14,6 +14,8 @@ mod tabs;
 mod view;
 mod window;
 
+pub use rex::tuning;
+
 use closed::Closed;
 
 pub(crate) use actions::{ACTIONS, clash};
@@ -30,8 +32,8 @@ use crate::restore::Saved;
 use crate::settings::Open;
 use crate::wallpaper;
 use parallax::gpui::{
-    App, AppContext, Context, Entity, EntityId, KeyDownEvent, Pixels, Point, ShaderId,
-    Subscription, Task, Window,
+    App, AppContext, Context, Entity, EntityId, KeyDownEvent, Pixels, Point, ScrollHandle,
+    ShaderId, Size, Subscription, Task, Window,
 };
 use parallax::gpui::{Image, RenderImage};
 use scute_config::{Chord, Side};
@@ -277,7 +279,10 @@ enum Over {
     /// A tab's new name, typed in its place.
     Rename {
         tab: u64,
-        text: String,
+        was: String,
+        field: Entity<Field>,
+        /// What the field says, and the keys leaving it.
+        _events: [Subscription; 2],
     },
     /// Every tab by what its program is doing; the keys type into the filter.
     Activity {
@@ -314,8 +319,8 @@ impl Over {
     fn text(&mut self) -> Option<&mut String> {
         match self {
             Over::Palette { query, .. } | Over::Activity { query } => Some(query),
-            Over::Rename { text, .. } => Some(text),
             Over::None
+            | Over::Rename { .. }
             | Over::Sessions { .. }
             | Over::Commands
             | Over::Tab(_)
@@ -341,6 +346,10 @@ pub struct Scute {
     /// Where the tabs are (starts as `ui.json` `tabs.side`; `tabsPlace` moves them).
     side: Side,
     tabs_open: bool,
+    /// Where the tabs are scrolled to, when more are there than fit.
+    strip: ScrollHandle,
+    /// The room the tabs had when last drawn: in another, the active one is brought back in sight.
+    strip_room: Rc<Cell<Size<Pixels>>>,
     /// The side rail's width, and whether its edge is being dragged.
     rail_w: Pixels,
     /// Each program's own icon, looked up once by name (`app_icon`); `None` when it has none and wears our glyph.
@@ -395,7 +404,7 @@ pub struct Scute {
     /// Steps the frame's field (ui.json `backdrop.fps`) while the window is in front.
     _tick: Option<Task<()>>,
     /// Where the body, the sheets and the pill landed last frame (`measure`).
-    seen: Rc<Cell<[[f32; 4]; 3]>>,
+    seen: Rc<Cell<[[f32; 4]; 2]>>,
     /// What is on its way on screen: a tab sliding in, panes popping and gliding.
     stage: Rc<RefCell<motion::Stage>>,
     /// What hides the field, so its shader isn't run there.
@@ -411,7 +420,7 @@ pub struct Scute {
     settings: Option<(Entity<crate::settings::Settings>, Subscription)>,
     /// The Rex servers this window serves (`serve_rex`): one serving loop per socket.
     served_rex: HashMap<PathBuf, Task<()>>,
-    /// The short word in the corner (`toast.rs`).
+    /// The short word at the window's edge (`toast.rs`).
     toast: crate::toast::Toast<Task<()>>,
 }
 
@@ -719,6 +728,7 @@ impl Scute {
             return;
         }
         self.active = i % self.tabs.len();
+        self.strip.scroll_to_item(self.active);
         // Going to a tab shows it: the settings were over it. A split's gap being dragged was the old tab's.
         self.settings = None;
         self.drag = None;

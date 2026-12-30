@@ -11,16 +11,20 @@ use crate::live::{self, Live};
 use crate::look::{Look, Screen, hsla};
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
-    AnyElement, AnyView, App, BorrowAppContext as _, ClickEvent, CornerShape, Div, Global,
-    InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, StyledImage as _, Window, div, img,
+    AnyElement, AnyView, App, BorrowAppContext as _, CornerShape, Div, Global, InteractiveElement,
+    IntoElement, ObjectFit, ParentElement, SharedString, Stateful, StatefulInteractiveElement,
+    Styled, StyledImage as _, Task, div, img,
 };
 use parallax::icons::icon;
-use scute_config::{RowUi, ShellKit};
+use scute_config::{Roles, RowUi, ShellKit};
 use scute_kit::dotfile::{self, Line, Startup};
 use scute_kit::{self as kit, Answer};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// How long the design rests before the shells' files are written from it.
+const PAINT_AFTER: Duration = Duration::from_millis(300);
 
 /// What the row is doing; one for the whole app. Every change goes through `Card::next`.
 #[derive(Clone, Debug, PartialEq)]
@@ -91,6 +95,8 @@ impl Card {
 pub struct Offers {
     card: Card,
     found: HashMap<String, Option<SharedString>>,
+    /// The shells' files, about to be written after a change of the design.
+    _paint: Task<()>,
 }
 impl Global for Offers {}
 
@@ -99,16 +105,38 @@ pub fn follow(cx: &mut App) {
     cx.set_global(Offers {
         card: Card::Quiet,
         found: HashMap::new(),
+        _paint: Task::ready(()),
     });
     cx.observe_global::<Live>(repaint).detach();
+    // The first shell reads what this writes, so it is there before any window is.
+    if let Some((shell, roles, data)) = painted(cx) {
+        paint(&shell, &roles, &data)
+    }
     repaint(cx);
 }
 
 /// The design changed: the palette follows, and what each host was offered is worked out again.
+/// A slider held changes it many times a second, so the files are written once it rests, off the window's thread.
 fn repaint(cx: &mut App) {
-    if cx.has_global::<Offers>() {
-        cx.update_global::<Offers, _>(|o, _| o.found.clear());
-    }
+    let Some((shell, roles, data)) = painted(cx) else {
+        return;
+    };
+    let rest = cx.background_executor().timer(PAINT_AFTER);
+    let task = cx.background_executor().spawn(async move {
+        rest.await;
+        paint(&shell, &roles, &data);
+        if let Err(e) = kit::replugin(&shell, &data) {
+            log::warn!("shell plugins: {e}");
+        }
+    });
+    cx.update_global::<Offers, _>(|o, _| {
+        o.found.clear();
+        o._paint = task
+    });
+}
+
+/// Tells the sessions which shell and server the design prefers, and says what the shells' files are written from.
+fn painted(cx: &App) -> Option<(ShellKit, Roles, PathBuf)> {
     let design = live::design(cx);
     scute_session::prefer(scute_session::Prefer {
         shell: design.shell.command.clone(),
@@ -116,18 +144,14 @@ fn repaint(cx: &mut App) {
         places: kit::rex::source(&design.shell.rex).map_or_else(Vec::new, |s| s.places.clone()),
     });
     let roles = Look::new(design, Screen::PLAIN).roles;
-    let Some(data) = kit::data_dir() else { return };
-    if let Err(e) = kit::repaint(&design.shell, &roles, &data) {
+    let data = kit::data_dir()?;
+    Some((design.shell.clone(), roles, data))
+}
+
+fn paint(shell: &ShellKit, roles: &Roles, data: &Path) {
+    if let Err(e) = kit::repaint(shell, roles, data) {
         log::warn!("starship palette: {e}");
     }
-    let shell = design.shell.clone();
-    cx.background_executor()
-        .spawn(async move {
-            if let Err(e) = kit::replugin(&shell, &data) {
-                log::warn!("shell plugins: {e}");
-            }
-        })
-        .detach();
 }
 
 /// The one place the card changes: the new state, then what it asks for, then a redraw.
@@ -338,6 +362,7 @@ pub fn row(
             .rounded(g(m.corner))
             .corner_shape(squircle)
             .backdrop(look.milk(m.milk))
+            .shadow(look.shadows().md)
             .text_size(size)
             .children(rows)
             .into_any_element(),
@@ -356,6 +381,36 @@ pub enum Cards<'a> {
     Agents,
     /// A row for each shell's startup file that `scee`'s line can go in.
     Lines,
+}
+
+/// A row up to its name: in the names' column on a page; in the welcome after its icon, and what the row says or offers
+/// then stands at the card's far edge.
+fn named(
+    id: SharedString,
+    look: &Look,
+    (dress, ui): (Dress, &RowUi),
+    glyph: AnyElement,
+    text: SharedString,
+) -> Stateful<Div> {
+    let row = controls::line(id, look, ui);
+    let name = div().text_color(hsla(look.roles.ink)).child(text.clone());
+    match dress {
+        Dress::Page => row.child(name.flex_none().w(look.g(ui.name))),
+        Dress::Welcome => row
+            .child(
+                div()
+                    .flex_none()
+                    .size(look.g(4.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(glyph),
+            )
+            // A row with no name says something of the one above, from where its name starts.
+            .when(!text.is_empty(), |d| {
+                d.child(name.flex_1().min_w_0().truncate())
+            }),
+    }
 }
 
 /// Recommendations' rows, among the settings' own: each tool (or agents) with its name, state and its one button; then
@@ -380,34 +435,17 @@ pub fn recommendations(
     // A job starts only from a quiet card: while one runs or a failure waits, the buttons that start one are inert.
     let ready = card == Card::Quiet;
     let button = |id: SharedString, label: String, main: bool, press: Box<dyn Fn(&mut App)>| {
-        pressed(id, look, dress, (label, main), press)
+        controls::pressed(id, look, (label, main), press)
             .when(!ready, |d| d.text_color(hsla(r.ink3)).cursor_default())
     };
     // The dismiss button stays live in every state: `Card::next` decides what a press does.
     let dismiss = |id: SharedString| {
         let press = Box::new(|cx: &mut App| go(Event::Dismiss, cx));
-        pressed(id, look, dress, (words.later.clone(), false), press)
+        controls::pressed(id, look, (words.later.clone(), false), press)
     };
-    // A row's icon, its name in the names' column, then what the caller adds.
-    let line = |id: SharedString, glyph: AnyElement, text: SharedString| {
-        let row = crate::controls::line(id, look, ui);
-        let name = div().flex_none().text_color(hsla(r.ink));
-        match dress {
-            Dress::Page if text.is_empty() => row,
-            Dress::Page => row.child(name.w(look.g(ui.name)).child(text)),
-            Dress::Welcome => row
-                .pr(look.g(2.))
-                .child(
-                    div()
-                        .flex_none()
-                        .size(look.g(4.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(glyph),
-                )
-                .child(name.w(look.g(ui.name)).truncate().child(text)),
-        }
+    let line = |id: SharedString, glyph: AnyElement, text: SharedString| match dress {
+        Dress::Page if text.is_empty() => controls::line(id, look, ui),
+        Dress::Page | Dress::Welcome => named(id, look, (dress, ui), glyph, text),
     };
     let facts = facts(&shell, &data, cards);
     // Set up all has something to do while the kit is not on, or a row still offers to install.
@@ -431,6 +469,12 @@ pub fn recommendations(
                     .into_any_element(),
             };
             let tip = tip.clone();
+            // In the welcome a row says how it is, or what to press: never both.
+            let (state, act) = match (dress, act) {
+                (Dress::Welcome, Some((label, true, job))) => (None, Some((label, true, job))),
+                (Dress::Welcome, Some((_, false, _)) | None) => (Some(state), None),
+                (Dress::Page, act) => (Some(state), act),
+            };
             let press = act.map(|(label, main, job)| {
                 button(
                     SharedString::from(format!("rec-act-{id}")),
@@ -441,14 +485,14 @@ pub fn recommendations(
             });
             line(SharedString::from(format!("rec-{id}")), glyph, name.into())
                 .tooltip(move |_, cx| tip(help.clone(), cx))
-                .child(
+                .children(state.map(|s| {
                     div()
                         .flex_initial()
                         .min_w_0()
                         .truncate()
                         .text_color(hsla(r.ink3))
-                        .child(state),
-                )
+                        .child(s)
+                }))
                 .children(press)
                 .into_any_element()
         });
@@ -471,14 +515,21 @@ pub fn recommendations(
             .into_any_element(),
         ],
         (Card::Quiet, Cards::Tools(_)) if left => vec![
-            line("rec-all".into(), div().into_any_element(), "".into())
-                .child(button(
-                    "rec-all-button".into(),
-                    words.set_up_all.clone(),
-                    true,
-                    Box::new(|cx| run(Job::Kit, cx)),
-                ))
-                .into_any_element(),
+            line(
+                "rec-all".into(),
+                div().into_any_element(),
+                match dress {
+                    Dress::Page => "".into(),
+                    Dress::Welcome => words.all.clone().into(),
+                },
+            )
+            .child(button(
+                "rec-all-button".into(),
+                words.set_up_all.clone(),
+                false,
+                Box::new(|cx| run(Job::Kit, cx)),
+            ))
+            .into_any_element(),
         ],
         (Card::Quiet, Cards::Tools(_) | Cards::Agents | Cards::Lines) => Vec::new(),
         // A job's news is told once, under the tools.
@@ -606,24 +657,6 @@ fn lines(shell: &ShellKit) -> Vec<Facts> {
             )
         })
         .collect()
-}
-
-/// One of the rows' buttons, as the settings' page or the welcome has them.
-fn pressed(
-    id: SharedString,
-    look: &Look,
-    dress: Dress,
-    (label, main): (String, bool),
-    press: Box<dyn Fn(&mut App)>,
-) -> Stateful<Div> {
-    let press = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-        cx.stop_propagation();
-        press(cx)
-    };
-    match dress {
-        Dress::Page => controls::act(id, look, (None, label), controls::Act::Plain, press),
-        Dress::Welcome => controls::button(id, look, label, main).on_click(press),
-    }
 }
 
 #[cfg(test)]

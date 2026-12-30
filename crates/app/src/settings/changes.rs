@@ -154,7 +154,6 @@ impl Settings {
             | Mode::Edit { .. }
             | Mode::AddKey { .. }
             | Mode::Import(_)
-            | Mode::Choice(_)
             | Mode::Colour { .. }
             | Mode::Bezier(_)
             | Mode::Scrub { .. }
@@ -178,6 +177,7 @@ impl Settings {
             .rounded(look.g(ui.radius))
             .corner_shape(CornerShape::Continuous)
             .backdrop(look.milk(look.ui.menu.milk))
+            .shadow(look.shadows().lg)
             .role(Role::AlertDialog)
             .aria_modal(true)
             .aria_label(SharedString::from(words.ask.clone()))

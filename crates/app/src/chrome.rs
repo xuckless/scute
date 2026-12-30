@@ -12,7 +12,6 @@ use parallax::gpui::{
 use parallax::icons::icon;
 use parallax::prelude::*;
 use parallax::widgets::WindowChrome;
-use scute_config::walk::{DEFAULT_SETTINGS, Settings as Meta};
 use scute_config::{Bar, Lights};
 
 /// Who draws the window's title bar, as Parallax is told. On Windows `Native` keeps Parallax from drawing its own:
@@ -91,6 +90,10 @@ pub fn lights_at(lights: &Lights, bar: &Bar) -> Point<Pixels> {
 pub fn lights_room(lights: &Lights, bar: &Bar) -> Pixels {
     px(bar.inset + 3. * lights.size + 2. * lights.gap + lights.after)
 }
+
+/// Whether the bar's last button is the cross that shuts the settings. Elsewhere the window's own cross stands right
+/// beside it, so there the button only stays lit and the page has a cross in its corner.
+pub const BAR_CROSS: bool = cfg!(target_os = "macos");
 
 /// The room our bar leaves at its end. Elsewhere the window buttons follow it; on macOS they are at the start, and
 /// the last button would touch the window's edge, so the bar pads itself by its inset.
@@ -183,13 +186,7 @@ pub fn options(options: WindowOptions, lights: &Lights, bar: &Bar) -> WindowOpti
 pub fn menus(cx: &mut App) {
     let design = live::design(cx);
     let words = &design.ui.window.words;
-    let bar = match Meta::parse(DEFAULT_SETTINGS) {
-        Ok(meta) => meta.menu_bar,
-        Err(e) => {
-            log::warn!("menu bar: {e}");
-            Vec::new()
-        }
-    };
+    let bar = &crate::settings::meta().menu_bar;
     let item = |name: &str| {
         let (name, label, ..) = ACTIONS.iter().find(|(n, ..)| *n == name)?;
         let label = (design.ui.actions.get(*name)).map_or((*label).to_owned(), |a| a.label.clone());
@@ -212,7 +209,7 @@ pub fn menus(cx: &mut App) {
         ],
         vec![usual(&words.quit, Usual::Quit)],
     ]);
-    let rest = bar.into_iter().map(|(name, runs)| {
+    let rest = bar.iter().map(|(name, runs)| {
         let own = (name == WINDOW_MENU).then(|| {
             vec![
                 usual(&words.minimize, Usual::Minimize),
@@ -222,7 +219,7 @@ pub fn menus(cx: &mut App) {
         let runs = runs
             .iter()
             .map(|run| run.iter().filter_map(|n| item(n)).collect());
-        Menu::new(name).items(lined(own.into_iter().chain(runs).collect()))
+        Menu::new(name.clone()).items(lined(own.into_iter().chain(runs).collect()))
     });
     let menus: Vec<Menu> = std::iter::once(Menu::new(words.app.clone()).items(app))
         .chain(rest)
@@ -257,11 +254,10 @@ mod tests {
 
     #[test]
     fn the_menu_bar_names_actions_once_each() {
-        let bar = Meta::parse(DEFAULT_SETTINGS).unwrap().menu_bar;
+        let bar = &crate::settings::meta().menu_bar;
         let names: Vec<String> = bar
-            .into_iter()
-            .flat_map(|(_, runs)| runs)
-            .flatten()
+            .iter()
+            .flat_map(|(_, runs)| runs.iter().flatten().cloned())
             .collect();
         let known = |name: &String| ACTIONS.iter().any(|(n, ..)| n == name);
         let once = |name: &String| names.iter().filter(|n| *n == name).count() == 1;

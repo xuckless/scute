@@ -9,6 +9,7 @@ use super::{ACTIONS, Ask, Drag, MENUS, Menu, Over, Scute, Shut, Split, Spot, Tab
 use crate::look::{Room, Screen, hsla, now, room};
 use crate::menu::Place;
 use crate::programs::{app_icon, tile};
+use crate::settings::Ground as Under;
 use crate::wallpaper;
 use parallax::gpui::{
     Anchor, AnyElement, App, Context, CornerShape, CustomMaterial, Div, ExternalPaths, FontWeight,
@@ -50,9 +51,9 @@ pub(super) fn rgba(c: Rgb) -> [f32; 4] {
     ]
 }
 
-/// Where things landed on screen, by slot (`SEEN_*`), as (x, y, w, h) in window px: the frame's shader casts the
-/// shadows of what it can see, so it needs their real places. A change draws one more frame.
-fn measure(seen: &Rc<Cell<[[f32; 4]; 3]>>, slot: usize) -> impl IntoElement {
+/// Where things landed on screen, by slot (`SEEN_*`), as (x, y, w, h) in window px: the frame's shader
+/// leaves out what a sheet covers, so it needs their real places. A change draws one more frame.
+fn measure(seen: &Rc<Cell<[[f32; 4]; 2]>>, slot: usize) -> impl IntoElement {
     let seen = seen.clone();
     canvas(
         |_, _, _| (),
@@ -94,7 +95,6 @@ pub(super) fn spot(spots: &Rc<RefCell<HashMap<Spot, [f32; 4]>>>, key: Spot) -> i
 }
 pub(super) const SEEN_BODY: usize = 0;
 pub(super) const SEEN_SHEET: usize = 1;
-pub(super) const SEEN_PILL: usize = 2;
 
 impl Render for Scute {
     /// The frame, and on it the bar and the body, which are kept as they were drawn while only the frame changes.
@@ -159,6 +159,13 @@ impl Render for Scute {
     }
 }
 
+/// An end of the row of tabs.
+#[derive(Clone, Copy)]
+enum End {
+    First,
+    Last,
+}
+
 impl Scute {
     /// Whether the body's last drawing holds until it is told otherwise: every pane on show keeps still.
     fn keeps_still(&self, cx: &App) -> bool {
@@ -214,14 +221,15 @@ impl Scute {
             .map(|d| match settings {
                 Some(s) => {
                     self.stage.borrow_mut().hide();
-                    let previews = s.read(cx).previews();
-                    let shows = match previews {
-                        true => Shows::Blur,
-                        false => Shows::Nothing,
+                    let ground = s.read(cx).ground();
+                    let shows = match ground {
+                        Under::Terminal => Shows::Blur,
+                        Under::Solid => Shows::Nothing,
+                        Under::Field => Shows::Field,
                     };
                     d.child(s.clone())
                         .child(self.covers(s.entity_id(), shows))
-                        .children(previews.then(|| self.glass(In::Body)))
+                        .children((ground == Under::Terminal).then(|| self.glass(In::Body)))
                 }
                 None => d.children(self.pages(cx)),
             });
@@ -349,21 +357,29 @@ impl Scute {
         let tile = self.tab_tile(i, t, cx);
         let tid = t.id;
         let hung = self.tab_menu(tid, cx);
-        let renaming = if let Over::Rename { tab, text } = &self.over
-            && *tab == tid
-        {
-            Some(text.clone())
-        } else {
-            None
+        let label = self.tab_name(t, cx);
+        let field = match &self.over {
+            Over::Rename { tab, field, .. } => (*tab == tid).then_some(field),
+            Over::None
+            | Over::Palette { .. }
+            | Over::Activity { .. }
+            | Over::Sessions { .. }
+            | Over::Commands
+            | Over::Tab(_)
+            | Over::Confirm(_)
+            | Over::Quit(_)
+            | Over::Prompt { .. } => None,
         };
-        let label = renaming.clone().unwrap_or_else(|| self.tab_name(t, cx));
-        let caret = renaming.map(|_| {
+        let naming = field.is_some();
+        let named = if let Some(field) = field {
+            // A press in the name is the field's: it neither goes to the tab nor drags it.
             div()
-                .flex_none()
-                .w(px(ui.palette.caret))
-                .h(g(ui.menu.icon))
-                .bg(hsla(r.accent))
-        });
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down_out(cx.listener(|s, _, window, cx| s.take_name(window, cx)))
+                .child(field.clone())
+        } else {
+            div().truncate().child(label.clone())
+        };
         let moving = self.moving(i, t.id);
         let landed = match &self.drag {
             Some(Drag::Landing { tab, by }) if *tab == tid => Some(by[self.along()]),
@@ -397,6 +413,7 @@ impl Scute {
             // lifting under the pointer; the active one wears the milky pill.
             .when(!on, |d| {
                 d.backdrop(self.look.milk(tb.milk))
+                    .shadow(self.look.shadows().sm)
                     .hover(|d| d.bg(self.look.wash(tb.hover)))
                     .active(|d| d.bg(self.look.wash(tb.press)))
             })
@@ -408,29 +425,20 @@ impl Scute {
             .when(on, |d| d.child(self.pill()))
             .child(tile)
             .child(
-                div()
+                named
                     .relative()
-                    // Named in place, the caret follows the words.
-                    .map(|d| {
-                        if caret.is_some() {
-                            d.flex_none()
-                        } else {
-                            d.flex_1()
-                        }
-                    })
+                    .flex_1()
                     .min_w_0()
-                    .truncate()
                     .text_color(hsla(r.ink).opacity(if on { 1. } else { tb.quiet }))
                     .font_weight(if on {
                         FontWeight::MEDIUM
                     } else {
                         FontWeight::NORMAL
-                    })
-                    .child(label),
+                    }),
             )
-            .children(caret)
             .children(hung)
-            .child(self.tab_close(i, tid, cx))
+            // While its name is typed the tab is a text field alone: nothing to close by a slip.
+            .children((!naming).then(|| self.tab_close(i, tid, cx)))
             // Let go, it is drawn as lifted as the copy that carried it, then settles as a hover does.
             .when(landed.is_some(), |d| d.scale(tb.lift))
             .transition(
@@ -551,7 +559,8 @@ impl Scute {
                 .rounded(g(tb.radius))
                 .corner_shape(CornerShape::Continuous)
                 .font_family(SharedString::from(ui.kind.round.clone()))
-                .backdrop(self.look.milk(tb.pill).fallback(hsla(r.raised_hover)))
+                .backdrop(self.look.milk(tb.pill))
+                .shadow(self.look.shadows().md)
                 .text_color(hsla(r.ink))
                 .font_weight(FontWeight::MEDIUM)
                 .child(self.tab_tile(d.from, t, cx))
@@ -577,14 +586,40 @@ impl Scute {
             .inset_0()
             .rounded(self.look.g(tb.radius))
             .corner_shape(CornerShape::Continuous)
-            .backdrop(
-                self.look
-                    .milk(tb.pill)
-                    .fallback(hsla(self.look.roles.raised_hover)),
-            )
-            .child(measure(&self.seen, SEEN_PILL))
-            .layout_id("tab-pill")
-            .with_transition(ease(self.look.moves.pill, self.look.moves.ease))
+            .backdrop(self.look.milk(tb.pill))
+            .shadow(self.look.shadows().sm)
+            // It glides over everything, so not where the tabs scroll: it would run out of their row.
+            .map(|d| match self.tabs_scroll() {
+                true => d.into_any_element(),
+                false => (d.layout_id("tab-pill"))
+                    .with_transition(ease(self.look.moves.pill, self.look.moves.ease))
+                    .into_any_element(),
+            })
+    }
+
+    /// Brings the active tab in sight when the tabs' room changes: the window's, or by the arrows' coming.
+    fn in_sight(&self) -> impl IntoElement + use<> {
+        let (strip, room, active) = (self.strip.clone(), self.strip_room.clone(), self.active);
+        canvas(
+            move |b, window, _| {
+                if room.replace(b.size) != b.size {
+                    strip.scroll_to_item(active);
+                    window.refresh()
+                }
+            },
+            |_, _, _, _| (),
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    /// Whether more tabs are there than fit.
+    fn tabs_scroll(&self) -> bool {
+        let most = self.strip.max_offset();
+        match self.side {
+            Side::Top => most.x >= px(1.),
+            Side::Left | Side::Right => most.y >= px(1.),
+        }
     }
 
     /// What a tab does under the pointer. In the bar a press on a tab picks it; it doesn't move the window. Twice
@@ -725,6 +760,7 @@ impl Scute {
             .min_w_0()
             // More tabs than fit scroll along the row (and down the rail).
             .overflow_x_scroll()
+            .track_scroll(&self.strip)
             .h(g(tb.strip))
             .flex()
             .items_center()
@@ -735,6 +771,7 @@ impl Scute {
             .size_full()
             .flex()
             .items_center()
+            .text_size(self.look.text())
             .gap(g(bar_ui.gap))
             // The same room at the bar's end as at its start (`chrome::bar_end`).
             .pr(crate::chrome::bar_end(&ui.bar))
@@ -749,8 +786,12 @@ impl Scute {
                             .flex()
                             .flex_initial()
                             .min_w_0()
+                            .items_center()
+                            .gap(g(tb.strip_gap))
                             .child(self.glass(In::Bar))
-                            .child(strip.children(tabs.drain(..))),
+                            .children(self.more_tabs(End::First, cx))
+                            .child(strip.children(tabs.drain(..)).child(self.in_sight()))
+                            .children(self.more_tabs(End::Last, cx)),
                     )
                 } else {
                     d
@@ -795,7 +836,13 @@ impl Scute {
             (Press::Open(m), Some(o)) if m == o => Some(o),
             _ => None,
         };
-        let open = shown.is_some();
+        // The settings and the welcome fill the window under the bar: the command menu's button is their cross.
+        let leaves = (self.settings.as_ref())
+            .filter(|_| matches!(press, Press::Open(Menu::Commands)))
+            .map(|(settings, _)| settings.read(cx).leave().to_owned());
+        let open = shown.is_some() || leaves.is_some();
+        let cross = shown.is_some() || (leaves.is_some() && crate::chrome::BAR_CROSS);
+        let label = leaves.unwrap_or_else(|| label.to_owned());
         let menu = match (press, shown) {
             (Press::Open(_), Some(m)) => {
                 Some(self.menu_panel(self.menu_rows(m, cx), Place::Hang(Anchor::TopLeft), cx))
@@ -813,13 +860,14 @@ impl Scute {
             .rounded(g(bar_ui.radius))
             .corner_shape(CornerShape::Continuous)
             .backdrop(self.look.milk(bar_ui.milk))
+            .shadow(self.look.shadows().sm)
             .child(self.glass(In::Bar))
             .cursor_pointer()
             .when(open, |d| d.bg(self.look.wash(bar_ui.lit)))
             .hover(|d| d.bg(self.look.wash(bar_ui.hover)))
             .active(|d| d.bg(self.look.wash(bar_ui.press)))
             .role(Role::Button)
-            .aria_label(SharedString::from(label.to_owned()))
+            .aria_label(SharedString::from(label))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(cx.listener(move |s, _, window, cx| {
                 cx.stop_propagation();
@@ -827,6 +875,9 @@ impl Scute {
                     Press::Act(name) => s.act(name, window, cx),
                     // The same press in the same place shuts what it opened.
                     Press::Open(m) if s.menu() == Some(m) => s.open(Over::None, window, cx),
+                    Press::Open(Menu::Commands) if s.settings.is_some() => {
+                        s.open(Over::None, window, cx)
+                    }
                     Press::Open(Menu::Sessions) => s.ask(Ask::Filter, "", window, cx),
                     Press::Open(Menu::Activity) => {
                         let query = String::new();
@@ -837,15 +888,110 @@ impl Scute {
                     Press::Open(Menu::Tab(_) | Menu::Confirm(_) | Menu::Prompt) => {}
                 }
             }))
-            .child(icon(SharedString::from(glyph.to_owned())).color(hsla(r.ink)))
+            // While its menu is open it says what a second press does.
+            .child(
+                icon(SharedString::from(
+                    if cross { "x" } else { glyph }.to_owned(),
+                ))
+                .morphs(("bar-glyph", i))
+                .color(hsla(r.ink)),
+            )
             .children(menu.map(|m| div().absolute().top(g(bar_ui.drop)).left_0().child(m)))
             .transition(Props::COLORS, cx.theme().motion.hover.clone())
             .into_any_element()
     }
 
+    /// The arrow at one end of the tabs, there while they are more than fit: lit where tabs wait beyond it, and a press
+    /// goes on by what is in view. Both keep their place, so nothing shifts as the tabs scroll.
+    fn more_tabs(&self, end: End, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.tabs_scroll() {
+            return None;
+        }
+        let (at, most) = (self.strip.offset(), self.strip.max_offset());
+        let top = self.side == Side::Top;
+        let (at, most) = match top {
+            true => (-at.x, most.x),
+            false => (-at.y, most.y),
+        };
+        let (look, bar) = (&self.look, &self.look.ui.bar);
+        let (id, glyph, label, waits) = match (end, top) {
+            (End::First, true) => ("tabs-first", "chevron-left", "Earlier tabs", at >= px(1.)),
+            (End::First, false) => ("tabs-first", "chevron-up", "Earlier tabs", at >= px(1.)),
+            (End::Last, true) => (
+                "tabs-last",
+                "chevron-right",
+                "More tabs",
+                most - at >= px(1.),
+            ),
+            (End::Last, false) => (
+                "tabs-last",
+                "chevron-down",
+                "More tabs",
+                most - at >= px(1.),
+            ),
+        };
+        let tb = &look.ui.tabs;
+        let ink = if waits {
+            look.roles.ink
+        } else {
+            look.roles.ink3
+        };
+        Some(
+            div()
+                .id(id)
+                .flex_none()
+                .map(|d| match top {
+                    true => d.w(look.g(tb.more)).h(look.g(tb.height)),
+                    false => d.h(look.g(tb.more)).w_full(),
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(look.g(tb.radius))
+                .corner_shape(CornerShape::Continuous)
+                .when(waits, |d| {
+                    d.cursor_pointer()
+                        .backdrop(look.milk(bar.milk))
+                        .shadow(look.shadows().sm)
+                        .hover(|d| d.bg(look.wash(bar.hover)))
+                        .active(|d| d.bg(look.wash(bar.press)))
+                })
+                .role(Role::Button)
+                .aria_label(label)
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.page_tabs(end);
+                    cx.notify()
+                }))
+                .child(icon(glyph).color(hsla(ink)))
+                .into_any_element(),
+        )
+    }
+
+    /// Scrolls the tabs on, or back, by as many as are in view.
+    fn page_tabs(&self, end: End) {
+        let (mut at, most) = (self.strip.offset(), self.strip.max_offset());
+        let seen = self.strip.bounds().size;
+        let (at_, most, seen) = match self.side {
+            Side::Top => (&mut at.x, most.x, seen.width),
+            Side::Left | Side::Right => (&mut at.y, most.y, seen.height),
+        };
+        *at_ = match end {
+            End::First => *at_ + seen,
+            End::Last => *at_ - seen,
+        }
+        .clamp(-most, px(0.));
+        self.strip.set_offset(at);
+    }
+
     /// Down the side: the tabs on the field, the rail sliding open and shut; what it holds keeps its width, so
     /// nothing reflows while it moves. Along the top there is none.
-    fn rail(&self, tabs: Vec<AnyElement>, cx: &App) -> Option<impl IntoElement + use<>> {
+    fn rail(
+        &self,
+        tabs: Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
         let rail_w = self.rail_w;
         (self.side != Side::Top).then(|| {
             div()
@@ -861,14 +1007,26 @@ impl Scute {
                 .child(self.glass(In::Body))
                 .child(
                     div()
-                        .id("rail-tabs")
                         .w(rail_w)
                         .h_full()
-                        .overflow_y_scroll()
                         .flex()
                         .flex_col()
                         .gap(self.look.g(self.look.ui.tabs.rail_gap))
-                        .children(tabs),
+                        .children(self.more_tabs(End::First, cx))
+                        .child(
+                            div()
+                                .id("rail-tabs")
+                                .flex_initial()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .track_scroll(&self.strip)
+                                .flex()
+                                .flex_col()
+                                .gap(self.look.g(self.look.ui.tabs.rail_gap))
+                                .children(tabs)
+                                .child(self.in_sight()),
+                        )
+                        .children(self.more_tabs(End::Last, cx)),
                 )
                 // Following the pointer while it's dragged; easing only when it opens or shuts.
                 .transition(
@@ -934,6 +1092,7 @@ impl Scute {
         div()
             .id("scute")
             .relative()
+            .text_size(self.look.text())
             .size_full()
             .flex()
             .when(self.side == Side::Right, |d| d.flex_row_reverse())

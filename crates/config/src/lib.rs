@@ -272,15 +272,65 @@ const ROLE_NAMES: &[(&str, fn(&Roles) -> Rgb)] = &[
     ("cyan", |r| r.cyan),
 ];
 
+/// The least way (Oklab) between two blocks of the prompt: closer ones read as one.
+const APART: f64 = 0.07;
+
 impl Roles {
-    /// The role a data file names; the ink for a name we don't know.
+    /// The role a data file names, or a block of the prompt (`BLOCKS`); the ink for a name we don't know.
     pub fn named(&self, name: &str) -> Rgb {
+        if let Some(i) = BLOCKS.iter().position(|b| *b == name) {
+            return self.programs()[self.blocks()[i] - 1];
+        }
         ROLE_NAMES
             .iter()
             .find(|(n, _)| *n == name)
             .map_or(self.ink, |(_, f)| f(self))
     }
+
+    /// ANSI colours 1 to 6 in order.
+    fn programs(&self) -> [Rgb; 6] {
+        [
+            self.red,
+            self.green,
+            self.yellow,
+            self.blue,
+            self.magenta,
+            self.cyan,
+        ]
+    }
+
+    /// The prompt's blocks (`BLOCKS`) as ANSI colours (1..=6), so each theme has a prompt of its own: the folder is the
+    /// colour nearest the accent; a clean branch is green and a changed one yellow, unless that is too near a block
+    /// already coloured.
+    pub fn blocks(&self) -> [usize; 3] {
+        let all = self.programs().map(to_lab);
+        let far = |a: V3, b: V3| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt();
+        let accent = to_lab(self.accent);
+        let near = |i: &usize| far(all[i - 1], accent);
+        let folder = (1..=6)
+            .min_by(|a, b| near(a).total_cmp(&near(b)))
+            .unwrap_or(BLUE);
+        let pick = |wish: [usize; 4], taken: &[usize]| {
+            let apart = |i: &usize| taken.iter().all(|t| far(all[i - 1], all[t - 1]) >= APART);
+            let free = |i: &usize| !taken.contains(i);
+            (wish.iter().copied().find(apart))
+                .or_else(|| wish.iter().copied().find(free))
+                .unwrap_or(wish[0])
+        };
+        let clean = pick([GREEN, CYAN, BLUE, MAGENTA], &[folder]);
+        let changed = pick([YELLOW, MAGENTA, RED, CYAN], &[folder, clean]);
+        [folder, clean, changed]
+    }
 }
+
+/// The prompt's blocks, as `pictures` in settings.json names them: the folder, a clean branch, a changed one.
+const BLOCKS: [&str; 3] = ["folder", "clean", "changed"];
+const RED: usize = 1;
+const GREEN: usize = 2;
+const YELLOW: usize = 3;
+const BLUE: usize = 4;
+const MAGENTA: usize = 5;
+const CYAN: usize = 6;
 
 /// How nine colours become every role (`Theme::roles`): WCAG contrast targets, and how far each surface steps from
 /// the ground toward the ink. A pair is (light theme, dark theme).
@@ -332,6 +382,7 @@ pub struct Derive {
 /// `ui.json`: type, layout, motion and keys. Sizes marked "grid" count `grid` px.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ui {
+    pub shadow: ShadowUi,
     /// The colours worn, by name in `themes.json`.
     pub theme: String,
     /// The Parallax look the chrome wears (`laptop-liquid27`, `doors11`, `donux`, ...); our colours go over it.
@@ -380,6 +431,7 @@ pub struct Ui {
     pub actions: BTreeMap<String, ActionLook>,
     /// The Rex client: how it reconnects and paces itself, and the other machines the sessions menu offers.
     pub rex: RexUi,
+    pub permission: PermissionUi,
 }
 
 /// One action's key bindings in `ui.json`: a spec, a list of them, or a spec per system where one system keeps a chord
@@ -552,6 +604,37 @@ pub struct Bar {
     pub buttons: Vec<BarButton>,
 }
 
+/// macOS's Full Disk Access (`permission.rs`): the list it is given in, the guide beside that, and its words.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionUi {
+    /// The address of the list in System Settings.
+    pub list: String,
+    /// The guide's width and height, its app's icon, and its gaps (grid).
+    pub size: [f32; 2],
+    pub icon: f32,
+    pub gap: f32,
+    /// How often it is looked for while it is asked for, and how long System Settings may take to show, ms.
+    pub look_ms: u64,
+    pub wait_ms: u64,
+    pub words: PermissionWords,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PermissionWords {
+    pub name: String,
+    pub help: String,
+    pub granted: String,
+    pub asking: String,
+    /// The system won't say.
+    pub untold: String,
+    pub ask: String,
+    pub again: String,
+    /// What the guide says; `{app}` is the app's name.
+    pub drag: String,
+    pub leave: String,
+}
+
 /// One row of the sessions menu's places for the tabs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Place {
@@ -563,10 +646,7 @@ pub struct Place {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsUi {
-    /// The welcome's column at most (grid): narrower when the window is.
-    pub welcome_width: f32,
-    /// The app's mark on the welcome's first step (grid).
-    pub welcome_mark: f32,
+    pub welcome: WelcomeUi,
     /// How thick the ring around what the keyboard is on is (grid).
     pub ring: f32,
     /// How tall a line of words is on a page (grid).
@@ -584,6 +664,44 @@ pub struct SettingsUi {
     pub button: ButtonUi,
     pub themes: ThemesUi,
     pub ask: AskUi,
+}
+
+/// The welcome: a frosted panel of one size on the field, its steps along the top and its buttons along the foot, so
+/// that only what a step holds changes (grid).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WelcomeUi {
+    /// How much of the window it takes, in the window's own proportions; no wider than `most`, and no lower than
+    /// `least` while the window has the room.
+    pub share: f32,
+    pub most: f32,
+    pub least: f32,
+    /// How wide a step's words run beside what it holds, and between the two.
+    pub words: f32,
+    pub gutter: f32,
+    /// What the window keeps free around it.
+    pub margin: f32,
+    pub radius: f32,
+    /// Around the steps, and around everything else.
+    pub pad: f32,
+    pub side: f32,
+    /// How tall the steps are.
+    pub bar: f32,
+    /// The app's mark on the first step.
+    pub mark: f32,
+    /// A step's title, and the room between a step's parts.
+    pub title: f32,
+    pub gap: f32,
+    /// The themes' cards: how much of them shows.
+    pub themes: f32,
+    /// How far a step rises as it comes in.
+    pub rise: f32,
+    /// The title's line, for one that takes two.
+    pub line: f32,
+    /// How much the panel's glass takes from what is behind it, and how much of its own colour it lays over.
+    pub stain: f32,
+    pub body: f32,
+    /// How far from the ground to the ink the glass comes out: what stands in for it where there is none.
+    pub flat: f32,
 }
 
 /// One row of a setting (grid).
@@ -632,6 +750,8 @@ pub struct PageUi {
     pub card_pad: f32,
     pub card_gap: f32,
     pub card_radius: f32,
+    /// How far a card is lifted from the page toward what is raised, in a light theme and a dark one (0..1).
+    pub lift: [f32; 2],
     /// The row that opens the Advanced fold, and how far the fold slides in from.
     pub more: f32,
     pub slide: f32,
@@ -680,6 +800,21 @@ pub struct SwitchUi {
     pub height: f32,
     pub knob: f32,
     pub inset: f32,
+    /// How much of the ink an off switch's track has.
+    pub rest: f32,
+}
+
+/// The shadows of what floats, light and tight: strengths in a light theme and a dark one (0..1).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ShadowUi {
+    /// The hairline at the edge; light in a dark theme, where a shadow hardly shows.
+    pub ring: [f32; 2],
+    /// The tight band right under what floats.
+    pub contact: [f32; 2],
+    /// The soft one that fades out below, and its blur (px) for a card, tab or sheet, a menu, and a panel over all.
+    pub taper: [f32; 2],
+    pub blur: [f32; 3],
 }
 
 /// The segmented control (grid): its corners outside and inside, and how many choices and letters it takes before a
@@ -775,6 +910,11 @@ pub struct MenuUi {
     pub pad: f32,
     pub corner: f32,
     pub margin: f32,
+    /// How tall a list of choices grows before it scrolls, how wide its field is (grid), and past how many it is found
+    /// by typing.
+    pub list: f32,
+    pub field: f32,
+    pub most: usize,
     /// How milky the panel's frost is (0..1).
     pub milk: f32,
     /// How much smaller headings and keys are than the text, px.
@@ -805,6 +945,8 @@ pub struct Frost {
     pub shadow: f32,
     /// How far the frost's tint goes from the raised hover colour toward the ink.
     pub tint: f64,
+    /// How far from the ground to the ink the field is on the whole: what frost over it comes to where there is none.
+    pub field: f64,
 }
 
 /// Washes of ink: the highlights on frost and field.
@@ -818,6 +960,9 @@ pub struct Wash {
     pub highlight_light: f32,
     /// What is chosen, or pressed to act, on a page: light theme, dark theme.
     pub raised: [f32; 2],
+    /// What holds a value, on any ground; and how much accent is in the ground of what is pressed to act.
+    pub well: f32,
+    pub act: f32,
 }
 
 /// What Parallax still draws for us (the window controls), on our grid.
@@ -1148,7 +1293,7 @@ pub struct Splits {
     pub least: f32,
 }
 
-/// The short word that something happened ("Copied"), in a corner of the window.
+/// The short word that something happened ("Copied"), at the window's edge.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToastUi {
@@ -1163,13 +1308,15 @@ pub struct ToastUi {
     pub words: std::collections::BTreeMap<String, String>,
 }
 
-/// A corner of the window.
+/// Where along the window's edge: a corner, or the middle of its top or bottom.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Corner {
     TopLeft,
+    Top,
     TopRight,
     BottomLeft,
+    Bottom,
     BottomRight,
 }
 
@@ -1408,8 +1555,6 @@ pub struct Backdrop {
     pub glyph_strength: f32,
     /// The dots over the terminal's own ground, where glyphs would read as text: dots only, faint.
     pub sheet_dots: f32,
-    /// How dark the traced shadows fall on the frame (0..1).
-    pub shadow: f32,
     /// The light from above the frame's top, (light theme, dark theme).
     pub glow: [f32; 2],
     /// How dark the frame's corners go, (light theme, dark theme).
@@ -1446,7 +1591,7 @@ pub enum Fit {
     Centre,
 }
 
-/// A picture under the frame's field (`wallpaper.rs`); the field still casts the shadows over it.
+/// A picture under the frame's field (`wallpaper.rs`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Wallpaper {
@@ -1499,19 +1644,6 @@ pub struct Shader {
     pub cell: [f32; 2],
     /// Blocks per glyph pixel.
     pub glyph_pixel: f32,
-    /// How high the sheet and the tab pill float (logical px), the pill's corner, and how much light the pill stops.
-    pub sheet_height: f32,
-    pub pill_height: f32,
-    pub pill_radius: f32,
-    pub pill_stops: f32,
-    /// Toward the light (x right, y down, z up), and how wide it is.
-    pub light: [f32; 3],
-    pub spread: f32,
-    /// Rays traced toward the light and over the sky, per pixel.
-    pub key_rays: u32,
-    pub sky_rays: u32,
-    /// How much of the shade is the key light's, and the sky's.
-    pub shares: [f32; 2],
     /// How fast glyphs climb the ramp with density.
     pub glyph_gain: f32,
     /// A glyph's strength: the faintest, and what density adds on top.
@@ -1637,6 +1769,9 @@ pub struct Type {
     pub text: String,
     /// The rounded voice of `text`, for what you press (tabs, buttons), as Wubble does.
     pub round: String,
+    /// The chrome's own size, whatever the terminal's is: larger terminal text makes no larger menus.
+    pub chrome: f32,
+    /// The terminal's.
     pub size: f32,
     pub row: f32,
     /// Weight of plain grid text, 100 to 900 (400 regular, 500 medium).
@@ -1729,6 +1864,8 @@ pub struct Tabs {
     /// The row of tabs along the top: its height and the gap between tabs.
     pub strip: f32,
     pub strip_gap: f32,
+    /// The arrow at each end of the tabs while more are there than fit, along the way they go.
+    pub more: f32,
     /// The side rail: its width at first, narrowest and widest, its dragged edge, the gap between its tabs.
     pub rail: f32,
     pub rail_min: f32,
@@ -2158,6 +2295,8 @@ pub struct KitCard {
     pub more: String,
     /// Recommendations' words: the button for all, each row's buttons and its state (`{version}` filled in).
     pub set_up_all: String,
+    /// What the row of `set_up_all` is called.
+    pub all: String,
     pub install: String,
     pub remove: String,
     pub installed: String,

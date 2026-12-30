@@ -70,9 +70,10 @@ pub struct State {
     /// Read from `maximized`, a yes or no, in a state saved by an older Scute.
     #[serde(alias = "maximized", deserialize_with = "mode")]
     pub mode: Mode,
-    /// The choices are still to be shown: no state file yet, or one from before there were any.
-    #[serde(default = "yes")]
-    pub greet: bool,
+    /// The newest news seen (`settings.json` `welcome.news`); none for a new person, who gets the welcome. A state an
+    /// older Scute saved has no such key: that person knows Scute, and none of the news.
+    #[serde(default = "older")]
+    pub seen: Option<String>,
     pub rail: Option<f32>,
     #[serde(deserialize_with = "tabs")]
     pub tabs: Vec<SavedTab>,
@@ -81,8 +82,8 @@ pub struct State {
     pub folders: Vec<String>,
 }
 
-fn yes() -> bool {
-    true
+fn older() -> Option<String> {
+    Some(String::new())
 }
 
 /// The tabs that read: one of a kind this version doesn't know (a newer Scute's) is left out alone.
@@ -107,10 +108,7 @@ impl State {
         file()
             .and_then(|f| std::fs::read(f).ok())
             .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or(State {
-                greet: true,
-                ..State::default()
-            })
+            .unwrap_or_default()
     }
 
     /// Saves it, if it isn't what was saved last: an idle window never touches the disk.
@@ -189,9 +187,13 @@ mod tests {
             ),
         ];
         for (what, tabs, kept) in rows {
-            let file = json!({"greet": false, "tabs": tabs, "active": 1, "folders": ["~"]});
+            let file = json!({"seen": "a", "tabs": tabs, "active": 1, "folders": ["~"]});
             let state: State = serde_json::from_value(file).expect(what);
-            assert_eq!((state.greet, state.active), (false, 1), "{what}");
+            assert_eq!(
+                (state.seen.as_deref(), state.active),
+                (Some("a"), 1),
+                "{what}"
+            );
             let written = serde_json::to_value(&state).expect(what);
             assert_eq!(written["tabs"], json!(kept), "{what}");
         }

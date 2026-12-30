@@ -2,7 +2,7 @@
 
 use super::Settings;
 use super::mode::{Event, Mode};
-use crate::controls::{reach, slider};
+use crate::controls::{Dress, reach, slider};
 use crate::live;
 use crate::look::hsla;
 use parallax::gpui::{
@@ -95,7 +95,10 @@ impl Settings {
         let (look, path) = (&self.look, row.path.clone());
         let (v, [min, max, _]) = self.span(&path, cx);
         let along = |v: f64| ((v - min) / (max - min).max(f64::EPSILON)).clamp(0., 1.) as f32;
-        let tick = live::value(cx, &path).1.and_then(Value::as_f64).map(along);
+        let tick = match self.dress() {
+            Dress::Page => live::value(cx, &path).1.and_then(Value::as_f64).map(along),
+            Dress::Welcome => None,
+        };
         let held = matches!(&self.mode, Mode::Slide { path: p, .. } if *p == path);
         let ranged = row.meta.min.is_some() && row.meta.max.is_some();
         let track = ranged.then(|| {
@@ -153,7 +156,17 @@ impl Settings {
             .items_center()
             .gap(look.g(look.ui.settings.row.pad))
             .children(track)
-            .child(self.number_field(row, v, cx))
+            .child(match self.dress() {
+                Dress::Page => self.number_field(row, v, cx),
+                // Its slider is enough there; the value only says where it stands.
+                Dress::Welcome => div()
+                    .flex_none()
+                    .min_w(look.g(look.ui.settings.number.button * 2.))
+                    .text_right()
+                    .text_color(hsla(look.roles.ink2))
+                    .child(said(row, v))
+                    .into_any_element(),
+            })
             .into_any_element()
     }
 
@@ -161,12 +174,8 @@ impl Settings {
     /// scrub it, turn the wheel over it once the pointer rests there.
     fn number_field(&self, row: &Row, v: f64, cx: &mut Context<Self>) -> AnyElement {
         let (look, path) = (&self.look, row.path.clone());
-        let (r, ui) = (&look.roles, &look.ui.settings.number);
-        let shown = trim(v * times(&row.meta));
-        let shown = match &row.meta.unit {
-            Some(u) => format!("{shown} {u}"),
-            None => shown,
-        };
+        let ui = &look.ui.settings.number;
+        let shown = said(row, v);
         let id = |tag: &str| SharedString::from(format!("{tag} {path}"));
         let typing = match &self.mode {
             Mode::Edit { path: p, typing } if *p == path => Some(typing.field.clone()),
@@ -174,7 +183,6 @@ impl Settings {
             | Mode::Idle
             | Mode::AddKey { .. }
             | Mode::Import(_)
-            | Mode::Choice(_)
             | Mode::Colour { .. }
             | Mode::Bezier(_)
             | Mode::Scrub { .. }
@@ -255,7 +263,7 @@ impl Settings {
             .overflow_hidden()
             .rounded(look.g(ui.radius))
             .corner_shape(CornerShape::Continuous)
-            .bg(hsla(r.well))
+            .bg(look.well())
             .child(self.number_button(row, "−", -1., cx))
             .child(value)
             .child(self.number_button(row, "+", 1., cx))
@@ -340,6 +348,15 @@ pub(super) fn number(v: f64) -> Option<Value> {
     // Four places, read back through text so an f32's tail (0.5299999713897705) goes too.
     let v = format!("{v:.4}").parse::<f64>().unwrap_or(v);
     serde_json::Number::from_f64(v).map(Value::Number)
+}
+
+/// The number as its row says it, with its unit.
+fn said(row: &Row, v: f64) -> String {
+    let shown = trim(v * times(&row.meta));
+    match &row.meta.unit {
+        Some(u) => format!("{shown} {u}"),
+        None => shown,
+    }
 }
 
 fn trim(v: f64) -> String {

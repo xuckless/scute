@@ -153,6 +153,7 @@ fn grid(
                     } else {
                         "chevron-right"
                     })
+                    .morphs(SharedString::from(format!("sort {name}")))
                     .color(hsla(r.ink3)),
                 )
             })

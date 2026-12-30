@@ -1,4 +1,4 @@
-//! A short word that something happened ("Copied"), in a corner of the window: it goes by itself after `toast.ms`, or
+//! A short word that something happened ("Copied"), at the window's edge: it goes by itself after `toast.ms`, or
 //! at a click. It never asks anything and never takes the keys. Its words, place and time are data (`ui.json` `toast`).
 
 use crate::look::{Look, hsla};
@@ -72,7 +72,7 @@ pub fn copy(cx: &mut App, item: ClipboardItem) {
     say(cx, "copied");
 }
 
-/// The toast over the window, in its corner; nothing when it is quiet or its word is not in the data.
+/// The toast over the window, at its place; nothing when it is quiet or its word is not in the data.
 pub fn layer<T>(
     look: &Look,
     toast: &Toast<T>,
@@ -98,6 +98,7 @@ pub fn layer<T>(
         .rounded(g(m.corner))
         .corner_shape(CornerShape::Continuous)
         .backdrop(look.milk(m.milk))
+        .shadow(look.shadows().md)
         .text_size(look.text())
         .text_color(hsla(r.ink))
         .role(Role::Status)
@@ -106,24 +107,18 @@ pub fn layer<T>(
         // One line, cut with an ellipsis: the words never leave the pill.
         .child(div().flex_1().min_w_0().truncate().child(words))
         .on_click(move |_, window, cx| dismiss(window, cx));
-    let (down, right) = match t.corner {
-        Corner::TopLeft => (false, false),
-        Corner::TopRight => (false, true),
-        Corner::BottomLeft => (true, false),
-        Corner::BottomRight => (true, true),
-    };
     let place = div()
         .absolute()
         .inset_0()
         .p(g(t.margin))
         .flex()
-        .map(|d| if down { d.items_end() } else { d.items_start() })
-        .map(|d| {
-            if right {
-                d.justify_end()
-            } else {
-                d.justify_start()
-            }
+        .map(|d| match t.corner {
+            Corner::TopLeft => d.items_start().justify_start(),
+            Corner::Top => d.items_start().justify_center(),
+            Corner::TopRight => d.items_start().justify_end(),
+            Corner::BottomLeft => d.items_end().justify_start(),
+            Corner::Bottom => d.items_end().justify_center(),
+            Corner::BottomRight => d.items_end().justify_end(),
         })
         .child(pill);
     Some(deferred(place).with_priority(3).into_any_element())

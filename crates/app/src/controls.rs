@@ -7,11 +7,12 @@ use parallax::gpui::{
     AnyElement, App, Bounds, BoxShadow, ClickEvent, CornerShape, Div, ElementId, FontWeight,
     Global, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement, PathBuilder, Pixels, Point, Role, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, StyledTransform as _, Toggled, Window, canvas, div,
+    StatefulInteractiveElement, Styled, StyledTransform as _, Window, canvas, div,
     linear_color_stop, linear_gradient, point, px,
 };
 use parallax::icons::icon;
 use parallax::prelude::ActiveTheme as _;
+use parallax::widgets::Switch;
 use parallax_style::layout_id::LayoutIdExt as _;
 use parallax_style::transition::{Props, TransitionExt as _};
 use scute_config::{Rgb, RowUi};
@@ -52,6 +53,8 @@ pub fn line(id: impl Into<ElementId>, look: &Look, ui: &RowUi) -> Stateful<Div> 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
     Plain,
+    /// Does what its row is for.
+    Main,
     /// The question's answer that takes something away.
     Red,
     Quiet,
@@ -68,7 +71,8 @@ pub fn act(
     let (r, ui) = (&look.roles, &look.ui.settings.button);
     let over = look.wash(look.ui.settings.row.hover);
     let (ground, ink) = match act {
-        Act::Plain => (look.raised(), r.ink),
+        Act::Plain => (look.solid(look.raised()), r.ink),
+        Act::Main => (look.solid(look.act()), r.accent),
         Act::Red => (hsla(r.red), r.ground),
         Act::Quiet => (look.wash(0.), r.ink2),
     };
@@ -81,10 +85,10 @@ pub fn act(
         .gap(look.g(ui.gap))
         .rounded(look.g(ui.radius))
         .corner_shape(CornerShape::Continuous)
-        .font_family(SharedString::from(look.ui.kind.round.clone()))
-        .when(act == Act::Red, |d| d.font_weight(FontWeight::MEDIUM))
         .text_color(hsla(ink))
         .bg(ground)
+        // One with no ground casts nothing.
+        .when(!matches!(act, Act::Quiet), |d| d.shadow(look.shadows().sm))
         .cursor_pointer()
         .hover(move |d| d.bg(ground.blend(over)))
         .active(|d| d.scale(ui.press))
@@ -119,7 +123,7 @@ pub fn segments<T: Clone + 'static>(
         .p(look.g(ui.inset))
         .rounded(look.g(ui.radius[0]))
         .corner_shape(CornerShape::Continuous)
-        .bg(hsla(r.well))
+        .bg(look.well())
         .role(Role::RadioGroup)
         .aria_label(SharedString::from(label))
         // The arrows pick the one beside it.
@@ -247,50 +251,18 @@ pub fn slider(
         .child(knob)
 }
 
-/// The switch on a page: a track that fills with the accent, and a knob that slides across it.
+/// A switch, Parallax's own in our colours (`Look::dress`).
 pub fn toggle(
     id: SharedString,
-    look: &Look,
     label: String,
     on: bool,
     set: impl Fn(bool, &mut Window, &mut App) + 'static,
-    cx: &App,
 ) -> AnyElement {
-    let (r, ui) = (&look.roles, &look.ui.settings.switch);
-    let g = |n: f32| look.g(n);
-    let motion = &cx.theme().motion;
-    let (track, knob, at) = match on {
-        true => (r.accent, r.on_accent, ui.width - ui.knob - ui.inset),
-        false => (r.line, r.ink2, ui.inset),
-    };
-    let toggled = if on { Toggled::True } else { Toggled::False };
-    reach(div().id(id.clone()), look)
-        .flex_none()
-        .relative()
-        .w(g(ui.width))
-        .h(g(ui.height))
-        .rounded_full()
-        .bg(hsla(track))
-        .cursor_pointer()
-        .role(Role::Switch)
-        .aria_label(SharedString::from(label))
-        .aria_toggled(toggled)
-        .on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            set(!on, window, cx)
-        })
-        .child(
-            div()
-                .id(SharedString::from(format!("knob {id}")))
-                .absolute()
-                .top(g(ui.inset))
-                .left(g(at))
-                .size(g(ui.knob))
-                .rounded_full()
-                .bg(hsla(knob))
-                .transition(Props::INSET | Props::COLORS, motion.fast_spatial.clone()),
-        )
-        .transition(Props::COLORS, motion.hover.clone())
+    Switch::new(id)
+        .checked(on)
+        .accessibility_label(label)
+        // The press goes on: stopped here, the switch would never hear the button come up and its knob would stay held.
+        .on_change(move |on, _, window, cx| set(on, window, cx))
         .into_any_element()
 }
 
@@ -337,21 +309,21 @@ pub fn well(id: impl Into<ElementId>, look: &Look) -> Stateful<Div> {
         .gap(look.g(1.5))
         .rounded(look.g(2.))
         .corner_shape(CornerShape::Continuous)
-        .bg(hsla(look.roles.well))
+        .bg(look.well())
         .text_color(hsla(look.roles.ink))
         .cursor_pointer()
-        .hover(|d| d.bg(hsla(look.roles.well).blend(look.wash(0.06))))
+        .hover(|d| d.bg(look.raised()))
 }
 
-/// A button of words on the well: the main one in the accent, the others quieter. The caller adds what a press does.
-pub fn button(id: impl Into<ElementId>, look: &Look, label: String, main: bool) -> Stateful<Div> {
-    let r = &look.roles;
-    well(id, look)
-        .role(Role::Button)
-        .aria_label(SharedString::from(label.clone()))
-        .text_color(hsla(if main { r.accent } else { r.ink2 }))
-        .when(main, |d| d.font_weight(FontWeight::MEDIUM))
-        .child(label)
+/// One of a row's buttons: the one its row is for, or a quieter one.
+pub fn pressed(
+    id: SharedString,
+    look: &Look,
+    (label, main): (String, bool),
+    press: Box<dyn Fn(&mut App)>,
+) -> Stateful<Div> {
+    let kind = if main { Act::Main } else { Act::Plain };
+    act(id, look, (None, label), kind, move |_, _, cx| press(cx))
 }
 
 /// A button of words with no ground, as a menu row's: a wash under the pointer. The caller adds what a press does.
@@ -374,38 +346,6 @@ pub fn plain(id: impl Into<ElementId>, look: &Look, label: String, main: bool) -
         .text_color(hsla(if main { r.accent } else { r.ink2 }))
         .when(main, |d| d.font_weight(FontWeight::MEDIUM))
         .child(label)
-}
-
-/// A switch: a track that fills with the accent, and a knob that slides.
-pub fn switch(
-    id: impl Into<ElementId>,
-    look: &Look,
-    on: bool,
-    set: impl Fn(bool, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    let r = &look.roles;
-    div()
-        .id(id)
-        .flex_none()
-        .w(look.g(9.))
-        .h(look.g(5.))
-        .p(look.g(1.))
-        .flex()
-        .when(on, |d| d.justify_end())
-        .rounded_full()
-        .bg(if on { hsla(r.accent) } else { hsla(r.well) })
-        .cursor_pointer()
-        .role(Role::Switch)
-        .on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            set(!on, window, cx)
-        })
-        .child(div().size(look.g(3.)).rounded_full().bg(if on {
-            hsla(r.on_accent)
-        } else {
-            hsla(r.ink3)
-        }))
-        .into_any_element()
 }
 
 /// A colour's swatch, a squircle of it.

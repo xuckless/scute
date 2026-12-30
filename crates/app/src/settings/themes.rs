@@ -6,13 +6,13 @@ use super::items::{add_theme, remove_theme};
 use super::mode::{Event, Mode};
 use super::row::on_hover;
 use super::values::{Known, Walked, Worn};
-use crate::controls::{Act, act, reach, segments};
+use crate::controls::{Act, Dress, act, reach, segments};
 use crate::live;
 use crate::look::{Look, hsla};
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
-    AnyElement, Context, CornerShape, Div, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, Pixels, Role, ScrollStrategy, SharedString, Stateful,
+    AnyElement, Context, CornerShape, Div, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement, Pixels, Role, ScrollStrategy, SharedString, Stateful,
     StatefulInteractiveElement, Styled, StyledText, TextRun, canvas, div, uniform_list,
 };
 use parallax::icons::icon;
@@ -152,7 +152,7 @@ impl Settings {
     }
 
     /// Every theme the filter takes, as cards that scroll.
-    fn theme_list(&self, walked: &Rc<Walked>, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn theme_list(&self, walked: &Rc<Walked>, cx: &mut Context<Self>) -> AnyElement {
         let (look, ui) = (&self.look, &self.look.ui.settings.themes);
         let shown: Rc<Vec<usize>> = Rc::new(
             (walked.themes.iter().enumerate())
@@ -249,7 +249,7 @@ impl Settings {
         let ui = &all.themes;
         let on = look.ui.theme == theme.name;
         let ink = if on {
-            look.roles.on_accent
+            look.roles.accent
         } else {
             look.roles.ink
         };
@@ -266,7 +266,7 @@ impl Settings {
             .corner_shape(CornerShape::Continuous)
             .cursor_pointer()
             .map(|d| match on {
-                true => d.bg(hsla(look.roles.accent)),
+                true => d.bg(look.act()),
                 false => d.hover(|d| d.bg(look.wash(all.row.hover))),
             })
             .role(Role::ListBoxOption)
@@ -277,7 +277,10 @@ impl Settings {
                 MouseButton::Right,
                 cx.listener({
                     let path = path.clone();
-                    move |s, _, _, cx| s.dye(&path, cx)
+                    move |s, _, _, cx| match s.dress() {
+                        Dress::Page => s.dye(&path, cx),
+                        Dress::Welcome => {}
+                    }
                 }),
             )
             .child(
@@ -299,11 +302,10 @@ impl Settings {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .font_family(SharedString::from(look.ui.kind.round.clone()))
-                    .when(on, |d| d.font_weight(FontWeight::MEDIUM))
                     .text_color(hsla(ink))
                     .child(div().min_w_0().truncate().child(theme.name.clone()))
-                    .child(
+                    // Its colours are changed on their page; the welcome only wears one.
+                    .children((self.dress() == Dress::Page).then(|| {
                         on_hover(div().id("pen"))
                             .flex_none()
                             .role(Role::Button)
@@ -312,8 +314,8 @@ impl Settings {
                                 cx.stop_propagation();
                                 s.dye(&pen, cx)
                             }))
-                            .child(icon("pen").color(hsla(ink))),
-                    ),
+                            .child(icon("pen").color(hsla(ink)))
+                    })),
             )
             .into_any_element()
     }
@@ -344,7 +346,6 @@ impl Settings {
             | Mode::Edit { .. }
             | Mode::AddKey { .. }
             | Mode::Import(_)
-            | Mode::Choice(_)
             | Mode::Bezier(_)
             | Mode::Scrub { .. }
             | Mode::Record { .. }

@@ -316,6 +316,9 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
     ("welcome", "Show the welcome", "book", |s, w, cx| {
         s.settings(Open::Welcome, w, cx)
     }),
+    ("news", "What's new", "sparkle", |s, w, cx| {
+        s.settings(Open::News(""), w, cx)
+    }),
     (
         "recommendations",
         "Recommendations",
