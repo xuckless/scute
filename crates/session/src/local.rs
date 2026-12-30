@@ -4,6 +4,8 @@ use crate::{Answers, Error, IN_CAP, Input, OUT_CAP, Output, Pane};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use scute_config::store::{KIT_BIN, KIT_DIR, KIT_ENV, KIT_ON, PROMPT_FILE, data_dir};
 use std::io::{Read, Write};
+#[cfg(unix)]
+use std::os::fd::AsRawFd as _;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
@@ -268,6 +270,11 @@ pub fn open(
     let (out_tx, out_rx) = async_channel::bounded(OUT_CAP);
     let (in_tx, in_rx) = async_channel::bounded::<Input>(IN_CAP);
     let mut reader = pair.master.try_clone_reader().map_err(pty_err)?;
+    // The merger holds one end while it listens: once it lets go, the reader stops and closes its side.
+    #[cfg(unix)]
+    let (stopped, stop) = std::io::pipe()?;
+    #[cfg(unix)]
+    let fd = pair.master.as_raw_fd();
     let mut writer = pair.master.take_writer().map_err(pty_err)?;
     let master = pair.master;
     let looks = out_tx.clone();
@@ -293,6 +300,24 @@ pub fn open(
         .spawn(move || {
             let mut buf = vec![0u8; 64 * 1024];
             loop {
+                // Wait for bytes (or their end), or for the merger to let go: a grandchild may hold the terminal open
+                // for ever, and a plain read would wait with it.
+                #[cfg(unix)]
+                if let Some(fd) = fd {
+                    let mut fds = [fd, stopped.as_raw_fd()].map(|fd| libc::pollfd {
+                        fd,
+                        events: libc::POLLIN,
+                        revents: 0,
+                    });
+                    // SAFETY: two descriptors held open for as long as this loop runs, and their count.
+                    while unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0
+                        && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+                    {
+                    }
+                    if fds[1].revents != 0 {
+                        return;
+                    }
+                }
                 match reader.read(&mut buf) {
                     Ok(0) | Err(_) => {
                         let _ = read_tx.send(FromPty::Eof);
@@ -315,6 +340,8 @@ pub fn open(
     std::thread::Builder::new()
         .name("scute-pty-out".into())
         .spawn(move || {
+            #[cfg(unix)]
+            let _stop = stop;
             let mut phase = Phase::Running;
             let code = loop {
                 let got = match &phase {
