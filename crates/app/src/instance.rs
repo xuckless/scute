@@ -43,6 +43,22 @@ impl Ask {
     }
 }
 
+/// Opens `folder` as the system handed it over (the Finder's menu, the Dock): in the first window while Scute starts,
+/// else in one of its own.
+pub fn open_folder(folder: PathBuf, cx: &mut App) {
+    let launch = Launch {
+        folder: Some(folder.clone()),
+        command: Vec::new(),
+    };
+    if cx.has_global::<crate::live::Live>() {
+        let cwd = folder;
+        return Ask { cwd, launch }.open(cx);
+    }
+    if let Ok(mut l) = LAUNCH.lock() {
+        *l = launch;
+    }
+}
+
 #[cfg(unix)]
 mod socket {
     use super::Ask;

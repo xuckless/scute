@@ -8,6 +8,7 @@ use crate::look::{Look, Room, Screen, Worn, fit, room, sized};
 use crate::restore::{Mode, Saved, State};
 use crate::settings::Open;
 use crate::wallpaper;
+use parallax::OpenedBy;
 use parallax::gpui::{
     AnyWindowHandle, App, AppContext, Bounds, Context, Task, Window, WindowBackgroundAppearance,
     WindowBounds, WindowOptions, WindowVisibility, px, size,
@@ -108,10 +109,13 @@ pub fn open(cx: &mut App) {
     if let Err(e) = parallax_notifications::listen(cx) {
         log::info!("notifications: {e}");
     }
-    // A notification clicked or answered: every window looks for the tab it came from.
-    parallax::on_app_opened(cx, |opened, cx| {
-        cx.set_global(Opened(opened.page, opened.payload));
+    parallax::on_app_opened(cx, |opened, cx| match (opened.by, opened.page) {
+        (OpenedBy::File, Some(folder)) => crate::instance::open_folder(folder.into(), cx),
+        // A notification clicked or answered: every window looks for the tab it came from.
+        (_, page) => cx.set_global(Opened(page, opened.payload)),
     });
+    #[cfg(target_os = "macos")]
+    crate::services::listen(cx);
     match live::start(cx) {
         Ok(()) => {
             crate::card::follow(cx);

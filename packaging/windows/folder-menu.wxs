@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The msi's "Open in Scute" on a folder, or in one, as setup.nsi's FolderMenu writes it. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="FolderMenu" Guid="*">
+        <RegistryKey Root="HKLM" Key="Software\Classes\Directory\shell\Scute" ForceDeleteOnUninstall="yes">
+          <RegistryValue Type="string" Value="Open in Scute" KeyPath="yes" />
+          <RegistryValue Name="Icon" Type="string" Value="&quot;[!Path]&quot;" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[!Path]&quot; &quot;%V\.&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\Directory\Background\shell\Scute" ForceDeleteOnUninstall="yes">
+          <RegistryValue Type="string" Value="Open in Scute" />
+          <RegistryValue Name="Icon" Type="string" Value="&quot;[!Path]&quot;" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[!Path]&quot; &quot;%V\.&quot;" />
+        </RegistryKey>
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+</Wix>

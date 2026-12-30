@@ -25,6 +25,8 @@ pub mod permission;
 pub mod pick;
 pub mod programs;
 pub mod restore;
+#[cfg(target_os = "macos")]
+pub mod services;
 pub mod settings;
 pub mod shell;
 pub mod sprites;

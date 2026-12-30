@@ -12,6 +12,8 @@ $repo = if ($env:SCUTE_REPO) { $env:SCUTE_REPO } else { 'xuckless/scute' }
 $home_ = Join-Path $env:LOCALAPPDATA 'Programs\scute'
 $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'Scute.lnk'
 $triple = 'x86_64-pc-windows-msvc'
+# "Open in Scute" at a right click on a folder, or in one, as the setup writes it (packaging/windows/setup.nsi).
+$menus = 'Directory', 'Directory\Background' | ForEach-Object { "HKCU:\Software\Classes\$_\shell\Scute" }
 
 function Say($text) { Write-Host "scute: $text" }
 # The user's PATH, with our folder put in or taken out.
@@ -31,6 +33,7 @@ if ($Uninstall) {
   Stop-IfRunning
   Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $home_, $link
   if (Test-Path $home_) { throw "could not remove all of $home_" }
+  Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $menus
   Set-UserPath $false
   Say 'removed'
   return
@@ -64,6 +67,12 @@ try {
   $lnk.TargetPath = Join-Path $home_ 'scute.exe'
   $lnk.WorkingDirectory = $env:USERPROFILE
   $lnk.Save()
+  foreach ($menu in $menus) {
+    New-Item -Force "$menu\command" | Out-Null
+    Set-Item $menu 'Open in Scute'
+    Set-ItemProperty $menu Icon "`"$($lnk.TargetPath)`""
+    Set-Item "$menu\command" "`"$($lnk.TargetPath)`" `"%V\.`""
+  }
   Set-UserPath $true
   Say "installed $(Split-Path -Leaf $dir) in $home_ (open a new terminal to run scute and scee from a shell)"
 } finally {
