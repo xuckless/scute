@@ -8,6 +8,7 @@ pub(crate) mod keys;
 pub(crate) mod media;
 mod page;
 mod picture;
+mod svg;
 mod table;
 mod view;
 pub(crate) mod web;

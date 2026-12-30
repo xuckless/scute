@@ -120,7 +120,8 @@ pub fn draw(
             let why = why.clone();
             placeholder(s, corners, look, &why, None)
         }
-        Body::Picture(view) => picture::draw(&s.show, *view, look),
+        Body::Picture(view) => picture::draw(&s.show, id, *view, look, window, cx)
+            .unwrap_or_else(|why| placeholder(s, corners, look, why, None)),
         Body::Media(m) => media::draw(m, &s.show, id, corners, look, pane, window, cx),
         Body::Web(page) => web::draw(page, &s.show, id, corners, look, pane, window, cx),
         Body::Pdf(page) => web::pdf(page, &s.show, id, corners, look, pane),
