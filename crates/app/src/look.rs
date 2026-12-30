@@ -1228,6 +1228,7 @@ mod tests {
         "rex.pingMs",
         "rex.silenceMs",
         "rex.connectMs",
+        "rex.reachMs",
         "scroll.settle",
         "scroll.idle",
         "mouse.click",

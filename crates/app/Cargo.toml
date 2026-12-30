@@ -30,6 +30,8 @@ parallax-inlay = "0.11"
 # SVG drawings with CSS animations (inlay/svg.rs); roxmltree reads an untrusted one before it is drawn.
 parallax-animated-svg = "0.11.2"
 roxmltree = "0.21"
+# The code a phone scans to pair (settings/pair.rs).
+qrcodegen = "1.8"
 parallax-inlay-video = "0.11"
 parallax-inlay-web-view = "0.11"
 parallax-inlay-pdf = "0.11"

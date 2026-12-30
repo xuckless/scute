@@ -10,6 +10,7 @@ use scute_config::store::{
 };
 use scute_config::{Roles, ShellKit, Tool, tool_name_ok};
 use serde_json::{Map, Value, json};
+use skill::{SKILL_DIR, add_skill, links, ours, remove_skill};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -216,6 +217,7 @@ const FETCH_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 pub use scute_config::store::{data_dir, state_dir};
 pub mod dotfile;
 pub mod rex;
+pub mod skill;
 pub mod update;
 const OFF: &str = "off";
 const DOWNLOADS: &str = "downloads";
@@ -775,13 +777,11 @@ pub fn remember(state: &Path, host: &str, answer: Answer) -> std::io::Result<()>
     )
 }
 
-// Agents. Claude Code reads hooks from `~/.claude/settings.json` and skills from `~/.claude/skills/<name>/SKILL.md`.
+// Agents. Claude Code reads hooks from `~/.claude/settings.json`; the skill is in `skill`.
 const HOOK_SCRIPT: &str = include_str!("../../../data/agents/claude-status.sh");
-const SKILL: &str = include_str!("../../../data/agents/SKILL.md");
 /// The status hook, in the data folder: there while agents are set up.
 pub const HOOK_FILE: &str = "agents/claude-status.sh";
 const CLAUDE_SETTINGS: &str = ".claude/settings.json";
-const CLAUDE_SKILL: &str = ".claude/skills/scute";
 /// Claude Code's hook events we report, each with the state the script turns it into (the script holds the map).
 const EVENTS: &[&str] = &[
     "SessionStart",
@@ -809,12 +809,9 @@ pub fn agents_plan(home: &Path, data: &Path) -> Vec<(String, PathBuf)> {
             format!("Hooks added for {}", EVENTS.join(", ")),
             home.join(CLAUDE_SETTINGS),
         ),
-        (
-            "Skill that teaches agents to show things with scee".to_string(),
-            home.join(CLAUDE_SKILL).join("SKILL.md"),
-        ),
     ]
     .into_iter()
+    .chain(links(home).map(|l| ("Skill that tells agents what Scute can do".to_string(), l)))
     .chain(rex)
     .collect()
 }
@@ -895,7 +892,7 @@ fn hook_command(data: &Path) -> String {
     scute_config::scee::quote(&[data.join(HOOK_FILE).display().to_string()])
 }
 
-/// Sets agents up: Rex's skill (if Rex is here), our status hook and our `scee` skill. Run only on the person's
+/// Sets agents up: Rex's skill (if Rex is here), our status hook and our skill. Run only on the person's
 /// click, after `agents_plan` was shown. Safe to run again.
 pub fn setup_agents(home: &Path, data: &Path) -> std::io::Result<()> {
     if hooks_alien(home) {
@@ -921,17 +918,10 @@ pub fn setup_agents(home: &Path, data: &Path) -> std::io::Result<()> {
             None => std::fs::remove_file(&settings_path),
         };
     };
-    write_atomic(&hook, HOOK_SCRIPT.as_bytes())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))
-            .inspect_err(|_| undo())?;
-    }
+    write_hook(&hook).inspect_err(|_| undo())?;
     let command = hook_command(data);
     edit_settings(home, |s| with_hooks(s, &command)).inspect_err(|_| undo())?;
-    let skill = home.join(CLAUDE_SKILL);
-    write_atomic(&skill.join("SKILL.md"), SKILL.as_bytes()).inspect_err(|_| undo())?;
+    add_skill(home, data).inspect_err(|_| undo())?;
     // Rex's part last: nothing of ours can fail after it and leave it set up behind a failed run.
     if let Some(rex) = program("rex") {
         let mut cmd = Command::new(rex);
@@ -958,12 +948,32 @@ pub fn remove_agents(home: &Path, data: &Path) -> std::io::Result<()> {
     let command = hook_command(data);
     // Out of their settings first: a hook they still name must not lose its script.
     edit_settings(home, |s| without_hooks(s, &command))?;
-    for gone in [hook, home.join(CLAUDE_SKILL)] {
-        match (gone.is_dir(), gone.exists()) {
-            (true, _) => std::fs::remove_dir_all(gone)?,
-            (false, true) => std::fs::remove_file(gone)?,
-            _ => {}
-        }
+    if hook.exists() {
+        std::fs::remove_file(hook)?;
+    }
+    remove_skill(home, data)
+}
+
+/// Brings what is set up for agents to this version: the hook's script and the skill, each only where it is.
+pub fn renew_agents(home: &Path, data: &Path) -> std::io::Result<()> {
+    let hook = data.join(HOOK_FILE);
+    if hook.exists() {
+        write_hook(&hook)?;
+    }
+    // Before 1.2 the skill was a file of its own, there whenever the hook was.
+    let real = data.join(SKILL_DIR);
+    match real.exists() || links(home).any(|l| ours(&l, &real)) {
+        true => add_skill(home, data),
+        false => Ok(()),
+    }
+}
+
+fn write_hook(hook: &Path) -> std::io::Result<()> {
+    write_atomic(hook, HOOK_SCRIPT.as_bytes())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(hook, std::fs::Permissions::from_mode(0o755))?;
     }
     Ok(())
 }

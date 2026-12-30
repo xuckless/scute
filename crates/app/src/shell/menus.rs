@@ -2,7 +2,8 @@
 //! does.
 
 use super::{
-    ACTIONS, Ask, Axis, End, Held, Menu, Over, Pick, RexSession, Scute, Shut, Tab, state_of,
+    ACTIONS, Ask, Axis, End, Held, Menu, Over, Pick, Reached, RexSession, Scute, Shut, Tab,
+    state_of,
 };
 use crate::field::{Field, FieldEvent, Ground};
 use crate::live;
@@ -14,6 +15,7 @@ use parallax::gpui::{
 };
 use scute_config::Host;
 use scute_session::{Link, SessionRow, reach, rex_installed, start_rex};
+use std::path::PathBuf;
 
 /// Rex's item pictures we draw with our own icons; the rest go without.
 const PROMPT_ICONS: [&str; 5] = ["terminal", "globe", "branch", "code", "package"];
@@ -205,6 +207,16 @@ impl Scute {
             });
         let hosts =
             (self.look.ui.rex.hosts.iter()).flat_map(|host| self.host_rows(host, &shown, open));
+        // The ones of the ssh config that aren't listed yet.
+        let listed_already = |name: &String| {
+            let at = format!("ssh://{name}");
+            self.look.ui.rex.hosts.iter().any(|h| h.endpoint == at)
+        };
+        let mut saved = (self.saved_hosts.iter())
+            .filter(|n| shown(n) && !listed_already(n))
+            .map(|n| row(n, false, String::new(), Pick::Saved(n.clone())))
+            .peekable();
+        let saved_head = (saved.peek()).map(|_| [Row::Line, Row::Head(w.saved.clone().into())]);
         // Without Rex here: start it when it is installed, else say sessions run here.
         let missing = (!on_rex && self.server(cx).is_none()).then(|| match rex_installed() {
             true => Row::Item {
@@ -222,7 +234,10 @@ impl Scute {
             .chain(error)
             .chain([Row::Head(head.clone().into())])
             .chain(sessions)
+            .chain((!self.look.ui.rex.hosts.is_empty()).then_some(Row::Line))
             .chain(hosts)
+            .chain(saved_head.into_iter().flatten())
+            .chain(saved)
             .chain([Row::Line])
             .chain(
                 ["newSession", "addHost"]
@@ -278,9 +293,12 @@ impl Scute {
     ) -> Vec<Row<Pick>> {
         let w = &self.look.ui.rex.words;
         let at = &host.endpoint;
-        let list = self.host_sessions.get(at);
-        let reaching = matches!(list, Some(None)).then(|| Row::Head(w.reaching.clone().into()));
-        let (socket, theirs) = list.cloned().flatten().unwrap_or_default();
+        let (said, socket, theirs) = match self.host_sessions.get(at) {
+            Some(Reached::Asking) => (Some(w.reaching.clone()), PathBuf::new(), Vec::new()),
+            Some(Reached::Down(why)) => (Some(why.clone()), PathBuf::new(), Vec::new()),
+            Some(Reached::Up(socket, rows)) => (None, socket.clone(), rows.clone()),
+            None => (None, PathBuf::new(), Vec::new()),
+        };
         let of = Held::Host(at.clone());
         let remove = row(
             &w.remove,
@@ -305,7 +323,7 @@ impl Scute {
             )
         });
         std::iter::once(named)
-            .chain(reaching)
+            .chain(said.map(|s| Row::Head(s.into())))
             .chain(
                 (theirs.into_iter())
                     .filter(|x| shown(&x.label))
@@ -566,6 +584,7 @@ impl Scute {
                 self.shut(Shut::Tab(id), true, window, cx);
                 return cx.notify();
             }
+            Pick::Saved(name) => return self.go_to_saved(name, window, cx),
             Pick::RemoveHost(at) => {
                 let mut hosts = self.look.ui.rex.hosts.clone();
                 if let Some(i) = hosts.iter().position(|h| h.endpoint == at) {
@@ -628,6 +647,7 @@ impl Scute {
             | Pick::EndSession(_)
             | Pick::CloseHere(_)
             | Pick::RemoveHost(_)
+            | Pick::Saved(_)
             | Pick::Reply(_) => {}
             Pick::RenameHeld => match held {
                 Some(Held::Session(id)) => {
@@ -703,12 +723,12 @@ impl Scute {
                 let Some(host) = hosts.iter().find(|h| h.endpoint == at).cloned() else {
                     return;
                 };
-                let tuning = self.tuning();
+                let (tuning, wait) = (self.tuning(), self.look.ui.rex.reach_ms);
                 cx.spawn_in(window, async move |this, cx| {
                     let found = cx
                         .background_executor()
                         .spawn(async move {
-                            let socket = reach(&host.endpoint, tuning.connect_ms)?;
+                            let socket = reach(&host.endpoint, wait)?;
                             Link::get(&socket, &tuning)
                         })
                         .await;
@@ -718,7 +738,11 @@ impl Scute {
                             let at = (link.socket().to_owned(), String::new(), None);
                             s.new_tab(Some(at), window, cx)
                         }
-                        (Err(e), _) => log::warn!("{}: {e}", host.label),
+                        // Said where the machine was picked: the menu, open again.
+                        (Err(e), _) => {
+                            s.ask(Ask::Filter, "", window, cx);
+                            s.fail(Some(e.to_string()))
+                        }
                     });
                 })
                 .detach();

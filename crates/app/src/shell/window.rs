@@ -325,6 +325,7 @@ impl Scute {
             flavors: Vec::new(),
             launch: None,
             host_sessions: HashMap::new(),
+            saved_hosts: Vec::new(),
             followed: HashMap::new(),
             frame_shader,
             frame_source,

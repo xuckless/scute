@@ -103,12 +103,18 @@ pub enum Part {
     Recommend,
     #[serde(rename = "@agents")]
     Agents,
+    /// The skill that tells agents what Scute can do.
+    #[serde(rename = "@skill")]
+    Skill,
     /// The rows that add `scee`'s line to a shell's startup file.
     #[serde(rename = "@lines")]
     Lines,
     /// Rex: installing it, and whether it is here.
     #[serde(rename = "@rex")]
     Rex,
+    /// Letting a phone or another computer into this computer's Rex.
+    #[serde(rename = "@pair")]
+    Pair,
     /// `choices`.
     #[serde(rename = "@choices")]
     Choices,

@@ -237,7 +237,7 @@ impl TermPane {
             mods,
             self.surface(),
         ) {
-            Ok(bytes) if !bytes.is_empty() => self.send(cx, Input::Bytes(bytes)),
+            Ok(bytes) if !bytes.is_empty() => self.type_in(cx, bytes),
             Ok(_) => {}
             Err(e) => log::warn!("pointer: {e:?}"),
         }

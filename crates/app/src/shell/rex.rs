@@ -3,7 +3,8 @@
 
 use super::window::open_windows;
 use super::{
-    ACTIONS, Ask, Axis, Followed, Over, Pick, RexSession, Scute, Split, Tab, on_block, session_of,
+    ACTIONS, Ask, Axis, Followed, Over, Pick, Reached, RexSession, Scute, Split, Tab, on_block,
+    session_of,
 };
 use crate::field::{Field, FieldEvent};
 use crate::live;
@@ -14,11 +15,22 @@ use parallax::gpui::{
 };
 use scute_session::{
     Layout, Link, SessionRow, Tuning, Window as RexWindow, blocks, default_socket, host_of, reach,
-    windows,
+    saved_hosts, windows,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+/// A shell on `name` over ssh. When ssh itself fails (255) what it said stays, with `ended` under it, until Enter.
+fn ssh_shell(name: String, ended: &str) -> Vec<String> {
+    const STAY: &str = r#"ssh -- "$1"; [ $? = 255 ] && { printf '\n%s ' "$2"; read -r _; }"#;
+    match cfg!(windows) {
+        true => vec!["ssh".into(), "--".into(), name],
+        false => ["sh", "-c", STAY, "sh", &name, ended]
+            .map(str::to_owned)
+            .to_vec(),
+    }
+}
 
 /// The least and most a Rex split's first side may weigh, and what a number that is no share (NaN) becomes.
 const SPLIT_SHARE: (f32, f32, f32) = (0.05, 0.95, 0.5);
@@ -669,26 +681,38 @@ impl Scute {
         };
         self.open(over, window, cx);
         self.list_sessions(cx);
+        cx.spawn(async move |this, cx| {
+            let saved = cx.background_executor().spawn(async { saved_hosts() });
+            let saved = saved.await;
+            let _ = this.update(cx, |s, cx| {
+                s.saved_hosts = saved;
+                cx.notify()
+            });
+        })
+        .detach();
         let (hosts, tuning) = (self.look.ui.rex.hosts.clone(), self.tuning());
+        let wait = self.look.ui.rex.reach_ms;
         for host in hosts {
             self.host_sessions
                 .entry(host.endpoint.clone())
-                .or_insert(None);
+                .or_insert(Reached::Asking);
             let tuning = tuning.clone();
             cx.spawn(async move |this, cx| {
                 let endpoint = host.endpoint.clone();
                 let read = cx
                     .background_executor()
                     .spawn(async move {
-                        let socket = reach(&host.endpoint, tuning.connect_ms).ok()?;
-                        let link = Link::get(&socket, &tuning).ok()?;
-                        let rows = link.sessions().await.ok()?;
-                        Some((socket, rows))
+                        let socket = reach(&host.endpoint, wait)?;
+                        let link = Link::get(&socket, &tuning)?;
+                        Ok::<_, scute_session::Error>((socket, link.sessions().await?))
                     })
                     .await;
                 let _ = this.update(cx, |s, cx| {
-                    s.host_sessions
-                        .insert(endpoint, Some(read.unwrap_or_default()));
+                    let answer = match read {
+                        Ok((socket, rows)) => Reached::Up(socket, rows),
+                        Err(e) => Reached::Down(e.to_string()),
+                    };
+                    s.host_sessions.insert(endpoint, answer);
                     cx.notify()
                 });
             })
@@ -784,7 +808,7 @@ impl Scute {
                 let Some((endpoint, label)) = host_of(&text) else {
                     return;
                 };
-                let wait = self.look.ui.rex.connect_ms;
+                let wait = self.look.ui.rex.reach_ms;
                 let reaching = self.look.ui.rex.words.reaching.clone();
                 self.fail(Some(format!("{reaching} {label}")));
                 cx.spawn_in(window, async move |this, cx| {
@@ -794,13 +818,7 @@ impl Scute {
                         .spawn(async move { reach(&e, wait) })
                         .await;
                     let _ = this.update_in(cx, |s, window, cx| match found {
-                        Ok(_) => {
-                            let mut hosts = s.look.ui.rex.hosts.clone();
-                            hosts.push(scute_config::Host { label, endpoint });
-                            let failed = set_hosts(hosts, cx).err();
-                            s.ask(Ask::Filter, "", window, cx);
-                            s.fail(failed)
-                        }
+                        Ok(_) => s.list_host(label, endpoint, window, cx),
                         Err(e) => {
                             s.fail(Some(e.to_string()));
                             cx.notify()
@@ -833,6 +851,66 @@ impl Scute {
             }
         }
         cx.notify()
+    }
+
+    /// Lists a machine that answered, with its sessions, in the sessions menu from now on.
+    fn list_host(
+        &mut self,
+        label: String,
+        endpoint: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut hosts = self.look.ui.rex.hosts.clone();
+        let mut failed = None;
+        if !hosts.iter().any(|h| h.endpoint == endpoint) {
+            hosts.push(scute_config::Host { label, endpoint });
+            let v = serde_json::to_value(hosts).unwrap_or_default();
+            failed = live::set(cx, "ui/rex/hosts", v).err();
+        }
+        self.ask(Ask::Filter, "", window, cx);
+        self.fail(failed)
+    }
+
+    /// Goes to a machine of the person's ssh config: its Rex's sessions join the menu when it has one, else a shell
+    /// there opens in a tab, where ssh itself asks for what it needs or says what is wrong.
+    pub(super) fn go_to_saved(
+        &mut self,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rex = &self.look.ui.rex;
+        let (wait, endpoint) = (rex.reach_ms, format!("ssh://{name}"));
+        let reaching = format!("{} {name}", rex.words.reaching);
+        self.fail(Some(reaching));
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let e = endpoint.clone();
+            let found = cx
+                .background_executor()
+                .spawn(async move { reach(&e, wait) })
+                .await;
+            let _ = this.update_in(cx, |s, window, cx| {
+                // The menu shut meanwhile: the person went on to something else.
+                if !matches!(s.over, Over::Sessions { .. }) {
+                    return;
+                }
+                match found {
+                    Ok(_) => s.list_host(name, endpoint, window, cx),
+                    Err(e) => {
+                        log::info!("a shell over ssh, as {e}");
+                        s.open(Over::None, window, cx);
+                        s.launch = Some(crate::args::Launch {
+                            folder: None,
+                            command: ssh_shell(name, &s.look.ui.rex.words.ended),
+                        });
+                        s.new_tab(None, window, cx)
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     /// Opens session `i` of this server's (`session1`..`session9`).

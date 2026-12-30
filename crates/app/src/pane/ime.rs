@@ -80,7 +80,7 @@ impl EntityInputHandler for TermPane {
             self.typed_in_panel(window, cx);
             let _ = self.term.scroll_to_bottom();
             let _ = self.term.clear_selection();
-            self.send(cx, Input::Bytes(text.as_bytes().to_vec()));
+            self.type_in(cx, text.as_bytes().to_vec());
         }
         cx.notify()
     }

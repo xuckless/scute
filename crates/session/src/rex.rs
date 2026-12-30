@@ -44,7 +44,8 @@ pub fn default_socket() -> Option<PathBuf> {
     if !chosen.is_empty() {
         return Some(socket_path(&chosen));
     }
-    if let Ok(s) = std::env::var("REX_SERVER") {
+    // Empty is unset, as it is to Rex.
+    if let Some(s) = std::env::var("REX_SERVER").ok().filter(|s| !s.is_empty()) {
         return Some(socket_path(&s));
     }
     if cfg!(target_os = "macos") {
@@ -607,6 +608,9 @@ impl Link {
             self.set(LinkState::Reconnecting { attempt });
             let wait = wire::backoff(&self.0.tuning.backoff_ms, attempt);
             tokio::time::sleep(Duration::from_millis(wait)).await;
+            // Another machine's comes back only through its ssh, which may have ended too.
+            let socket = self.0.socket.clone();
+            let _ = tokio::task::spawn_blocking(move || crate::forward::revive(&socket)).await;
         }
     }
 

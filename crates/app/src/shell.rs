@@ -395,9 +395,10 @@ pub struct Scute {
     rex: Option<(Link, Vec<SessionRow>)>,
     /// What the active pane's Rex can make, as last asked (`new_block`).
     flavors: Vec<Flavor>,
-    /// Each listed machine's sessions and the socket they were read through, by its endpoint in `ui.json`
-    /// `rex.hosts`; `None` while it is being reached.
-    host_sessions: HashMap<String, Option<(PathBuf, Vec<SessionRow>)>>,
+    /// How each listed machine answered, by its endpoint in `ui.json` `rex.hosts`.
+    host_sessions: HashMap<String, Reached>,
+    /// The machines of the person's ssh config, read each time the sessions menu opens.
+    saved_hosts: Vec<String>,
     /// A folder or program to start with (the command line's, or a file for skink), until the next tab takes it.
     launch: Option<crate::args::Launch>,
     /// Each Rex session opened whole, to follow changes made elsewhere.
@@ -501,6 +502,8 @@ enum Pick {
     Session(String),
     /// A new session on a machine from `ui.json` `rex.hosts` (by endpoint), or (`Some`) one of its sessions, by id.
     Host(String, Option<String>),
+    /// A machine of the person's ssh config, by its name there.
+    Saved(String),
     /// Starts this machine's Rex server.
     StartRex,
     /// A right click on a session or machine, or a choice about it.
@@ -513,6 +516,16 @@ enum Pick {
     EndSession(RexSession),
     /// An item of Rex's question, by its place.
     Reply(usize),
+}
+
+/// How another machine answered.
+enum Reached {
+    /// Asked, not answered yet.
+    Asking,
+    /// Its sessions, and the socket they were read through.
+    Up(PathBuf, Vec<SessionRow>),
+    /// It wasn't reached: why.
+    Down(String),
 }
 
 /// What the sessions menu's field does with Enter.

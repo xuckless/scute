@@ -10,7 +10,16 @@ impl TermPane {
 
     /// Types `text` into the program, as if keyed (a palette command at the prompt, an agent's answer).
     pub fn put(&self, text: &str, cx: &mut App) {
-        self.send(cx, Input::Bytes(text.as_bytes().to_vec()));
+        self.type_in(cx, text.as_bytes().to_vec());
+    }
+
+    /// Sends what a person types. A terminal at another client's size (a phone's) is taken back first: whoever types
+    /// has it at their own size.
+    pub(super) fn type_in(&self, cx: &mut App, bytes: Vec<u8>) {
+        if self.term.size() != self.grid {
+            self.claim(cx);
+        }
+        self.send(cx, Input::Bytes(bytes));
     }
 
     /// The screen's last `n` rows as text, for an agent's choices.
@@ -69,7 +78,7 @@ impl TermPane {
         match self.term.paste(&text, primary, sure) {
             Ok(Pasted::Bytes(bytes)) => {
                 let _ = self.term.scroll_to_bottom();
-                self.send(cx, Input::Bytes(bytes))
+                self.type_in(cx, bytes)
             }
             Ok(Pasted::Unsafe) => self.popup = Popup::Ask { text, primary },
             Err(e) => log::warn!("paste: {e:?}"),

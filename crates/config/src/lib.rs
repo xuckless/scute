@@ -655,6 +655,8 @@ pub struct SettingsUi {
     pub ring: f32,
     /// How tall a line of words is on a page (grid).
     pub line: f32,
+    /// How wide the code a phone scans is (grid).
+    pub code: f32,
     /// A row on a page, and one in the welcome.
     pub row: RowUi,
     pub welcome_row: RowUi,
@@ -1420,6 +1422,8 @@ pub struct RexUi {
     pub silence_ms: u64,
     /// How long the first connection may take before a local shell opens instead, ms.
     pub connect_ms: u64,
+    /// How long another machine may take to answer over ssh, ms.
+    pub reach_ms: u64,
     /// Whether the terminal colours go to Rex too, so programs that ask see ours (other clients of the session see
     /// them as well).
     pub push_theme: bool,
@@ -1449,6 +1453,10 @@ pub struct RexWords {
     pub missing: String,
     /// The row while a machine is being reached.
     pub reaching: String,
+    /// Over the machines of the person's ssh config.
+    pub saved: String,
+    /// Under what ssh said when it failed.
+    pub ended: String,
     /// What a right click on a session or machine offers.
     pub rename_row: String,
     pub remove: String,
@@ -2201,6 +2209,8 @@ pub struct ShellKit {
     pub recommend: Vec<Recommend>,
     /// Recommendations' row for agents (the welcome's agents step).
     pub agents: AgentsRow,
+    /// The row for the skill that tells agents what Scute can do.
+    pub skill: AgentsRow,
     /// The rows that add `scee`'s line to a shell's own startup file.
     pub line: LineRow,
     /// Rex: where it is fetched from, and the words of its rows.
@@ -2240,6 +2250,7 @@ pub struct RexKit {
     /// How often an opened installer is looked after, ms.
     pub watch_ms: u64,
     pub words: RexSetupWords,
+    pub pair: PairWords,
     /// By system, as Rust names it (`linux`, `macos`, `windows`).
     pub sources: BTreeMap<String, RexSource>,
 }
@@ -2269,6 +2280,28 @@ pub struct RexSetupWords {
     pub remove: String,
     pub removing: String,
     pub kept: String,
+}
+
+/// The words of the row that lets a device into this computer's Rex. `{name}`, `{code}` and `{why}` are filled in.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PairWords {
+    pub name: String,
+    pub about: String,
+    pub open: String,
+    pub opening: String,
+    pub scan: String,
+    pub copy: String,
+    pub cancel: String,
+    pub asks: String,
+    pub allow: String,
+    pub refuse: String,
+    pub on: String,
+    pub off: String,
+    pub remove: String,
+    pub failed: String,
+    pub again: String,
+    /// A device that gave no name.
+    pub unnamed: String,
 }
 
 /// What a fetched Rex file is for.
@@ -2334,6 +2367,7 @@ pub struct KitCard {
     /// What the row of `set_up_all` is called.
     pub all: String,
     pub install: String,
+    pub add: String,
     pub remove: String,
     pub installed: String,
     /// On PATH from elsewhere.

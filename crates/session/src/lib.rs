@@ -4,19 +4,23 @@
 mod forward;
 mod kill;
 mod local;
+mod pair;
 mod prefer;
 mod remote;
 mod rex;
+mod saved;
 mod wire;
 
 pub use forward::{end_forwards, reach};
 pub use local::install_zsh;
+pub use pair::{Device, Pair, Pairing, Request, pair};
 use prefer::rex_program;
 pub use prefer::{Prefer, Server, prefer, rex_server, start_rex, stop_rex};
 pub use remote::{
     Colours, Entry, Listing, Owner, Remote, SessionRow, Status, command_lines, first,
 };
 pub use rex::{Block, Link, New, Notice, blocks, default_socket};
+pub use saved::saved_hosts;
 use std::path::PathBuf;
 pub use wire::{Change, Flavor, Layout, Window, windows};
 

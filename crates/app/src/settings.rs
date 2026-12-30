@@ -12,6 +12,7 @@ mod list;
 mod mode;
 mod numbers;
 mod page;
+mod pair;
 mod rail;
 mod rex;
 mod row;
@@ -90,6 +91,8 @@ pub struct Settings {
     dyeing: Option<String>,
     /// Rex's server, as last heard.
     rex: rex::Rex,
+    /// Which devices may reach it, and one that asks to.
+    pairs: pair::Pairs,
     themes: UniformListScrollHandle,
     across: Rc<Cell<f32>>,
     /// The two answers to the question of resetting everything: yes, no.
@@ -222,6 +225,7 @@ impl Settings {
             filter: Filter::All,
             dyeing: None,
             rex: rex::Rex::default(),
+            pairs: pair::Pairs::default(),
             themes: UniformListScrollHandle::new(),
             across: Rc::default(),
             answers,

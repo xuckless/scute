@@ -3,10 +3,12 @@
 //! defaults and ranges are `commands.json` (with this computer's changes), the one table the app reads too. Tiny on purpose: it runs on
 //! every host, GUI or not. Outside Scute (or in tmux, which keeps the sequence out) it prints the thing plainly.
 
+mod talk;
+
 use scute_config::Command;
 use scute_config::scee::{Kind, OPENS, Opens, Show, choose, flag_in};
 use scute_config::store::{Store, config_dir};
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::Path;
 
 /// Width over height of a film or page whose command names no `aspect`.
@@ -83,6 +85,35 @@ fn terminal() -> (u16, f32) {
     (u16::MAX, 0.5)
 }
 
+/// The terminal of the nearest program above us that has one, for an agent's command: what it prints is kept by the
+/// agent, and it has no terminal of its own (`/dev/tty` fails), but the agent sits in one.
+#[cfg(unix)]
+fn terminal_above() -> Option<std::fs::File> {
+    let ps = |what: &str, pid: &str| {
+        let out = std::process::Command::new("ps")
+            .args(["-o", what, "-p", pid])
+            .output();
+        out.map_or(String::new(), |o| {
+            String::from_utf8_lossy(&o.stdout).trim().to_owned()
+        })
+    };
+    let mut pid = std::process::id().to_string();
+    while !matches!(pid.as_str(), "" | "0" | "1") {
+        let tty = Path::new("/dev").join(ps("tty=", &pid));
+        // `ps` says `?` (or `??` on a Mac) where there is none.
+        if let Ok(tty) = std::fs::OpenOptions::new().write(true).open(tty) {
+            return Some(tty);
+        }
+        pid = ps("ppid=", &pid);
+    }
+    None
+}
+
+#[cfg(not(unix))]
+fn terminal_above() -> Option<std::fs::File> {
+    None
+}
+
 /// Signs of a terminal that shows what we send: (variable, the value it must have, or any). Scute sets the first and
 /// the third in its own shells; a Rex session has the others, whether Scute or another Rex client is looking.
 const IN_SCUTE: &[(&str, Option<&str>)] = &[
@@ -152,9 +183,22 @@ fn main() {
         }
         return;
     }
+    let hosts = &store.design.ui.rex.hosts;
+    if argv.get(1).is_some_and(|w| w == "--agents") {
+        let only = argv.get(2).map(String::as_str);
+        emit(&mut out, talk::list(only, hosts).as_bytes());
+        return;
+    }
+    if argv.get(1).is_some_and(|w| w == "--tell") {
+        match talk::tell(&argv, hosts) {
+            Ok(answer) => emit(&mut out, answer.as_bytes()),
+            Err(why) => fail(1, &why),
+        }
+        return;
+    }
     if argv.get(1).is_some_and(|w| w == "-h" || w == "--help") {
         let mut text = String::from(
-            "scee <file, folder or url> [--as kind] [--in split|line] [--flag value]\nShows it in a Scute terminal: in a split beside it, or in its text.\nscee --init <zsh|bash|fish|nu> prints the line that sets up a shell Scute did not start.\n",
+            "scee <file, folder or url> [--as kind] [--in split|line] [--flag value]\nShows it in a Scute terminal: in a split beside it, or in its text.\nscee --init <zsh|bash|fish|nu> prints the line that sets up a shell Scute did not start.\nscee --agents [machine] lists the agents running in Rex, here and on the machines Scute lists.\nscee --tell name[@machine] \"text\" [--with file] [--wait seconds] sends one a message and prints its answer.\n",
         );
         for c in commands
             .values()
@@ -305,7 +349,13 @@ fn main() {
         asked.is_some(),
     ) + if asked.is_some() { 0 } else { cmd.bar };
     // The command line's word, else the setting on this computer, else (a host without Scute) what Scute ships.
+    let above = match std::io::stdout().is_terminal() {
+        true => None,
+        false => terminal_above(),
+    };
     let opens = match flag_in(&argv, "in") {
+        // An agent draws its terminal itself: blank rows printed there would tear it.
+        _ if above.is_some() => Opens::Split,
         Some(said) => Opens::named(said).unwrap_or_else(|| {
             let known: Vec<_> = OPENS.iter().map(|(_, n)| *n).collect();
             fail(2, &format!("--in takes one of {}", known.join(", ")))
@@ -324,10 +374,14 @@ fn main() {
         Opens::Line => "\n".repeat(usize::from(rows)),
         Opens::Split => String::new(),
     };
-    emit(
-        &mut out,
-        format!("\x1b]7337;{}\x07{reserve}", show.encode()).as_bytes(),
-    );
+    let ask = format!("\x1b]7337;{}\x07{reserve}", show.encode());
+    match above {
+        Some(mut tty) => {
+            emit(&mut tty, ask.as_bytes());
+            emit(&mut out, b"shown to the person, beside this terminal\n");
+        }
+        None => emit(&mut out, ask.as_bytes()),
+    }
 }
 
 #[cfg(test)]

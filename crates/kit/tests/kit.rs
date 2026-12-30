@@ -1,6 +1,7 @@
 #![cfg(unix)]
 use scute_config::{Design, Tool};
 use scute_kit::dotfile::{self, Line};
+use scute_kit::skill::remove_skill;
 use scute_kit::*;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -196,7 +197,11 @@ fn agents_set_up_and_come_out_in_a_scratch_home() {
             .any(|(_, p)| *p == settings)
     );
     setup_agents(&home, &data).expect("setup");
-    assert!(home.join(".claude/skills/scute/SKILL.md").exists());
+    // One real copy, and a link to it for each kind of agent here: Codex isn't.
+    let link = home.join(".claude/skills/scute");
+    assert!(link.join("SKILL.md").exists() && data.join("agents/scute/SKILL.md").exists());
+    assert_eq!(link.is_symlink(), cfg!(unix));
+    assert!(!home.join(".agents").exists());
     let text = std::fs::read_to_string(&settings).expect("settings");
     assert!(
         text.contains("claude-status.sh") && text.contains("\"theme\": \"dark\""),
@@ -240,10 +245,24 @@ fn agents_set_up_and_come_out_in_a_scratch_home() {
     std::fs::create_dir(&settings).expect("dir");
     assert!(setup_agents(&home, &data).is_err(), "unreadable");
     assert!(settings.is_dir() && !data.join("agents/claude-status.sh").exists());
+    // What an older version put there becomes the link when Scute starts; a skill of the person's own by our name stays.
+    let codex = home.join(".agents/skills/scute");
+    for (dir, text) in [(&link, "---\nname: scute\n---\nold"), (&codex, "theirs")] {
+        std::fs::create_dir_all(dir).expect("dir");
+        std::fs::write(dir.join("SKILL.md"), text).expect("a skill");
+    }
+    renew_agents(&home, &data).expect("renew");
+    assert_eq!(link.is_symlink(), cfg!(unix));
+    let read = |dir: &Path| std::fs::read_to_string(dir.join("SKILL.md")).expect("a skill");
+    assert!(!read(&link).ends_with("old") && read(&codex) == "theirs");
+    remove_skill(&home, &data).expect("remove");
+    renew_agents(&home, &data).expect("renew");
+    assert!(!link.exists() && !link.is_symlink() && !data.join("agents/scute").exists());
+    assert_eq!(read(&codex), "theirs");
     // A failure after the hooks went in puts the settings back as they were.
     std::fs::remove_dir(&settings).expect("rm");
     std::fs::write(&settings, r#"{"theme": "dark"}"#).expect("theirs");
-    std::fs::create_dir_all(home.join(".claude/skills/scute/SKILL.md")).expect("blocks the skill");
+    std::fs::create_dir_all(data.join("agents/scute/SKILL.md")).expect("blocks the skill");
     assert!(setup_agents(&home, &data).is_err(), "skill write fails");
     assert_eq!(
         std::fs::read_to_string(&settings).expect("settings"),

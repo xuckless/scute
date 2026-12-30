@@ -50,12 +50,21 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The machines saved in your ssh config are listed in the sessions menu. Press one: its Rex sessions join the menu if it
+  has Rex, or a shell there opens in a tab. Nothing contacts a machine until you press it.
+- Pair a phone or tablet: Settings, Shell and Rex, shows a code for the Rex app to scan, asks whether the device shows
+  the right number, and lists the ones you let in, each with Remove.
+- Agents can talk to each other, also from one machine to another over ssh, through Rex: `scee --agents` lists them,
+  `scee --tell name@machine "text"` sends a message, a file with it if you like, and prints the answer. A message says that
+  it comes from an agent and not from you.
+- A skill that tells AI agents what they can do in Scute and Rex. Settings, Shell and Rex, adds it for Claude Code, Codex
+  and OpenCode at one press, from one copy, and removes it again. An agent that is set up gets one line about it when it starts.
 - A web address in the terminal opens beside it at a plain click, as `scee` shows it. Right click it for "Open in
   browser", or have every link go there: Settings, General, "Web links open". Files still open with Ctrl (Cmd on a Mac)
   held, and so do links in programs that use the mouse themselves.
 - Hold a dragged tab over another one and let go: the two become one tab, side by side.
-- Right-click a folder and choose Open in Scute, in the Mac's Finder and in the Windows Explorer (there also inside a
-  folder). On a Mac you can also drop a folder on the Dock icon.
+- Right-click a folder and choose Open in Scute, in the Mac's Finder, the Windows Explorer, KDE's Dolphin and GNOME's
+  Files (which needs nautilus-python). On a Mac you can also drop a folder on the Dock icon.
 - After an update a few pages say what is new and let you try it: themes and glass, how much moves, Rex where you have none.
   What's new, in Help, the command menu and Updates and about, shows them again. New people get the whole welcome.
 - Motion, under Layout and motion: Off, Calm or Lively, how fast, and where a new pane grows from. It is Off where your
@@ -83,6 +92,14 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Sessions on a Mac open from another machine: Scute looked for its Rex in the wrong place. It also finds it whatever
+  shell that machine logs in with.
+- A session on another machine comes back by itself after its ssh connection drops.
+- A machine that can't be reached says why, in the menu, where it said nothing.
+- A terminal you also have open on a phone takes your window's size again as soon as you type in it here.
+- `scee` run by an AI agent shows the thing beside its terminal. Before, it ended up in the agent's own notes. An agent's
+  state shows in its tab again too.
+- An empty `REX_SERVER` counts as none.
 - A split's pane without the keys keeps the same glass as the other: only its text dims.
 - A new pane no longer starts with a stray `%` in zsh.
 - The welcome shows in the first window only, not again in each new one.

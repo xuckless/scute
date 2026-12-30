@@ -1,6 +1,6 @@
 //! Rex's row on the shell page: how this machine's server is, and the button that starts or stops it.
 
-use super::Settings;
+use super::{Settings, pair};
 use crate::controls::{Act, act};
 use crate::look::hsla;
 use parallax::gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
@@ -76,6 +76,12 @@ impl Settings {
         let (rex, job) = self.rex.next(ask);
         self.rex = rex;
         cx.notify();
+        // Pairing is asked about only where a server runs: a question alone would start one.
+        match self.rex {
+            Rex::Known(Server::Running { .. }) => self.pairs_look(cx),
+            Rex::Known(Server::Stopped | Server::Missing) => self.pair_go(pair::Ask::Unheard, cx),
+            Rex::Unread | Rex::Starting | Rex::Stopping | Rex::Refused(_) => {}
+        }
         let Some(job) = job else { return };
         cx.spawn(async move |this, cx| {
             let answer = cx.background_executor().spawn(async move {

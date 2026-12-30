@@ -16,7 +16,7 @@ use parallax::gpui::{
     Styled, StyledImage as _, Task, div, img,
 };
 use parallax::icons::icon;
-use scute_config::{Roles, RowUi, ShellKit};
+use scute_config::{AgentsRow, Roles, RowUi, ShellKit};
 use scute_kit::dotfile::{self, Line, Startup};
 use scute_kit::{self as kit, Answer};
 use std::collections::HashMap;
@@ -46,6 +46,9 @@ pub enum Job {
     RemoveKit,
     Agents,
     RemoveAgents,
+    /// The skill that tells agents what Scute can do, by itself.
+    Skill,
+    RemoveSkill,
     /// One recommended tool, by its name in `shell.json` `tools`.
     Install(String),
     RemoveTool(String),
@@ -110,7 +113,15 @@ pub fn follow(cx: &mut App) {
     cx.observe_global::<Live>(repaint).detach();
     // The first shell reads what this writes, so it is there before any window is.
     if let Some((shell, roles, data)) = painted(cx) {
-        paint(&shell, &roles, &data)
+        paint(&shell, &roles, &data);
+        if let Some(home) = scute_config::store::home_dir() {
+            let renew = async move {
+                if let Err(e) = kit::renew_agents(&home, &data) {
+                    log::warn!("the agents' files: {e}");
+                }
+            };
+            cx.background_executor().spawn(renew).detach();
+        }
     }
     repaint(cx);
 }
@@ -231,6 +242,8 @@ fn work(job: Job, cx: &mut App) {
             Job::RemoveKit => kit::uninstall(&data),
             Job::Agents => home().and_then(|h| kit::setup_agents(&h, &data)),
             Job::RemoveAgents => home().and_then(|h| kit::remove_agents(&h, &data)),
+            Job::Skill => home().and_then(|h| kit::skill::add_skill(&h, &data)),
+            Job::RemoveSkill => home().and_then(|h| kit::skill::remove_skill(&h, &data)),
             Job::Install(name) => tool(name).and_then(|t| kit::install_tool(t, &data)),
             Job::RemoveTool(name) => tool(name).and_then(|t| kit::remove_tool(t, &data)),
             Job::AddLine(startup) => startup.add(),
@@ -379,6 +392,8 @@ pub enum Cards<'a> {
     Tools(&'a [String]),
     /// The agents' row alone (the welcome's agents step).
     Agents,
+    /// The agents' skill, under their row.
+    Skill,
     /// A row for each shell's startup file that `scee`'s line can go in.
     Lines,
 }
@@ -531,9 +546,9 @@ pub fn recommendations(
             ))
             .into_any_element(),
         ],
-        (Card::Quiet, Cards::Tools(_) | Cards::Agents | Cards::Lines) => Vec::new(),
+        (Card::Quiet, Cards::Tools(_) | Cards::Agents | Cards::Skill | Cards::Lines) => Vec::new(),
         // A job's news is told once, under the tools.
-        (Card::Working(_) | Card::Failed(_), Cards::Lines) => Vec::new(),
+        (Card::Working(_) | Card::Failed(_), Cards::Skill | Cards::Lines) => Vec::new(),
     };
     rows.chain(foot).collect()
 }
@@ -586,27 +601,40 @@ fn facts(shell: &ShellKit, data: &Path, cards: Cards) -> Vec<Facts> {
                 ))
             })
             .collect(),
-        Cards::Agents => {
-            let a = &shell.agents;
-            // Set up while its status hook is there.
-            let (state, act) = match data.join(kit::HOOK_FILE).exists() {
-                true => (
-                    a.on.clone(),
-                    (words.remove.clone(), false, Job::RemoveAgents),
-                ),
-                false => (a.off.clone(), (words.set_up.clone(), true, Job::Agents)),
-            };
-            vec![(
-                "agents".into(),
-                a.icon.clone(),
-                a.name.clone(),
-                a.help.clone(),
-                state,
-                Some(act),
-            )]
-        }
+        // Each is there while its file is: the status hook, the skill's real copy.
+        Cards::Agents => vec![switched(
+            ("agents", &shell.agents, data.join(kit::HOOK_FILE)),
+            (&words.set_up, Job::Agents),
+            (&words.remove, Job::RemoveAgents),
+        )],
+        Cards::Skill => vec![switched(
+            ("skill", &shell.skill, data.join(kit::skill::SKILL_DIR)),
+            (&words.add, Job::Skill),
+            (&words.remove, Job::RemoveSkill),
+        )],
         Cards::Lines => lines(shell),
     }
+}
+
+/// The row of something that is here while `file` is, and the button that adds or takes it away.
+fn switched(
+    (id, row, file): (&str, &AgentsRow, PathBuf),
+    add: (&str, Job),
+    remove: (&str, Job),
+) -> Facts {
+    let here = file.exists();
+    let (state, (label, job)) = match here {
+        true => (&row.on, remove),
+        false => (&row.off, add),
+    };
+    (
+        id.into(),
+        row.icon.clone(),
+        row.name.clone(),
+        row.help.clone(),
+        state.clone(),
+        Some((label.to_owned(), !here, job)),
+    )
 }
 
 /// A path as a person writes it, with `~` for their home.

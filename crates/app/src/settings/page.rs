@@ -562,6 +562,10 @@ impl Settings {
                 let ui = (Dress::Page, &self.row_ui());
                 crate::card::recommendations(look, ui, tip, Cards::Agents, cx)
             }
+            Part::Skill => {
+                let ui = (Dress::Page, &self.row_ui());
+                crate::card::recommendations(look, ui, tip, Cards::Skill, cx)
+            }
             Part::Licences => vec![self.said(&said.licences, &said.open, |_, _, cx| {
                 Settings::open_licences(cx)
             })],
@@ -574,6 +578,7 @@ impl Settings {
                 let server = self.rex_server(cx);
                 crate::card::rex::rows(look, ui, tip, server, cx)
             }
+            Part::Pair => self.pair_rows(cx),
             Part::Sample => vec![self.sample().into_any_element()],
             Part::About => vec![crate::update::about(look, cx)],
             Part::Welcome => vec![self.said(

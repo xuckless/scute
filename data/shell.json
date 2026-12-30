@@ -13,6 +13,7 @@
     "setUpAll": "Set up all",
     "all": "Everything",
     "install": "Install",
+    "add": "Add",
     "remove": "Remove",
     "installed": "Installed {version}",
     "theirs": "Installed",
@@ -164,6 +165,12 @@
       "at": "At {at}", "folder": "Show folder",
       "ours": "At {at}, put there by Scute", "remove": "Remove", "removing": "Removing", "kept": "Couldn't remove it"
     },
+    "pair": {
+      "name": "Phones and tablets", "about": "Use these terminals in the Rex app there", "open": "Pair a device",
+      "opening": "Making a code", "scan": "Scan this with its camera", "copy": "Copy link", "cancel": "Cancel",
+      "asks": "{name} wants to use every terminal here. Does it show {code}?", "allow": "Yes, let it in", "refuse": "No",
+      "on": "Connected", "off": "Not connected", "remove": "Remove", "failed": "Couldn't: {why}", "again": "Try again", "unnamed": "A device"
+    },
     "sources": {
       "linux": {"url": "https://pkgs.superlogical.com/rex/install.sh", "how": "script", "args": ["--user"], "file": "", "then": "", "places": [], "boot": ["server", "install"], "unboot": ["server", "uninstall"]},
       "macos": {"url": "https://blob.superlogical.com/api/releases/rex/stable", "how": "archive", "args": [], "file": "rex-darwin-universal.zip", "then": "", "places": ["/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"], "boot": ["server", "install"], "unboot": ["server", "uninstall"]},
@@ -171,5 +178,6 @@
     }
   },
   "agents": {"name": "AI agents", "icon": "sparkle", "help": "Lets AI helpers such as Claude show in your tabs when they are working or waiting for you", "on": "Ready", "off": "Not set up yet"},
+  "skill": {"name": "Scute skill", "icon": "sparkle", "help": "Tells AI agents what they can do here: show you pictures and pages, use other terminals, and talk to agents on your other machines", "on": "Added", "off": "Not added"},
   "openFilesInSkink": false
 }

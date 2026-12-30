@@ -7,14 +7,14 @@ use scute_session::{default_socket, host_of, reach};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-/// The fake: `ssh <opts> deny ...` fails as a refused key would; the socket query prints a path; `-N -L local:remote`
+/// The fake: `ssh <opts> deny ...` fails as a refused key would; the socket query prints a path after what a login says; `-N -L local:remote`
 /// listens on `local` (with python) as a forward would.
 const FAKE: &str = r#"#!/bin/sh
 for a in "$@"; do case "$a" in deny|*@deny) echo "debug" >&2; echo "user@deny: Permission denied (publickey)." >&2; exit 255;; esac; done
 case "$*" in
   *" -L "*) for a in "$@"; do prev="$cur"; cur="$a"; [ "$prev" = "-L" ] && fwd="$a"; done
             exec python3 -c 'import socket,sys,time; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(); time.sleep(5)' "${fwd%%:*}";;
-  *) printf '/run/user/1000/rex/server.sock';;
+  *) printf 'Welcome to box\nrex-at:/run/user/1000/rex/server.sock\n';;
 esac
 "#;
 
