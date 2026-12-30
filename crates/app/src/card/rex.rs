@@ -9,7 +9,7 @@ use parallax::gpui::{
     AnyElement, AnyView, App, BorrowAppContext as _, Global, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div,
 };
-use scute_config::{RexHow, RexSource};
+use scute_config::{RexHow, RexSetupWords, RexSource};
 use scute_kit::rex::{self, Found};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -24,11 +24,15 @@ enum Rex {
     Missing,
     /// Downloading, with the percent once the server says how much there is.
     Fetching(Option<u8>),
-    /// Its script runs.
+    /// Its script runs, or its archive is unpacked.
     Installing,
     /// Its installer is open, for the person to finish.
     Waiting,
     There(Found),
+    /// What Scute put there is being taken out.
+    Removing(Found),
+    /// It couldn't be, and why.
+    Kept(Found, String),
     Failed(String),
 }
 
@@ -41,6 +45,7 @@ enum Event {
     Progress(u8),
     Fetched(RexHow, PathBuf),
     Ran,
+    Remove,
     Failed(String),
 }
 
@@ -51,10 +56,11 @@ enum Step {
     Look,
     Fetch,
     Run(PathBuf),
+    Remove,
     /// Hand the file to the system, then look until Rex is there.
     Open(PathBuf),
     /// Rex has just come: start its server, so new shells are Rex's without a restart.
-    Start,
+    Start(PathBuf),
 }
 
 impl Rex {
@@ -65,16 +71,30 @@ impl Rex {
         match (self, ev) {
             (R::Unlooked, E::Look) => (R::Looking, Step::Look),
             // Asked again where an answer stands: what is there may have changed.
-            (s @ (R::Missing | R::There(_)), E::Look) => (s, Step::Look),
+            (s @ (R::Missing | R::There(_) | R::Kept(..)), E::Look) => (s, Step::Look),
             (
-                s @ (R::Looking | R::Fetching(_) | R::Installing | R::Waiting | R::Failed(_)),
+                s @ (R::Looking
+                | R::Fetching(_)
+                | R::Installing
+                | R::Waiting
+                | R::Removing(_)
+                | R::Failed(_)),
                 E::Look,
             ) => (s, Step::Nothing),
-            (R::Looking | R::Missing | R::There(_) | R::Failed(_), E::Looked(Some(found))) => {
-                (R::There(found), Step::Nothing)
+            (
+                R::Looking | R::Missing | R::There(_) | R::Kept(..) | R::Failed(_),
+                E::Looked(Some(found)),
+            ) => (R::There(found), Step::Nothing),
+            (R::Installing | R::Waiting, E::Looked(Some(found))) => {
+                let at = found.at.clone();
+                (R::There(found), Step::Start(at))
             }
-            (R::Installing | R::Waiting, E::Looked(Some(found))) => (R::There(found), Step::Start),
-            (R::Looking | R::Missing | R::There(_), E::Looked(None)) => (R::Missing, Step::Nothing),
+            (
+                R::Looking | R::Missing | R::There(_) | R::Removing(_) | R::Kept(..),
+                E::Looked(None),
+            ) => (R::Missing, Step::Nothing),
+            // Taken out, and another is there all the same (Rex's app, say).
+            (R::Removing(_), E::Looked(Some(found))) => (R::There(found), Step::Nothing),
             (R::Installing, E::Looked(None)) => (R::Failed(nothing.to_owned()), Step::Nothing),
             (s @ (R::Waiting | R::Failed(_)), E::Looked(None)) => (s, Step::Nothing),
             // A look that was on its way when the download began says nothing about it.
@@ -84,23 +104,51 @@ impl Rex {
                 (R::Fetching(None), Step::Fetch)
             }
             (
-                s @ (R::Unlooked | R::Looking | R::Fetching(_) | R::Installing | R::There(_)),
+                s @ (R::Unlooked
+                | R::Looking
+                | R::Fetching(_)
+                | R::Installing
+                | R::There(_)
+                | R::Removing(_)
+                | R::Kept(..)),
                 E::Install,
             ) => (s, Step::Nothing),
+            (R::There(found) | R::Kept(found, _), E::Remove) if found.ours => {
+                (R::Removing(found), Step::Remove)
+            }
+            // Never one Scute did not put there.
+            (
+                s @ (R::Unlooked
+                | R::Looking
+                | R::Missing
+                | R::Fetching(_)
+                | R::Installing
+                | R::Waiting
+                | R::There(_)
+                | R::Removing(_)
+                | R::Kept(..)
+                | R::Failed(_)),
+                E::Remove,
+            ) => (s, Step::Nothing),
             (R::Fetching(_), E::Progress(p)) => (R::Fetching(Some(p)), Step::Nothing),
-            (R::Fetching(_), E::Fetched(RexHow::Script, file)) => (R::Installing, Step::Run(file)),
+            (R::Fetching(_), E::Fetched(RexHow::Script | RexHow::Archive, file)) => {
+                (R::Installing, Step::Run(file))
+            }
             (R::Fetching(_), E::Fetched(RexHow::Open, file)) => (R::Waiting, Step::Open(file)),
             (R::Installing, E::Ran) => (R::Installing, Step::Look),
             (R::Fetching(_) | R::Installing, E::Failed(why)) => (R::Failed(why), Step::Nothing),
+            (R::Removing(found), E::Failed(why)) => (R::Kept(found, why), Step::Nothing),
             (
                 s @ (R::Unlooked
                 | R::Looking
                 | R::Missing
                 | R::Waiting
                 | R::There(_)
+                | R::Kept(..)
                 | R::Failed(_)),
                 E::Progress(_) | E::Fetched(..) | E::Ran | E::Failed(_),
             ) => (s, Step::Nothing),
+            (s @ R::Removing(_), E::Progress(_) | E::Fetched(..) | E::Ran) => (s, Step::Nothing),
             (s @ R::Fetching(_), E::Ran) => (s, Step::Nothing),
             (s @ R::Installing, E::Progress(_) | E::Fetched(..)) => (s, Step::Nothing),
         }
@@ -143,17 +191,26 @@ fn then(job: impl Future<Output = Event> + Send + 'static, cx: &mut App) {
 }
 
 fn act(step: Step, cx: &mut App) {
-    let Some(source) = source(cx) else {
+    let (Some(source), Some(data)) = (source(cx), scute_kit::data_dir()) else {
         return;
     };
     match step {
         Step::Nothing => {}
-        Step::Look => then(async move { Event::Looked(rex::find(Some(&source))) }, cx),
-        Step::Fetch => fetch(source, cx),
-        Step::Run(script) => then(
+        Step::Look => then(async move { Event::Looked(rex::find(&source, &data)) }, cx),
+        Step::Fetch => fetch(source, data.join("downloads"), cx),
+        Step::Run(file) => then(
             async move {
-                match rex::run_script(&script, &source.args) {
+                match rex::install(&source, &file, &data) {
                     Ok(()) => Event::Ran,
+                    Err(e) => Event::Failed(e.to_string()),
+                }
+            },
+            cx,
+        ),
+        Step::Remove => then(
+            async move {
+                match rex::remove(&source, &data) {
+                    Ok(()) => Event::Looked(rex::find(&source, &data)),
                     Err(e) => Event::Failed(e.to_string()),
                 }
             },
@@ -161,11 +218,12 @@ fn act(step: Step, cx: &mut App) {
         ),
         Step::Open(file) => {
             cx.open_with_system(&file);
-            watch(source, cx)
+            watch(source, data, cx)
         }
-        Step::Start => cx
+        Step::Start(at) => cx
             .background_executor()
-            .spawn(async {
+            .spawn(async move {
+                rex::server(&at, &source.boot);
                 if let Err(e) = scute_session::start_rex() {
                     log::warn!("rex server not started: {e}");
                 }
@@ -175,7 +233,7 @@ fn act(step: Step, cx: &mut App) {
 }
 
 /// Downloads off the main thread, saying how far it is.
-fn fetch(source: RexSource, cx: &mut App) {
+fn fetch(source: RexSource, dir: PathBuf, cx: &mut App) {
     let (say, said) = async_channel::unbounded();
     cx.spawn(async move |cx| {
         while let Ok(p) = said.recv().await {
@@ -185,13 +243,10 @@ fn fetch(source: RexSource, cx: &mut App) {
     .detach();
     then(
         async move {
-            let Some(dir) = scute_kit::data_dir() else {
-                return Event::Failed("no data folder".to_owned());
-            };
             let progress = |p| {
                 let _ = say.try_send(p);
             };
-            match rex::fetch(&source, &dir.join("downloads"), &progress) {
+            match rex::fetch(&source, &dir, &progress) {
                 Ok(file) => Event::Fetched(source.how, file),
                 Err(e) => Event::Failed(e.to_string()),
             }
@@ -201,14 +256,14 @@ fn fetch(source: RexSource, cx: &mut App) {
 }
 
 /// Looks for Rex every so often while its installer is open.
-fn watch(source: RexSource, cx: &mut App) {
+fn watch(source: RexSource, data: PathBuf, cx: &mut App) {
     let wait = Duration::from_millis(live::design(cx).shell.rex.watch_ms);
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(wait).await;
             let found = cx.background_executor().spawn({
-                let source = source.clone();
-                async move { rex::find(Some(&source)) }
+                let (source, data) = (source.clone(), data.clone());
+                async move { rex::find(&source, &data) }
             });
             let found = found.await;
             let on = cx.update(|cx| {
@@ -221,6 +276,45 @@ fn watch(source: RexSource, cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// What the rows say in one state.
+struct Told<'a> {
+    name: &'a str,
+    /// Beside the name.
+    said: String,
+    /// The install button's word, where it can be pressed.
+    install: Option<&'a str>,
+    /// What is too long to sit beside the buttons, on a row of its own.
+    detail: Option<String>,
+}
+
+/// Each state's words; until Rex is here, its name says that it is the server Install fetches. `then` is what to do
+/// in an opened installer.
+fn told<'a>(now: &Rex, words: &'a RexSetupWords, then: String) -> Told<'a> {
+    let (name, server) = (words.name.as_str(), words.server.as_str());
+    let (install, again) = (words.install.as_str(), words.again.as_str());
+    let (name, said, install, detail) = match now {
+        Rex::Unlooked | Rex::Looking => (server, words.looking.clone(), None, None),
+        Rex::Missing => (server, words.missing.clone(), Some(install), None),
+        Rex::Fetching(None) => (server, words.fetching.clone(), None, None),
+        Rex::Fetching(Some(p)) => (server, format!("{} {p}%", words.fetching), None, None),
+        Rex::Installing => (server, words.installing.clone(), None, None),
+        Rex::Waiting => (server, words.installing.clone(), Some(again), Some(then)),
+        Rex::There(found) => {
+            let said = words.installed.replace("{version}", &found.version);
+            (name, said, None, None)
+        }
+        Rex::Removing(_) => (name, words.removing.clone(), None, None),
+        Rex::Kept(_, why) => (name, words.kept.clone(), None, Some(why.clone())),
+        Rex::Failed(why) => (server, words.failed.clone(), Some(again), Some(why.clone())),
+    };
+    Told {
+        name,
+        said,
+        install,
+        detail,
+    }
 }
 
 /// Rex's rows: its name, how it stands and what can be done; then who makes it, or where it is. Where it is here, a
@@ -238,26 +332,13 @@ pub fn rows(
     if now == Rex::Unlooked {
         cx.defer(|cx| go(Event::Look, cx));
     }
-    // What is too long to sit beside the buttons gets a row of its own.
-    let detail = match &now {
-        Rex::Waiting => source(cx).map(|s| s.then),
-        Rex::Failed(why) => Some(why.clone()),
-        Rex::Unlooked
-        | Rex::Looking
-        | Rex::Missing
-        | Rex::Fetching(_)
-        | Rex::Installing
-        | Rex::There(_) => None,
-    };
-    let said = match &now {
-        Rex::Unlooked | Rex::Looking => words.looking.clone(),
-        Rex::Missing => words.missing.clone(),
-        Rex::Fetching(None) => words.fetching.clone(),
-        Rex::Fetching(Some(p)) => format!("{} {p}%", words.fetching),
-        Rex::Installing | Rex::Waiting => words.installing.clone(),
-        Rex::There(found) => words.installed.replace("{version}", &found.version),
-        Rex::Failed(_) => words.failed.clone(),
-    };
+    let then = source(cx).map(|s| s.then).unwrap_or_default();
+    let Told {
+        name,
+        said,
+        install,
+        detail,
+    } = told(&now, words, then);
     let press = |id: &'static str, label: &str, main: bool, ev: Event| {
         let press = Box::new(move |cx: &mut App| go(ev.clone(), cx));
         pressed(id.into(), look, dress, (label.to_owned(), main), press)
@@ -265,11 +346,6 @@ pub fn rows(
     let open = |id: &'static str, label: &str, to: String| {
         let press = Box::new(move |cx: &mut App| cx.open_url(&to));
         pressed(id.into(), look, dress, (label.to_owned(), false), press)
-    };
-    let install = match now {
-        Rex::Missing => Some(&words.install),
-        Rex::Failed(_) | Rex::Waiting => Some(&words.again),
-        Rex::Unlooked | Rex::Looking | Rex::Fetching(_) | Rex::Installing | Rex::There(_) => None,
     };
     let quiet = |text: SharedString| {
         div()
@@ -302,8 +378,7 @@ pub fn rows(
         )
     };
     let (help, tip) = (words.help.clone(), tip.clone());
-    let first =
-        row("rex", &words.name, Some(&words.icon)).tooltip(move |_, cx| tip(help.clone(), cx));
+    let first = row("rex", name, Some(&words.icon)).tooltip(move |_, cx| tip(help.clone(), cx));
     let server = server.filter(|_| matches!(now, Rex::There(_)));
     let first = match server {
         Some(server) => first.children(server),
@@ -314,17 +389,29 @@ pub fn rows(
     };
     let second = row("rex-about", "", None);
     let second = match now {
-        Rex::There(found) => {
-            let at = super::short(&found.at);
-            let folder = found.at.parent().map(PathBuf::from);
-            let show = folder.map(|folder| {
-                let press = Box::new(move |cx: &mut App| cx.open_with_system(&folder));
-                let label = (words.folder.clone(), false);
-                pressed("rex-folder".into(), look, dress, label, press)
-            });
+        Rex::There(found) | Rex::Kept(found, _) | Rex::Removing(found) => {
+            // A program inside an app is told of by the app.
+            let app = (found.at.ancestors()).find(|p| p.extension().is_some_and(|e| e == "app"));
+            let shown = app.unwrap_or(&found.at);
+            let at = super::short(shown);
+            let folder = shown.parent().map(PathBuf::from);
+            let (text, button) = match found.ours {
+                true => (
+                    &words.ours,
+                    Some(press("rex-remove", &words.remove, false, Event::Remove)),
+                ),
+                false => {
+                    let show = folder.map(|folder| {
+                        let press = Box::new(move |cx: &mut App| cx.open_with_system(&folder));
+                        let label = (words.folder.clone(), false);
+                        pressed("rex-folder".into(), look, dress, label, press)
+                    });
+                    (&words.at, show)
+                }
+            };
             second
-                .child(quiet(words.at.replace("{at}", &at).into()))
-                .children(show)
+                .child(quiet(text.replace("{at}", &at).into()))
+                .children(button)
         }
         Rex::Unlooked
         | Rex::Looking
@@ -358,12 +445,16 @@ mod tests {
     fn rex_life() {
         use Event as E;
         use Rex as R;
-        let found = Found {
+        let found = |ours| Found {
             version: "1.0.1".into(),
             at: "/x/rex".into(),
+            ours,
         };
-        let file = PathBuf::from("/d/install.sh");
-        let there = || R::There(found.clone());
+        let file = PathBuf::from("/d/rex.zip");
+        let there = || R::There(found(false));
+        let ours = || R::There(found(true));
+        let removing = || R::Removing(found(true));
+        let kept = || R::Kept(found(true), "busy".into());
         let failed = || R::Failed("offline".into());
         let states = || {
             [
@@ -374,36 +465,47 @@ mod tests {
                 R::Installing,
                 R::Waiting,
                 there(),
+                ours(),
+                removing(),
+                kept(),
                 failed(),
             ]
         };
         let stay = |s: R| (s, Step::Nothing);
-        let looked = || E::Looked(Some(found.clone()));
+        let look = |s: R| (s, Step::Look);
+        let begin = || (R::Fetching(None), Step::Fetch);
         let gone = || R::Failed("no rex".into());
+        let start = || (there(), Step::Start("/x/rex".into()));
         // (event, what each of `states` becomes, in their order)
-        let table: [(E, [(R, Step); 8]); 8] = [
+        let table: [(E, [(R, Step); 11]); 5] = [
             (
                 E::Look,
                 [
-                    (R::Looking, Step::Look),
+                    look(R::Looking),
                     stay(R::Looking),
-                    (R::Missing, Step::Look),
+                    look(R::Missing),
                     stay(R::Fetching(None)),
                     stay(R::Installing),
                     stay(R::Waiting),
-                    (there(), Step::Look),
+                    look(there()),
+                    look(ours()),
+                    stay(removing()),
+                    look(kept()),
                     stay(failed()),
                 ],
             ),
             (
-                looked(),
+                E::Looked(Some(found(false))),
                 [
                     stay(R::Unlooked),
                     stay(there()),
                     stay(there()),
                     stay(R::Fetching(None)),
-                    (there(), Step::Start),
-                    (there(), Step::Start),
+                    start(),
+                    start(),
+                    stay(there()),
+                    stay(there()),
+                    stay(there()),
                     stay(there()),
                     stay(there()),
                 ],
@@ -418,6 +520,9 @@ mod tests {
                     stay(gone()),
                     stay(R::Waiting),
                     stay(R::Missing),
+                    stay(R::Missing),
+                    stay(R::Missing),
+                    stay(R::Missing),
                     stay(failed()),
                 ],
             ),
@@ -426,44 +531,46 @@ mod tests {
                 [
                     stay(R::Unlooked),
                     stay(R::Looking),
-                    (R::Fetching(None), Step::Fetch),
+                    begin(),
                     stay(R::Fetching(None)),
                     stay(R::Installing),
-                    (R::Fetching(None), Step::Fetch),
+                    begin(),
                     stay(there()),
-                    (R::Fetching(None), Step::Fetch),
+                    stay(ours()),
+                    stay(removing()),
+                    stay(kept()),
+                    begin(),
                 ],
             ),
             (
-                E::Progress(40),
+                E::Remove,
                 states().map(|s| match s {
-                    R::Fetching(_) => stay(R::Fetching(Some(40))),
-                    other => stay(other),
-                }),
-            ),
-            (
-                E::Fetched(RexHow::Script, file.clone()),
-                states().map(|s| match s {
-                    R::Fetching(_) => (R::Installing, Step::Run(file.clone())),
-                    other => stay(other),
-                }),
-            ),
-            (
-                E::Ran,
-                states().map(|s| match s {
-                    R::Installing => (R::Installing, Step::Look),
-                    other => stay(other),
-                }),
-            ),
-            (
-                E::Failed("offline".into()),
-                states().map(|s| match s {
-                    R::Fetching(_) | R::Installing => stay(failed()),
+                    R::There(ref f) | R::Kept(ref f, _) if f.ours => (removing(), Step::Remove),
                     other => stay(other),
                 }),
             ),
         ];
-        for (ev, wants) in table {
+        // The events only one kind of job ends with.
+        let run = |file: &PathBuf| (R::Installing, Step::Run(file.clone()));
+        let jobs = [
+            E::Progress(40),
+            E::Fetched(RexHow::Script, file.clone()),
+            E::Fetched(RexHow::Archive, file.clone()),
+            E::Ran,
+            E::Failed("offline".into()),
+        ]
+        .map(|ev| {
+            let wants = states().map(|s| match (&s, &ev) {
+                (R::Fetching(_), E::Progress(p)) => stay(R::Fetching(Some(*p))),
+                (R::Fetching(_), E::Fetched(_, file)) => run(file),
+                (R::Installing, E::Ran) => look(R::Installing),
+                (R::Fetching(_) | R::Installing, E::Failed(_)) => stay(failed()),
+                (R::Removing(f), E::Failed(why)) => stay(R::Kept(f.clone(), why.clone())),
+                _ => stay(s.clone()),
+            });
+            (ev, wants)
+        });
+        for (ev, wants) in table.into_iter().chain(jobs) {
             for (state, want) in states().into_iter().zip(wants) {
                 let name = format!("{state:?} + {ev:?}");
                 assert_eq!(state.next(ev.clone(), "no rex"), want, "{name}");

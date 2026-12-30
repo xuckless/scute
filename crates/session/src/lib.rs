@@ -11,6 +11,7 @@ mod wire;
 
 pub use forward::{end_forwards, reach};
 pub use local::install_zsh;
+use prefer::rex_program;
 pub use prefer::{Prefer, Server, prefer, rex_server, stop_rex};
 pub use remote::{Colours, Entry, Listing, Owner, Remote, SessionRow, Status, command_lines};
 pub use rex::{Block, Link, New, Notice, blocks, default_socket};
@@ -249,14 +250,15 @@ pub fn open_first(backends: &[Backend], cols: u16, rows: u16) -> Result<Pane, Er
     Err(why)
 }
 
-/// Whether there is a `rex` program on the `PATH` or where Rex's own script puts it for one person.
+/// Whether there is a `rex` program on the `PATH`, where Rex's own script puts it for one person, or at one of
+/// the places the settings name (`Prefer::places`).
 pub fn rex_installed() -> bool {
-    scute_config::store::program("rex").is_some()
+    rex_program().is_some()
 }
 
 /// Starts this machine's Rex server with its documented command, `rex server start`, and waits for it.
 pub fn start_rex() -> Result<(), Error> {
-    let rex = scute_config::store::program("rex").unwrap_or_else(|| "rex".into());
+    let rex = rex_program().unwrap_or_else(|| "rex".into());
     let done = std::process::Command::new(rex)
         .args(["server", "start"])
         .stdin(std::process::Stdio::null())
