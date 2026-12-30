@@ -229,10 +229,9 @@ fn list<T: Clone + 'static>(
                     ]
                 }))
                 .into_any_element(),
-            // The field fills the panel's width.
+            // The field fills the panel's width, as a row's highlight does: the same room above it as beside it.
             Row::Field(field) => div()
                 .h(g(m.row))
-                .px(g(m.pad_x))
                 .flex()
                 .items_center()
                 .child(div().flex_1().min_w_0().child(field))
