@@ -1393,21 +1393,23 @@ pub fn draw(
         .into_any_element()
 }
 
-/// The command line, rewritten, over the row it was typed on (the one above the thing), from where its first word
-/// is in that row's `runs` to the row's end, on `ground`: the screen says what the command now is.
+/// The command line, rewritten, over the rows it was typed on (`lines`, from its first, ending above the thing),
+/// from where its first word is in the first of them, on `ground`: the screen says what the command now is.
 #[allow(clippy::too_many_arguments)]
 pub fn retold(
     s: &Shown,
-    runs: &[scute_vt::Run],
-    top: u32,
+    lines: &[Vec<scute_vt::Run>],
+    (from, cols): (u32, u16),
     (cw, ch): (Pixels, Pixels),
     font_size: Pixels,
     ground: parallax::gpui::Hsla,
     look: &Look,
-) -> Option<AnyElement> {
-    let first = s.first.first()?;
-    if s.removed() || s.show.argv == s.first || s.row == 0 || s.row - 1 < top {
-        return None;
+) -> Vec<AnyElement> {
+    let (Some(first), Some(runs)) = (s.first.first(), lines.first()) else {
+        return Vec::new();
+    };
+    if s.removed() || s.show.argv == s.first {
+        return Vec::new();
     }
     let mut text: Vec<char> = Vec::new();
     for run in runs {
@@ -1417,29 +1419,41 @@ pub fn retold(
     let line: String = text.iter().collect();
     // The command's own word, set off by blanks: not the same letters inside the prompt (`~/scee $ scee x`).
     let blank = |c: Option<char>| c.is_none_or(char::is_whitespace);
-    let col = line
-        .match_indices(first.as_str())
-        .find(|(at, word)| {
-            blank(line[..*at].chars().next_back()) && blank(line[at + word.len()..].chars().next())
+    let found = line.match_indices(first.as_str()).find(|(at, word)| {
+        blank(line[..*at].chars().next_back()) && blank(line[at + word.len()..].chars().next())
+    });
+    let Some(col) = found.map(|(b, _)| line[..b].chars().count()) else {
+        return Vec::new();
+    };
+    let command = quote(&s.show.argv);
+    let mut rest = command.chars();
+    (0..lines.len())
+        .map(|row| {
+            let left = if row == 0 { col } else { 0 };
+            // What doesn't fit stays on the last row, cut at the edge.
+            let room = match row + 1 == lines.len() {
+                true => usize::MAX,
+                false => usize::from(cols).saturating_sub(left),
+            };
+            let part: String = rest.by_ref().take(room).collect();
+            div()
+                .absolute()
+                .left(cw * left as f32)
+                .right_0()
+                .top(ch * (from as f32 + row as f32))
+                .h(ch)
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .bg(ground)
+                .font(look.mono(false, false))
+                .text_size(font_size)
+                .text_color(hsla(look.roles.ink))
+                .whitespace_nowrap()
+                .child(SharedString::from(part))
+                .into_any_element()
         })
-        .map(|(b, _)| line[..b].chars().count())?;
-    Some(
-        div()
-            .absolute()
-            .left(cw * col as f32)
-            .right_0()
-            .top(ch * (s.row - 1 - top) as f32)
-            .h(ch)
-            .flex()
-            .items_center()
-            .bg(ground)
-            .font(look.mono(false, false))
-            .text_size(font_size)
-            .text_color(hsla(look.roles.ink))
-            .whitespace_nowrap()
-            .child(SharedString::from(quote(&s.show.argv)))
-            .into_any_element(),
-    )
+        .collect()
 }
 
 /// The words a shown thing wears when it isn't showing: the source, and why. `click` is the one it takes, if its

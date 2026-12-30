@@ -2097,15 +2097,21 @@ impl Render for TermPane {
         let ground = frame.as_ref().map(|f| vt(f.bg));
         let aside = self.aside.iter().map(|a| &a.shown);
         for s in self.shown.iter().chain(aside) {
-            let runs = s
-                .row
-                .checked_sub(top + 1)
-                .and_then(|r| frame.as_ref()?.rows.get(r as usize));
-            if let (Some(runs), Some(ground), false) = (runs, ground, alt) {
+            // The command ends on the row above the thing; drawn only when all of it is on screen.
+            let typed = s.row.checked_sub(1).and_then(|end| {
+                let start = self.term.command_start(end);
+                let from = start.checked_sub(top)?;
+                let frame = frame.as_ref()?;
+                let lines = frame
+                    .rows
+                    .get(from as usize..=(end.checked_sub(top)?) as usize)?;
+                Some((lines, (from, frame.cols)))
+            });
+            if let (Some((lines, at)), Some(ground), false) = (typed, ground, alt) {
                 pictures.extend(crate::inlay::retold(
                     s,
-                    runs,
-                    top,
+                    lines,
+                    at,
                     self.cell_size,
                     px(metrics.size),
                     ground,

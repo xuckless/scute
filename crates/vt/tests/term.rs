@@ -942,6 +942,22 @@ fn an_erased_main_screen_is_told() {
 }
 
 #[test]
+fn a_command_starts_above_its_wraps() {
+    // (what, bytes on a 6-column screen, the row the command ends on, the row it begins on).
+    let rows: &[(&str, &[u8], u32, u32)] = &[
+        ("one row", b"$ ls\r\nx", 0, 0),
+        ("soft wrapped", b"a\r\n$ scee long.png", 3, 1),
+        ("carried on", b"a\r\n$ a \\\r\n> b \\\r\n> c", 3, 1),
+        ("after a full line of its own", b"abc\r\nls", 1, 1),
+    ];
+    for (what, bytes, end, start) in rows {
+        let mut t = Term::new(6, 8, 100, Replies::Drop).unwrap();
+        t.feed(bytes);
+        assert_eq!(t.command_start(*end), *start, "{what}");
+    }
+}
+
+#[test]
 fn restored_terminal_keeps_its_colours() {
     let mut source = libghostty_vt::Terminal::new(10, 2).unwrap();
     source.vt_write(b"x");
