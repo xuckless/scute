@@ -14,9 +14,6 @@
 /fonts/*
   Cache-Control: public, max-age=31536000, immutable
 
-# Retaken under the same names, so a day at most.
-/img/*
-  Cache-Control: public, max-age=86400
-
-/film.mp4
+# Retaken under the same name, so a day at most.
+/og.png
   Cache-Control: public, max-age=86400

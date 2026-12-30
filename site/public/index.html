@@ -3,130 +3,108 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Scute: a terminal with media in the scrollback</title>
-<meta name="description" content="Scute is a terminal that shows pictures, video, web pages and charts in the scrollback. Linux, macOS and Windows.">
+<title>Scute, a terminal with pictures, films and web pages in it</title>
+<meta name="description" content="Scute is a terminal that shows pictures, films, web pages and charts beside your commands. Free, for Linux, macOS and Windows.">
 <meta name="color-scheme" content="dark light">
 <meta property="og:title" content="Scute">
-<meta property="og:description" content="A terminal that shows pictures, video, web pages and charts in the scrollback.">
+<meta property="og:description" content="A terminal with pictures, films and web pages in it.">
 <meta property="og:url" content="https://scute.skink.cc/">
-<meta property="og:image" content="https://scute.skink.cc/img/poster.webp">
+<meta property="og:image" content="https://scute.skink.cc/og.png">
 <link rel="canonical" href="https://scute.skink.cc/">
 <link rel="icon" href="brand/scute.svg" type="image/svg+xml">
-<link rel="stylesheet" href="style.css">
-<script src="main.js" defer></script>
+<link rel="preload" href="fonts/GeistPlus-Regular.woff" as="font" type="font/woff" crossorigin>
+<link rel="preload" href="fonts/GeistPlus-SemiBold.woff" as="font" type="font/woff" crossorigin>
+<link rel="stylesheet" href="home.css">
+<script type="module" src="home.js"></script>
 </head>
 <body>
+<canvas id="field" aria-hidden="true"></canvas>
+
 <header>
-  <a href="/"><img src="brand/scute-wordmark.svg" width="114" height="40" alt="Scute"></a>
+  <a class="name" href="#top"><span id="mark"><img src="brand/scute.svg" width="32" height="32" alt=""></span>Scute</a>
   <nav aria-label="Main">
+    <a href="#themes">Themes</a>
     <a href="#install">Install</a>
     <a href="#keys">Keys</a>
     <a href="https://github.com/xuckless/scute">GitHub</a>
   </nav>
 </header>
-<main>
-  <h1>Scute is a terminal that shows pictures, video, web pages and charts in the scrollback.</h1>
-  <video controls playsinline preload="none" poster="img/poster.webp" src="film.mp4" width="1280" height="720" aria-label="Scute, with a chart in the text and a film in a split beside it"></video>
 
-  <section id="install">
-    <h2>Install</h2>
-    <ul class="commands">
-      <li data-system="unix">
-        <span class="system" id="unix">Linux and macOS</span>
-        <code>curl -fsSL https://scute.skink.cc/install.sh | sh</code>
-      </li>
-      <li data-system="windows">
-        <span class="system" id="windows">Windows, in PowerShell</span>
-        <code>irm https://scute.skink.cc/install.ps1 | iex</code>
-      </li>
-    </ul>
-    <p>Installs for you alone, with no sudo or admin, and checks each file against the release's SHA256SUMS. Builds are for x86-64 Linux, Apple silicon and Intel Macs, and x86-64 Windows. The Windows build has not been tried on a real machine yet.</p>
-    <p>Packages (deb, AppImage, dmg, exe, msi and archives) are on the <a href="/download">latest release</a>.</p>
-  </section>
-
-  <section class="feature">
-    <div>
-      <h2>Media in the scrollback</h2>
-      <p><code>scee photo.jpg</code> shows a picture beside the terminal; <code>--in line</code> puts it in the text. Films, songs, documents, web pages, tables and charts work the same way, and so do Kitty, iTerm2 and Sixel pictures from any program.</p>
-      <p>On Linux, video needs GStreamer, and web pages need WPE WebKit 2.54 and Wayland.</p>
-    </div>
-    <figure><a href="img/media.webp"><img src="img/media.webp" width="640" height="620" loading="lazy" alt="A line chart drawn from a CSV file, and a picture, each under the command that showed it"></a></figure>
-  </section>
-
-  <section class="feature wide">
-    <div>
-      <h2>Two-way commands</h2>
-      <p>Changing what a command showed changes the command. Press further along a film's bar and its <code>--at</code> follows, so the command line stays the record of what happened.</p>
-    </div>
-    <div class="pair">
-      <figure><a href="img/before.webp"><img src="img/before.webp" width="696" height="462" loading="lazy" alt="A film under the command scee ridge.webm --at 0:08"></a><figcaption>Before</figcaption></figure>
-      <figure><a href="img/after.webp"><img src="img/after.webp" width="696" height="462" loading="lazy" alt="The same film further on, and the command now ends in --at 0:54"></a><figcaption>After pressing the bar</figcaption></figure>
+<main id="top">
+  <section class="first">
+    <h1>A terminal with pictures, films and web pages in it</h1>
+    <div class="lead">
+      <p>Scute shows what a command is about, right beside it. Change what you see with the mouse and the command changes with it.</p>
+      <div class="install" data-install></div>
     </div>
   </section>
 
-  <section class="feature">
-    <div>
-      <h2>Panes and tabs</h2>
-      <p>Split any pane any way, drag its borders, or zoom one. Tabs sit on any side and drag like a browser's: onto a pane to split it, or out into a window of their own.</p>
-      <p>Tabs, splits and running shells come back the next time, and a closed tab can be reopened for a minute, still running.</p>
+  <section class="window" aria-label="A Scute window you can try">
+    <div class="bar">
+      <div class="tabs" role="tablist" aria-label="What to show"><i class="pill"></i></div>
     </div>
-    <figure><a href="img/panes.webp"><img src="img/panes.webp" width="1280" height="640" loading="lazy" alt="A window with two tabs and three panes: a source file, a git log and some notes"></a></figure>
+    <div class="panes">
+      <div class="pane shell" aria-live="off"></div>
+      <div class="pane aside" role="tabpanel" id="shown"></div>
+    </div>
   </section>
 
-  <section class="feature">
-    <div>
-      <h2>Themes</h2>
-      <p>49 themes, each made from nine colours, among them Tokyo Night, Catppuccin, Dracula, Nord, Gruvbox and Solarized. Or make your own.</p>
-      <p>The whole interface is data in JSON files that you can edit while the app runs.</p>
+  <section class="pane sheet" id="themes">
+    <div class="words">
+      <h2>Nine colours make a theme</h2>
+      <p>Press one and this page wears it. All 49 come with Scute, and you can change any of them or make your own.</p>
     </div>
-    <figure><a href="img/themes.webp"><img src="img/themes.webp" width="1040" height="690" loading="lazy" alt="The themes page of the settings: a grid of themes, each drawn as a small terminal"></a></figure>
+    <div class="wall"></div>
+    <button class="plain" id="all" type="button">Show all 49</button>
   </section>
 
-  <section class="feature">
-    <div>
-      <h2>Works with Rex</h2>
-      <p>When <a href="https://www.superlogical.com/rex">Rex</a> is running, your shells live in it, and Scute picks up the sessions you already have, here or on another host over SSH. Without Rex the shell runs locally and the rest works the same.</p>
+  <section class="two">
+    <div class="pane sheet">
+      <h2>Splits stay even</h2>
+      <p>Split as often as you like and every pane gets the same room. Drag a border and your sizes stay.</p>
+      <div class="splits"></div>
     </div>
-    <figure><a href="img/rex.webp"><img src="img/rex.webp" width="600" height="470" loading="lazy" alt="The sessions menu listing Rex sessions"></a></figure>
+    <div class="pane sheet">
+      <h2>Your agents, at a glance</h2>
+      <p>A tab says when its agent is working, waiting for you or done. Answer from the notification or the tab.</p>
+      <ul class="agents">
+        <li><span class="dot working"></span>Claude Code<em>Working</em></li>
+        <li><span class="dot waiting"></span>Codex<em>Waiting for you</em></li>
+        <li><span class="dot done"></span>Tests<em>Done</em></li>
+      </ul>
+    </div>
   </section>
 
-  <section class="feature">
-    <div>
-      <h2>Agents</h2>
-      <p>A tab shows what its agent reports: working, waiting for you or done. You get a notification, and you can answer it where you are.</p>
+  <section class="pane sheet rex">
+    <div class="words">
+      <h2>Close the window, keep the work</h2>
+      <p>Scute works with <a href="https://www.superlogical.com/rex">Rex</a>. Shells keep running when the window is shut, and the same sessions open on another computer over SSH. Without Rex, Scute runs your shell itself.</p>
     </div>
-    <figure><a href="img/agents.webp"><img src="img/agents.webp" width="880" height="140" loading="lazy" alt="Tabs for coding agents, marked as working, waiting and done"></a></figure>
   </section>
 
-  <section id="keys">
-    <h2>Keys</h2>
-    <p>Plain Ctrl always goes to the program in the terminal. Every shortcut can be changed.</p>
-    <div class="table">
-      <table>
-        <thead><tr><th scope="col">Does</th><th scope="col">Linux and Windows</th><th scope="col">macOS</th></tr></thead>
-        <tbody>
-          <tr><th scope="row">Find a command</th><td><kbd>Ctrl+Shift+K</kbd></td><td><kbd>Cmd+K</kbd></td></tr>
-          <tr><th scope="row">New tab</th><td><kbd>Ctrl+Shift+T</kbd></td><td><kbd>Cmd+T</kbd></td></tr>
-          <tr><th scope="row">Close tab</th><td><kbd>Ctrl+Shift+W</kbd></td><td><kbd>Cmd+W</kbd></td></tr>
-          <tr><th scope="row">Reopen closed tab</th><td><kbd>Ctrl+Shift+Alt+T</kbd></td><td><kbd>Cmd+Shift+T</kbd></td></tr>
-          <tr><th scope="row">Split right</th><td><kbd>Ctrl+Shift+D</kbd></td><td><kbd>Cmd+D</kbd></td></tr>
-          <tr><th scope="row">Split down</th><td><kbd>Ctrl+Shift+Alt+D</kbd></td><td><kbd>Cmd+Shift+D</kbd></td></tr>
-          <tr><th scope="row">Next pane</th><td><kbd>Ctrl+Shift+]</kbd></td><td><kbd>Cmd+]</kbd></td></tr>
-          <tr><th scope="row">Zoom pane</th><td><kbd>Ctrl+Shift+Alt+Enter</kbd></td><td><kbd>Cmd+Shift+Enter</kbd></td></tr>
-          <tr><th scope="row">Close pane</th><td><kbd>Ctrl+Shift+Backspace</kbd></td><td><kbd>Cmd+Backspace</kbd></td></tr>
-          <tr><th scope="row">Find</th><td><kbd>Ctrl+Shift+F</kbd></td><td><kbd>Cmd+F</kbd></td></tr>
-          <tr><th scope="row">Copy and paste</th><td><kbd>Ctrl+Shift+C</kbd> <kbd>Ctrl+Shift+V</kbd></td><td><kbd>Cmd+C</kbd> <kbd>Cmd+V</kbd></td></tr>
-          <tr><th scope="row">Settings</th><td><kbd>Ctrl+Shift+E</kbd></td><td><kbd>Cmd+E</kbd></td></tr>
-        </tbody>
-      </table>
+  <section class="pane sheet" id="install">
+    <div class="words">
+      <h2>Install</h2>
+      <p>One line, for you alone: no sudo, no admin. Every file is checked before it is put in place.</p>
     </div>
-    <p><a href="https://github.com/xuckless/scute#keys">All keys</a></p>
+    <div class="install" data-install></div>
+    <p class="also">Or take a <a href="https://github.com/xuckless/scute/releases/latest">package</a>: deb, AppImage, dmg, exe or msi.</p>
+  </section>
+
+  <section class="pane sheet" id="keys">
+    <div class="words">
+      <h2>Keys</h2>
+      <p>Plain Ctrl always goes to the program in the terminal. Every shortcut can be changed.</p>
+    </div>
+    <dl class="keys"></dl>
   </section>
 </main>
+
 <footer>
-  <p>Scute is free and open source under the <a href="https://github.com/xuckless/scute/blob/main/LICENSE">Apache-2.0 licence</a>.</p>
-  <p><a href="https://github.com/xuckless/scute">Source on GitHub</a> <a href="/download">Releases</a> <a href="https://github.com/xuckless/scute/blob/main/CHANGELOG.md">Changes</a> <a href="https://skink.cc">Skink, its sister</a></p>
-  <p>Type: <a href="fonts/GeistPlus-OFL.txt">Geist Plus</a> and <a href="fonts/GeistMono-OFL.txt">Geist Mono</a>, under the SIL Open Font License.</p>
+  <span>Free and open source, Apache-2.0</span>
+  <a href="https://github.com/xuckless/scute">Source</a>
+  <a href="https://github.com/xuckless/scute/blob/main/CHANGELOG.md">Changes</a>
+  <a href="https://skink.cc">Skink</a>
 </footer>
 </body>
 </html>
