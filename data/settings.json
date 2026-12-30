@@ -699,12 +699,14 @@
     ["ui/settings/welcome/least", {"name": "Least height", "unit": "steps", "min": 40, "max": 240, "step": 2}],
     ["ui/settings/welcome/words", {"name": "Words' width", "unit": "steps", "min": 24, "max": 120, "step": 1}],
     ["ui/settings/welcome/gutter", {"name": "Between words and cards", "unit": "steps", "min": 0, "max": 24, "step": 0.5}],
+    ["ui/settings/welcome/held", {"name": "Least room for cards", "unit": "steps", "min": 40, "max": 240, "step": 2}],
     ["ui/settings/welcome/margin", {"name": "Room around it", "unit": "steps", "min": 0, "max": 24, "step": 0.5}],
     ["ui/settings/welcome/side", {"name": "Side padding", "unit": "steps", "min": 0, "max": 24, "step": 0.5}],
     ["ui/settings/welcome/bar", {"name": "Steps height", "unit": "steps", "min": 4, "max": 16, "step": 0.5}],
     ["ui/settings/welcome/mark", {"name": "App mark size", "unit": "steps", "min": 8, "max": 80, "step": 1}],
     ["ui/settings/welcome/title", {"name": "Title size", "unit": "steps", "min": 2, "max": 12, "step": 0.25}],
     ["ui/settings/welcome/themes", {"name": "Themes height", "unit": "steps", "min": 20, "max": 160, "step": 1}],
+    ["ui/settings/welcome/practice", {"name": "Practice height", "unit": "steps", "min": 24, "max": 120, "step": 1}],
     ["ui/settings/welcome/rise", {"name": "Step slide distance", "unit": "steps", "min": 0, "max": 12, "step": 0.5}],
     ["ui/settings/welcome/line", {"name": "Title line height", "unit": "steps", "min": 3, "max": 16, "step": 0.25}],
     ["ui/settings/welcome/stain", {"name": "Glass colour", "unit": "%", "shown": 100, "min": 0, "max": 1, "step": 0.01}],
@@ -1002,15 +1004,20 @@
     "read": "Done",
     "news": [
       {"id": "calm", "steps": [
-        {"id": "new", "kind": "notes", "name": "New", "icon": "sparkle", "title": "Scute is updated", "about": "The next pages let you try what is new. All of it stays in Settings.", "notes": [
-          {"icon": "sliders", "name": "Settings are simpler"},
-          {"icon": "contrast", "name": "Pick a theme from its picture"},
-          {"icon": "tabs-top", "name": "Tabs that don't fit scroll"},
-          {"icon": "search", "name": "Type to find a font"},
-          {"icon": "open", "name": "Open a pane in a tab of its own"}
+        {"id": "looks", "kind": "looks", "name": "Looks", "icon": "contrast", "title": "What's new in Scute 1.2", "about": "Pick a theme from its picture. Lower the opacity to see the pattern or your wallpaper behind the text.", "rows": ["ui/pane/opacity", "ui/pane/frost"]},
+        {"id": "tabs", "kind": "practice", "name": "Tabs", "icon": "split-right", "title": "Put two tabs side by side", "about": "Drag Notes onto Server, hold it there until it lights up, then let go. Motion sets how much everything moves.", "trial": "tabs", "rows": ["ui/motion/mode"], "sheets": [
+          {"name": "Server", "icon": "terminal", "lines": [[["accent", "ground", "$ "], ["ink", "ground", "npm start"]], [["green", "ground", "Ready"], ["ink", "ground", " on port 3000"]]]},
+          {"name": "Notes", "icon": "pen", "lines": [[["accent", "ground", "$ "], ["ink", "ground", "cat notes.txt"]], [["ink", "ground", "Call the bakery"]], [["ink", "ground", "Water the plants"]]]}
         ]},
-        {"id": "looks", "kind": "looks", "name": "Looks", "icon": "contrast", "title": "Themes and glass", "about": "Lower the opacity to see the pattern or your wallpaper behind the text.", "rows": ["ui/pane/opacity", "ui/pane/frost"]},
-        {"id": "motion", "kind": "rows", "name": "Motion", "icon": "play", "title": "How much moves", "about": "Tabs and panes now slide into place. Choose calm, or turn it off.", "rows": ["ui/motion/mode", "ui/motion/speed"]},
+        {"id": "links", "kind": "practice", "name": "Links", "icon": "open", "title": "Open links beside your work", "about": "Press the address. The page opens next to the terminal, so you never leave it.", "trial": {"link": "https://example.com"}, "rows": ["ui/links/opens"], "sheets": [
+          {"name": "Terminal", "icon": "terminal", "lines": [[["accent", "ground", "$ "], ["ink", "ground", "npm start"]], [["green", "ground", "Ready"], ["ink", "ground", " at"]]]},
+          {"name": "Page", "icon": "open", "lines": [[["ink", "ground", "Example Domain"]], [["ink", "ground", ""]], [["ink2", "ground", "Your page is here."]]]}
+        ]},
+        {"id": "machines", "kind": "notes", "name": "Machines", "icon": "sessions", "title": "Your other computers", "about": "Computers you have saved for ssh are in the sessions menu, ready to open.", "notes": [
+          {"icon": "sessions", "name": "Open the sessions menu"},
+          {"icon": "terminal", "name": "Pick a computer by its name"}
+        ]},
+        {"id": "agents", "kind": "agents", "name": "Agents", "icon": "sparkle", "title": "Agents that work together", "about": "Teach your agents to use Scute. They can then see each other and pass messages along."},
         {"id": "rex", "kind": "rex", "when": "noRex", "name": "Rex", "icon": "sessions", "title": "Close the window, keep the work", "about": "Rex keeps what you started running when Scute closes, and brings it back when you return."},
         {"id": "access", "kind": "permission", "name": "Access", "icon": "open", "title": "Let your programs reach your files", "about": "Full Disk Access lets what you run reach your files, without macOS asking for each folder."}
       ]}

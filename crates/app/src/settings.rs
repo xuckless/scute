@@ -12,6 +12,7 @@ mod list;
 mod mode;
 mod numbers;
 mod page;
+mod practice;
 mod rail;
 mod rex;
 mod row;
@@ -88,6 +89,8 @@ pub struct Settings {
     /// The themes shown, the one whose colours are open (its path), and where their list is and how wide.
     filter: Filter,
     dyeing: Option<String>,
+    /// What the welcome's stage shows.
+    practice: practice::Practice,
     /// Rex's server, as last heard.
     rex: rex::Rex,
     themes: UniformListScrollHandle,
@@ -221,6 +224,7 @@ impl Settings {
             resting: None,
             filter: Filter::All,
             dyeing: None,
+            practice: Default::default(),
             rex: rex::Rex::default(),
             themes: UniformListScrollHandle::new(),
             across: Rc::default(),
@@ -347,6 +351,7 @@ impl Settings {
             return cx.notify();
         }
         self.view = view;
+        self.practise(practice::Did::Leave, cx);
         let want = self.view.query().to_owned();
         self.search.update(cx, |f, cx| {
             if f.text().trim() != want.trim() {

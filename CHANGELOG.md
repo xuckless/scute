@@ -56,7 +56,8 @@ and the project follows [Semantic Versioning](https://semver.org/).
 - Hold a dragged tab over another one and let go: the two become one tab, side by side.
 - Right-click a folder and choose Open in Scute, in the Mac's Finder and in the Windows Explorer (there also inside a
   folder). On a Mac you can also drop a folder on the Dock icon.
-- After an update a few pages say what is new and let you try it: themes and glass, how much moves, Rex where you have none.
+- After an update a few short pages let you try what is new right there: wear a theme, hold one tab onto another, open a
+  link beside the terminal, and set up Rex where you have none.
   What's new, in Help, the command menu and Updates and about, shows them again. New people get the whole welcome.
 - Motion, under Layout and motion: Off, Calm or Lively, how fast, and where a new pane grows from. It is Off where your
   system asks for less motion, until you choose.
