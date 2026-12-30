@@ -13,8 +13,11 @@ and the project follows [Semantic Versioning](https://semver.org/).
 - A number has a slider with a mark at the value Scute comes with, and a field with minus and plus. Hold one of them to
   keep going, press the value to type it, drag it sideways, or use the arrow keys (Shift for ten steps). Press the
   slider twice to go back. The wheel changes a number only once you have moved the pointer onto it.
-- The welcome has the same sliders, in percent. While you hold Terminal opacity or Terminal frost, the settings are as
-  see-through as the terminal will be. A row's help shows over its name and no longer covers its value.
+- The welcome is one pane of frosted glass that keeps its size and place: the steps on top, the buttons below, and only
+  what is between them changes. Themes are picked from their pictures, and every button and switch ends at the same edge.
+- A long list, such as the fonts, opens at a press and is searched by typing. Lists have no scrollbar.
+- While you hold Terminal opacity or Terminal frost, the settings are as see-through as the terminal will be. A row's
+  help shows over its name and no longer covers its value. Its reset shows when the pointer is on the row.
 - Themes are cards, each a small terminal in its own colours. Press one to wear it, or its pen to change its colours.
 - Your choices are now on the Privacy page, and Recommendations on Shell and Rex.
 - The settings work from the keyboard: Tab and the arrows go from control to control.
@@ -32,6 +35,8 @@ and the project follows [Semantic Versioning](https://semver.org/).
 - Reset all changes, at the foot of the settings' side. It asks once first.
 - A page's title has a reset for that page alone when something on it differs.
 - The search finds themes by name.
+- More tabs than fit have an arrow at each end, lit where more wait. The wheel scrolls them.
+- Icons turn into one another: play to pause, a menu's button to its cross.
 
 ### Fixed
 
@@ -39,6 +44,7 @@ and the project follows [Semantic Versioning](https://semver.org/).
 - The window can be dragged by its frame, wherever the pattern shows, and not by the bar alone.
 - Mac: the pattern no longer goes flat after a while (Parallax 0.11.2).
 - Mac: a shell without Rex shows its program's icon in its tab.
+- Frosted glass that goes flat on a busy computer keeps its colour.
 - The welcome says None where no wallpaper is chosen, and no longer says that everything on its last page is off.
 
 ## [1.1.2] - 2026-12-29
