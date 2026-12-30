@@ -843,6 +843,11 @@ impl Link {
         let hello = match resume {
             Some((token, count)) => wire::data_resume(&token, count),
             None => {
+                // While Rex is away nothing gives a ticket: that is the link's to wait for, not a failed try of ours.
+                let _ = self
+                    .state()
+                    .wait_for(|s| !matches!(s, LinkState::Reconnecting { .. }))
+                    .await;
                 let t = self
                     .call(
                         "data.connect",
