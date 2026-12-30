@@ -36,7 +36,7 @@ use parallax::gpui::{
     AnyWindowHandle, AppContext as _, Context, Entity, EventEmitter, FocusHandle, KeyDownEvent,
     ScrollHandle, Subscription, UniformListScrollHandle, Window, point, px,
 };
-use scute_config::walk::{DEFAULT_SETTINGS, Kind, Settings as Meta, under};
+use scute_config::walk::{Body, DEFAULT_SETTINGS, Kind, Settings as Meta, under};
 use scute_config::{Platform, RowUi};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -102,10 +102,13 @@ pub const SHORTCUTS: &str = "ui/keys";
 
 impl Settings {
     pub fn new(open: Open, look: Look, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let meta = Meta::parse(DEFAULT_SETTINGS).unwrap_or_else(|e| {
+        let mut meta = Meta::parse(DEFAULT_SETTINGS).unwrap_or_else(|e| {
             log::warn!("settings.json: {e}");
             Meta::default()
         });
+        // A step for what this system hasn't got would be an empty one.
+        (meta.welcome.steps).retain(|s| crate::permission::HERE || s.body != Body::Permission);
+        crate::permission::look(cx);
         let search = cx.new(|cx| {
             let mut field = Field::new("", &meta.words.search, look.clone(), cx);
             field.ground = Ground::Bare;

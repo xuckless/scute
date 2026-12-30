@@ -13,6 +13,8 @@ mod tabs;
 mod view;
 mod window;
 
+pub use rex::tuning;
+
 use closed::Closed;
 
 pub(crate) use actions::{ACTIONS, clash};

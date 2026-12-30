@@ -9,9 +9,9 @@ use crate::live::{self, Live};
 use crate::look::{Look, Screen, hsla};
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
-    AnyElement, AnyView, App, BorrowAppContext as _, ClickEvent, CornerShape, Div, Global,
-    InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, StyledImage as _, Window, div, img,
+    AnyElement, AnyView, App, BorrowAppContext as _, CornerShape, Global, InteractiveElement,
+    IntoElement, ObjectFit, ParentElement, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage as _, div, img,
 };
 use parallax::icons::icon;
 use scute_config::{RowUi, ShellKit};
@@ -358,13 +358,13 @@ pub fn recommendations(
     // A job starts only from a quiet card: while one runs or a failure waits, the buttons that start one are inert.
     let ready = card == Card::Quiet;
     let button = |id: SharedString, label: String, main: bool, press: Box<dyn Fn(&mut App)>| {
-        pressed(id, look, dress, (label, main), press)
+        controls::pressed(id, look, dress, (label, main), press)
             .when(!ready, |d| d.text_color(hsla(r.ink3)).cursor_default())
     };
     // The dismiss button stays live in every state: `Card::next` decides what a press does.
     let dismiss = |id: SharedString| {
         let press = Box::new(|cx: &mut App| go(Event::Dismiss, cx));
-        pressed(id, look, dress, (words.later.clone(), false), press)
+        controls::pressed(id, look, dress, (words.later.clone(), false), press)
     };
     // A row's icon, its name in the names' column, then what the caller adds.
     let line = |id: SharedString, glyph: AnyElement, text: SharedString| {
@@ -520,24 +520,6 @@ fn facts(shell: &ShellKit, data: &Path, cards: Cards) -> Vec<Facts> {
                 Some(act),
             )]
         }
-    }
-}
-
-/// One of the rows' buttons, as the settings' page or the welcome has them.
-fn pressed(
-    id: SharedString,
-    look: &Look,
-    dress: Dress,
-    (label, main): (String, bool),
-    press: Box<dyn Fn(&mut App)>,
-) -> Stateful<Div> {
-    let press = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-        cx.stop_propagation();
-        press(cx)
-    };
-    match dress {
-        Dress::Page => controls::act(id, look, (None, label), controls::Act::Plain, press),
-        Dress::Welcome => controls::button(id, look, label, main).on_click(press),
     }
 }
 

@@ -288,6 +288,7 @@
       {"id": "looks", "kind": "rows", "name": "Looks", "icon": "contrast", "title": "Make it yours", "about": "Pick the colours, the picture behind the window and the type you like. All of it can be changed later in Settings.", "rows": ["ui/theme", "ui/wallpaper/file", "ui/type/mono", "ui/type/size", "ui/tabs/side", "ui/pane/opacity", "ui/pane/frost", "ui/window/opacity"]},
       {"id": "tools", "kind": "tools", "name": "Tools", "icon": "package", "title": "A nicer command line", "about": "Starship shows where you are as you type, Sheldon adds helpers such as suggestions, and skink lets you edit files right here. Each one goes on with one click and comes off just as easily.", "tools": ["starship", "sheldon", "skink"]},
       {"id": "agents", "kind": "agents", "name": "Agents", "icon": "sparkle", "title": "Work with AI agents", "about": "AI helpers such as Claude can tell Scute what they are doing, so your tabs show when one is working or waiting for you."},
+      {"id": "access", "kind": "permission", "name": "Access", "icon": "open", "title": "Let your programs reach your files", "about": "macOS asks about one folder after another, or just says no. Full Disk Access settles it once, for everything you run in the terminal. You can skip this."},
       {"id": "safety", "kind": "choices", "name": "Safety", "icon": "shield", "title": "What Scute may ask you", "about": "Scute never stops you to ask unless you want it to. Turn on what you like."}
     ]
   },

@@ -378,6 +378,7 @@ pub struct Ui {
     pub actions: BTreeMap<String, ActionLook>,
     /// The Rex client: how it reconnects and paces itself, and the other machines the sessions menu offers.
     pub rex: RexUi,
+    pub permission: PermissionUi,
 }
 
 /// One action's key bindings in `ui.json`: a spec, a list of them, or a spec per system where one system keeps a chord
@@ -531,6 +532,38 @@ pub struct Bar {
     pub strip_at: usize,
     /// The buttons, left to right. The `tabs` action's button shows only while the tabs are down the side.
     pub buttons: Vec<BarButton>,
+}
+
+/// macOS's Full Disk Access (`permission.rs`): the list it is given in, the guide beside that, and its words.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionUi {
+    /// The address of the list in System Settings.
+    pub list: String,
+    /// The guide's width and height, its app's icon, and its gaps (grid).
+    pub size: [f32; 2],
+    pub icon: f32,
+    pub gap: f32,
+    /// How often it is looked for while it is asked for, and how long System Settings may take to show, ms.
+    pub look_ms: u64,
+    pub wait_ms: u64,
+    pub words: PermissionWords,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PermissionWords {
+    pub name: String,
+    pub help: String,
+    pub granted: String,
+    pub missing: String,
+    pub asking: String,
+    /// The system won't say.
+    pub untold: String,
+    pub ask: String,
+    pub again: String,
+    /// What the guide says; `{app}` is the app's name.
+    pub drag: String,
+    pub leave: String,
 }
 
 /// One row of the sessions menu's places for the tabs.

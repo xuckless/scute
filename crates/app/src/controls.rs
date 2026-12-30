@@ -354,6 +354,24 @@ pub fn button(id: impl Into<ElementId>, look: &Look, label: String, main: bool) 
         .child(label)
 }
 
+/// One of the rows' buttons, as the settings' page or the welcome has them.
+pub fn pressed(
+    id: SharedString,
+    look: &Look,
+    dress: Dress,
+    (label, main): (String, bool),
+    press: Box<dyn Fn(&mut App)>,
+) -> Stateful<Div> {
+    let press = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+        cx.stop_propagation();
+        press(cx)
+    };
+    match dress {
+        Dress::Page => act(id, look, (None, label), Act::Plain, press),
+        Dress::Welcome => button(id, look, label, main).on_click(press),
+    }
+}
+
 /// A button of words with no ground, as a menu row's: a wash under the pointer. The caller adds what a press does.
 pub fn plain(id: impl Into<ElementId>, look: &Look, label: String, main: bool) -> Stateful<Div> {
     let (r, m) = (&look.roles, &look.ui.menu);

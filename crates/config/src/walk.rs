@@ -246,7 +246,7 @@ pub struct Step {
 }
 
 /// What a step shows under its title, with what that needs.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Body {
     /// The app's mark.
@@ -257,6 +257,8 @@ pub enum Body {
     Tools { tools: Vec<String> },
     /// Recommendations' agents row.
     Agents,
+    /// What macOS lets the programs do (`permission.rs`); only a Mac has this step.
+    Permission,
     /// Your choices.
     Choices,
 }

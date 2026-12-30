@@ -19,6 +19,7 @@ pub mod metrics;
 pub mod notify;
 pub mod palette;
 pub mod pane;
+pub mod permission;
 pub mod programs;
 pub mod restore;
 pub mod settings;

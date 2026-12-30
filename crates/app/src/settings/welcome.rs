@@ -223,6 +223,12 @@ impl Settings {
                 Cards::Agents,
                 cx,
             ),
+            Some(Body::Permission) => vec![crate::permission::row(
+                &look,
+                (Dress::Welcome, &self.row_ui()),
+                tip.clone(),
+                cx,
+            )],
             Some(Body::Choices) => {
                 crate::choices::rows(&self.meta.choices, &self.shut, &look, fold.clone(), cx)
             }
@@ -279,7 +285,7 @@ mod tests {
                         )
                     }
                 }
-                Body::Hello | Body::Agents | Body::Choices => {}
+                Body::Hello | Body::Agents | Body::Permission | Body::Choices => {}
             }
         }
     }
