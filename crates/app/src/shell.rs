@@ -823,7 +823,9 @@ impl Scute {
                 let saved =
                     Saved::Pane((here.as_ref()).map_or(String::new(), |f| f.display().to_string()));
                 let called = place.clone();
-                let open = move || r.split_pane(across, after, &new, &called, &tuning);
+                let open = move |cols, rows| {
+                    r.split_pane(across, after, &new, &called, (cols, rows), &tuning)
+                };
                 let opening = Opening {
                     open: Box::new(open),
                     place,

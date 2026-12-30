@@ -94,16 +94,21 @@ impl Scute {
         })
     }
 
+    /// The window of the first tab after `i` in the session `i` is in.
+    pub(super) fn window_after(&self, i: usize, cx: &App) -> Option<String> {
+        let (rex, _) = self.kept(self.tabs.get(i)?, cx)?;
+        (self.tabs.iter().skip(i + 1))
+            .filter_map(|t| self.kept(t, cx))
+            .find(|(r, _)| r.at.session == rex.at.session)
+            .map(|(_, w)| w.id.clone())
+    }
+
     /// Tab `i` has a new place in the row: its window goes before the next tab's of the same session.
     pub(super) fn keep_order(&self, i: usize, cx: &App) {
-        self.keep(i, cx, |t, w| {
-            let (rex, _) = self.kept(t, cx)?;
-            let next = (self.tabs.iter().skip(i + 1))
-                .filter_map(|t| self.kept(t, cx))
-                .find(|(r, _)| r.at.session == rex.at.session);
+        self.keep(i, cx, |_, w| {
             Some(Change::Order {
                 window: w.id.clone(),
-                before: next.map(|(_, w)| w.id.clone()),
+                before: self.window_after(i, cx),
             })
         })
     }

@@ -277,12 +277,7 @@ impl Settings {
                 div()
                     .min_w_0()
                     .line_height(look.g(ui.line))
-                    .child(note.name.clone())
-                    .child(
-                        div()
-                            .text_color(hsla(look.roles.ink2))
-                            .child(note.text.clone()),
-                    ),
+                    .child(note.name.clone()),
             )
             .into_any_element()
     }

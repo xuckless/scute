@@ -154,6 +154,7 @@ impl Remote {
         after: bool,
         new: &New,
         place: &str,
+        (cols, rows): (u16, u16),
         tuning: &Tuning,
     ) -> Result<Pane, Error> {
         let block = crate::rex::runtime()?.block_on(self.beside(across, after, new))?;
@@ -161,8 +162,8 @@ impl Remote {
             self.link.socket(),
             &self.at.session,
             &On::Block(block),
-            80,
-            24,
+            cols,
+            rows,
             tuning,
         )?;
         pane.place = place.to_owned();
@@ -203,6 +204,40 @@ impl Remote {
             )
             .await?;
         self.link.with_view(&of, &made["block_ids"][0]).await
+    }
+
+    /// Moves this block, running on, to a new Rex window before the window `before` (or last), on show. Rex moves a
+    /// block only beside another one, so the window opens with a shell that closes once the block stands there.
+    pub async fn to_window(&self, before: Option<&str>) -> Result<(), Error> {
+        let of = &self.at.session;
+        let made = (self.link)
+            .call(
+                "session.new_window",
+                json!({"session_id": of, "layout": shell(self.link.socket(), None), "focus": false}),
+            )
+            .await?;
+        let held = json!({"session_id": of, "block_id": made["block_ids"][0]});
+        let moved = (self.link)
+            .call(
+                "session.move_block",
+                json!({"session_id": of, "block_id": self.at.block, "anchor_block_id": held["block_id"]}),
+            )
+            .await;
+        // It goes whether the block came or not.
+        let closed = self.link.call("block.close", held).await;
+        moved?;
+        closed?;
+        if before.is_some() {
+            let order = json!({"session_id": of, "window_id": made["window_id"], "before_window_id": before});
+            self.link.call("session.move_window", order).await?;
+        }
+        self.link
+            .call(
+                "session.focus_block",
+                json!({"session_id": of, "block_id": self.at.block}),
+            )
+            .await
+            .map(drop)
     }
 
     /// Ends the block's shell and everything in it: killed outright on this machine, closed by Rex on another (its

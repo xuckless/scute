@@ -59,12 +59,16 @@ and the project follows [Semantic Versioning](https://semver.org/).
 - A page's title has a reset for that page alone when something on it differs.
 - The search finds themes by name.
 - More tabs than fit have an arrow at each end, lit where more wait. The wheel scrolls them.
+- In a split, a pane's arrow button opens it in a tab of its own, right beside this one, still running. Zoom stays in
+  the pane's menu and on its shortcut.
 - Short notes such as Copied show at the bottom middle of the window.
 - The prompt's blocks take each theme's own colours, and follow when you change the theme.
 - Icons turn into one another: play to pause, a menu's button to its cross.
 
 ### Fixed
 
+- A split's pane without the keys keeps the same glass as the other: only its text dims.
+- A new pane no longer starts with a stray `%` in zsh.
 - A switch's knob no longer stays large and on its old side after a press.
 - Larger terminal text no longer makes the menus, settings and text boxes larger: the interface has a size of its own.
 - A tab's name is changed in a real text field: it starts picked whole, the caret goes anywhere, and a press elsewhere

@@ -251,7 +251,10 @@ pub(crate) const ACTIONS: &[(&str, &str, &str, Action)] = &[
     ("closePane", "Close pane", "x", |s, w, cx| {
         s.close_pane(w, cx)
     }),
-    ("zoomPane", "Zoom pane", "expand", |s, _, cx| {
+    ("paneToTab", "Open pane in new tab", "open", |s, w, cx| {
+        s.pane_to_tab(w, cx)
+    }),
+    ("zoomPane", "Zoom pane", "maximize", |s, _, cx| {
         if let Some(t) = s.tabs.get_mut(s.active) {
             t.zoomed = !t.zoomed;
         }

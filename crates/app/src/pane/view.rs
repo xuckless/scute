@@ -17,7 +17,8 @@ pub(super) const MENU: &[(&str, &str, &str)] = &[
     ("Split left", "splitLeft", ""),
     ("Split down", "splitDown", "split-down"),
     ("Split up", "splitUp", ""),
-    ("Zoom pane", "zoomPane", "expand"),
+    ("Open in new tab", "paneToTab", "open"),
+    ("Zoom pane", "zoomPane", "maximize"),
     ("Close pane", "closePane", "x"),
     ("", "", ""),
     ("New tab", "newTab", "plus"),
@@ -675,6 +676,10 @@ impl TermPane {
             && let Err(e) = self.term.resize(cols, rows, u32::from(w), u32::from(h))
         {
             log::warn!("resize: {e:?}");
+        }
+        // Full or closed is a size too late: the program hears it as any other.
+        if let Seat::Opening { laid, .. } = &self.seat {
+            let _ = laid.try_send((cols, rows));
         }
         self.send(
             cx,

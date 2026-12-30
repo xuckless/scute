@@ -8,12 +8,11 @@ use crate::look::hsla;
 use crate::pane::{Keys, TermPane};
 use crate::programs::{glyph, sign};
 use parallax::gpui::{
-    AnyElement, App, ClickEvent, Context, CornerShape, Entity, EntityId, Hsla, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Role, SharedString, Size,
-    StatefulInteractiveElement, StyleRefinement, Styled, Window, div, px,
+    AnyElement, App, ClickEvent, Context, CornerShape, ElementId, Entity, EntityId, Hsla,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Role,
+    SharedString, Size, StatefulInteractiveElement, StyleRefinement, Styled, Window, div, px,
 };
 use parallax::icons::icon;
-use parallax::motion::Transition;
 use parallax::prelude::*;
 use parallax_style::transition::{Props, TransitionExt as _};
 use scute_config::{PaneButton, Rgb, When, contrast, legible};
@@ -21,7 +20,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 /// The header buttons (`pane.buttons`) that mean something in a tab of `panes` panes. A zoomed pane's tab still has
-/// the others, so the button that leaves the zoom stays.
+/// the others, so its buttons stay.
 fn fitting(buttons: &[PaneButton], panes: usize) -> impl Iterator<Item = &PaneButton> {
     buttons.iter().filter(move |b| match b.when {
         When::Always => true,
@@ -152,11 +151,6 @@ impl Scute {
             return div().into_any_element();
         };
         let on = pane.entity_id() == focused && pane.read(cx).keys() == Keys::Panel;
-        let bright = on || !pn.rest_dim;
-        let shows = match bright {
-            true => Shows::Nothing,
-            false => Shows::Field,
-        };
         let me = pane.downgrade();
         let shut = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
             let _ = me.update(cx, |p, cx| p.shut_aside(cx));
@@ -179,7 +173,7 @@ impl Scute {
             .bg(hsla(r.ground))
             .overflow_hidden()
             .child(spot(&self.spots, Spot::Panel(pane.entity_id())))
-            .child(self.covers(view.entity_id(), shows))
+            .child(self.covers(view.entity_id(), Shows::Nothing))
             .child(
                 div()
                     .flex_none()
@@ -198,17 +192,29 @@ impl Scute {
                     )
                     .child(shut),
             )
-            .child(div().relative().flex_1().min_h_0().flex().child(body))
-            .child(self.pressed(pane, Keys::Panel, cx))
-            .opacity(if bright { 1. } else { pn.dim })
-            .transition(Props::OPACITY, self.dimming());
+            .child(self.rested(("aside-rest", id), on, body))
+            .child(self.pressed(pane, Keys::Panel, cx));
         let spot = Spot::Panel(pane.entity_id());
         self.moved(spot, pane, stands, spare, sheet.into_any_element())
     }
 
-    /// How a pane rests and wakes.
-    fn dimming(&self) -> Transition {
-        ease(self.look.moves.dim, self.look.moves.ease)
+    /// What a sheet holds under its header, dimmed a little while the keys are elsewhere, as a tiler does (`ui.json`
+    /// `pane.restDim`). Only this fades: the sheet is as solid, or as milky, as the one that has the keys.
+    fn rested(&self, id: impl Into<ElementId>, on: bool, held: impl IntoElement) -> AnyElement {
+        let pn = &self.look.ui.pane;
+        div()
+            .id(id)
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .child(held)
+            .opacity(if on || !pn.rest_dim { 1. } else { pn.dim })
+            .transition(
+                Props::OPACITY,
+                ease(self.look.moves.dim, self.look.moves.ease),
+            )
+            .into_any_element()
     }
 
     /// `sheet` as it moves: popping and gliding in the tab on show, going away once closed, carried by its tab's
@@ -304,11 +310,9 @@ impl Scute {
         let on = pane.entity_id() == focused && pane.read(cx).keys() == Keys::Terminal;
         let id = pane.entity_id().as_u64();
         let see_through = pn.opacity < 1.;
-        let bright = on || !pn.rest_dim;
-        let shows = match (bright, see_through) {
-            (false, _) => Shows::Field,
-            (true, true) => Shows::Blur,
-            (true, false) => Shows::Nothing,
+        let shows = match see_through {
+            true => Shows::Blur,
+            false => Shows::Nothing,
         };
         pane.update(cx, |p, cx| p.catch_up(cx));
         let header = self.pane_header(pane, on, cx);
@@ -345,11 +349,8 @@ impl Scute {
             .child(self.covers(pane.entity_id(), shows))
             .children(see_through.then(|| self.glass(In::Body)))
             .when(pn.header, |d| d.child(header))
-            .child(div().relative().flex_1().min_h_0().flex().child(terminal))
-            .child(self.pressed(pane, Keys::Terminal, cx))
-            // A pane resting out of focus dims a little, as a tiler does (ui.json `pane.restDim`).
-            .opacity(if bright { 1. } else { pn.dim })
-            .transition(Props::OPACITY, self.dimming());
+            .child(self.rested(("rest", id), on, terminal))
+            .child(self.pressed(pane, Keys::Terminal, cx));
         let framed = div()
             .relative()
             .size_full()
@@ -489,14 +490,14 @@ impl Scute {
 mod tests {
     use super::*;
 
-    /// A lone pane is closed by its tab and has nothing to zoom out of; in a split both buttons are there.
+    /// A lone pane is closed by its tab and is in a tab of its own already; in a split both buttons are there.
     #[test]
     fn header_buttons_know_their_tab() {
         let ui = scute_config::Design::defaults().unwrap().ui;
         for (panes, want) in [
             (1, vec!["splitRight", "splitDown"]),
-            (2, vec!["splitRight", "splitDown", "zoomPane", "closePane"]),
-            (3, vec!["splitRight", "splitDown", "zoomPane", "closePane"]),
+            (2, vec!["splitRight", "splitDown", "paneToTab", "closePane"]),
+            (3, vec!["splitRight", "splitDown", "paneToTab", "closePane"]),
         ] {
             let got: Vec<&str> = fitting(&ui.pane.buttons, panes)
                 .map(|b| b.act.as_str())

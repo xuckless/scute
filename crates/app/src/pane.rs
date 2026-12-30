@@ -85,7 +85,8 @@ pub enum Life {
 /// A pane about to be: how it opens (off the window's thread: a server may take its time), what it is called until
 /// then, and what it is kept as meanwhile (`State`).
 pub struct Opening {
-    pub open: Box<dyn FnOnce() -> Result<Pane, Error> + Send>,
+    /// Given the size it starts at, in columns and rows.
+    pub open: Box<dyn FnOnce(u16, u16) -> Result<Pane, Error> + Send>,
     pub place: String,
     pub saved: Saved,
 }
@@ -94,7 +95,7 @@ impl Opening {
     /// On the first of `backends` that opens.
     pub fn first(backends: Vec<Backend>, place: &str, saved: Saved) -> Self {
         Self {
-            open: Box::new(move || open_first(&backends, 80, 24)),
+            open: Box::new(move |cols, rows| open_first(&backends, cols, rows)),
             place: place.to_owned(),
             saved,
         }
@@ -107,6 +108,8 @@ enum Seat {
     Opening {
         arrival: Arc<Mutex<Arrival>>,
         held: (async_channel::Sender<Input>, async_channel::Receiver<Input>),
+        /// Told the size the pane is first laid out at, which its program then starts at.
+        laid: async_channel::Sender<(u16, u16)>,
         saved: Saved,
     },
     Open(Pane),
@@ -118,6 +121,12 @@ enum Seat {
 const TURN: Duration = Duration::from_millis(4);
 
 const PAUSE: Duration = Duration::from_millis(1);
+
+/// The size of a pane that isn't laid out, and how long its program waits to hear a real one: a shell started wider than
+/// its pane leaves zsh's `%` on the first line. A tab behind another is laid out
+/// when it is gone to, so its program goes without.
+const UNSEEN: (u16, u16) = (80, 24);
+const LAID_WITHIN: Duration = Duration::from_secs(1);
 
 /// What a pane asks of the window around it.
 pub enum PaneEvent {
@@ -274,23 +283,34 @@ impl TermPane {
         cx: &mut Context<Self>,
     ) -> Self {
         let replies = Replies::Drop;
-        let mut term = Term::new(80, 24, look.ui.scroll.scrollback, replies).unwrap_or_else(|e| {
-            // A setting the terminal core rejects costs one pane its fancy size, not the app.
-            log::error!("terminal ({e:?}); retrying with the default scrollback");
-            Term::new(80, 24, 10_000, replies).unwrap_or_else(|e| {
-                log::error!("terminal: {e:?}");
-                std::process::exit(1)
-            })
-        });
+        let mut term = Term::new(UNSEEN.0, UNSEEN.1, look.ui.scroll.scrollback, replies)
+            .unwrap_or_else(|e| {
+                // A setting the terminal core rejects costs one pane its fancy size, not the app.
+                log::error!("terminal ({e:?}); retrying with the default scrollback");
+                Term::new(UNSEEN.0, UNSEEN.1, 10_000, replies).unwrap_or_else(|e| {
+                    log::error!("terminal: {e:?}");
+                    std::process::exit(1)
+                })
+            });
         Self::colour(&mut term, &look, None);
         let Opening { open, place, saved } = opening;
         let arrival = Arc::new(Mutex::new(Arrival::Coming));
         let (wake, woken) = async_channel::bounded(1);
+        let (laid, size) = async_channel::bounded(1);
+        // Whichever size comes first is the one.
+        let (late, wait) = (laid.clone(), cx.background_executor().timer(LAID_WITHIN));
+        cx.background_executor()
+            .spawn(async move {
+                wait.await;
+                let _ = late.try_send(UNSEEN);
+            })
+            .detach();
         cx.background_executor()
             .spawn({
                 let arrival = arrival.clone();
                 async move {
-                    let pane = open().inspect_err(|e| log::error!("no session: {e}"));
+                    let (cols, rows) = size.recv().await.unwrap_or(UNSEEN);
+                    let pane = open(cols, rows).inspect_err(|e| log::error!("no session: {e}"));
                     // With the pane gone meanwhile, what nobody takes is dropped with this: a local program goes with
                     // it, one in Rex stays there, as they do for an open pane.
                     Arrival::tell(&arrival, Told::Came(pane.ok()));
@@ -301,6 +321,7 @@ impl TermPane {
         let seat = Seat::Opening {
             arrival: arrival.clone(),
             held: async_channel::unbounded(),
+            laid,
             saved,
         };
         let pump = cx.spawn(async move |this, cx| {

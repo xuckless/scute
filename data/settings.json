@@ -993,10 +993,11 @@
     "news": [
       {"id": "calm", "steps": [
         {"id": "new", "kind": "notes", "name": "New", "icon": "sparkle", "title": "Scute is updated", "about": "The next pages let you try what is new. All of it stays in Settings.", "notes": [
-          {"icon": "sliders", "name": "Settings are simpler", "text": "What most people look for comes first. The rest is under Advanced."},
-          {"icon": "contrast", "name": "Pick a theme from its picture", "text": "Or make your own from one you like."},
-          {"icon": "tabs-top", "name": "Tabs that don't fit scroll", "text": "Each shows the icon of the program running in it."},
-          {"icon": "search", "name": "Type to find a font", "text": "Long lists are searched by typing."}
+          {"icon": "sliders", "name": "Settings are simpler"},
+          {"icon": "contrast", "name": "Pick a theme from its picture"},
+          {"icon": "tabs-top", "name": "Tabs that don't fit scroll"},
+          {"icon": "search", "name": "Type to find a font"},
+          {"icon": "open", "name": "Open a pane in a tab of its own"}
         ]},
         {"id": "looks", "kind": "looks", "name": "Looks", "icon": "contrast", "title": "Themes and glass", "about": "Lower the opacity to see the pattern or your wallpaper behind the text.", "rows": ["ui/pane/opacity", "ui/pane/frost"]},
         {"id": "motion", "kind": "rows", "name": "Motion", "icon": "play", "title": "How much moves", "about": "Tabs and panes now slide into place. Choose calm, or turn it off.", "rows": ["ui/motion/mode", "ui/motion/speed"]},
@@ -1009,13 +1010,13 @@
     ["File", [["newTab", "duplicateTab", "newWindow"], ["newSession", "changeSession", "addHost"], ["reopenTab"], ["closePane", "closeTab", "closeOthers", "endSession"]]],
     ["Edit", [["copy", "paste", "selectAll"], ["copyOutput"], ["find", "findNext", "findPrev"], ["clear", "reset"]]],
     ["View", [["palette", "goToFolder"], ["tabs", "tabsPlace"], ["zoomIn", "zoomOut", "zoomReset"], ["theme", "shuffle", "wallpaper"]]],
-    ["Panes", [["splitRight", "splitDown", "splitLeft", "splitUp"], ["nextPane", "focusLeft", "focusRight", "focusUp", "focusDown"], ["zoomPane", "equalize", "swapPane"]]],
+    ["Panes", [["splitRight", "splitDown", "splitLeft", "splitUp"], ["nextPane", "focusLeft", "focusRight", "focusUp", "focusDown"], ["paneToTab", "zoomPane", "equalize", "swapPane"]]],
     ["Window", [["prevTab", "nextTab", "answer"], ["renameTab", "moveTabLeft", "moveTabRight", "moveToWindow"]]],
     ["Help", [["news", "welcome", "shortcuts", "recommendations"]]]
   ],
   "groups": [
     ["Tabs", ["newTab", "closeTab", "endSession", "reopenTab", "renameTab", "duplicateTab", "closeOthers", "nextTab", "prevTab", "moveTabLeft", "moveTabRight", "moveToWindow", "muteTab", "markUnread", "tab1", "tab2", "tab3", "tab4", "tab5", "tab6", "tab7", "tab8", "tab9", "tabs", "tabsPlace"]],
-    ["Panes", ["splitRight", "splitDown", "splitLeft", "splitUp", "nextPane", "focusLeft", "focusRight", "focusUp", "focusDown", "growLeft", "growRight", "growUp", "growDown", "equalize", "swapPane", "closePane", "zoomPane", "showHere"]],
+    ["Panes", ["splitRight", "splitDown", "splitLeft", "splitUp", "nextPane", "focusLeft", "focusRight", "focusUp", "focusDown", "growLeft", "growRight", "growUp", "growDown", "equalize", "swapPane", "closePane", "paneToTab", "zoomPane", "showHere"]],
     ["Text", ["copy", "paste", "selectAll", "copyOutput", "openLink", "copyLink", "copyPath", "zoomIn", "zoomOut", "zoomReset", "clear", "reset"]],
     ["Find", ["find", "findNext", "findPrev", "findClose"]],
     ["Scrolling", ["promptPrev", "promptNext", "scrollTop", "scrollBottom", "pageUp", "pageDown"]],
