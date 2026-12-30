@@ -216,19 +216,26 @@ impl Block {
     }
 }
 
+/// Where a request goes.
+enum Outbox {
+    /// Rex is away: the calls nobody waits for are kept, in order, and go first when it is back.
+    Held(Vec<Message>),
+    Up(mpsc::UnboundedSender<Message>),
+}
+
 /// The live control connection under one lock: its outbox and the answers owed on it. Inserting a
 /// pending request and sending it are atomic against teardown clearing both, so no caller can be
 /// stranded waiting on a dead connection's channel.
 struct Conn {
-    /// `None` while reconnecting.
-    outbox: Option<mpsc::UnboundedSender<Message>>,
+    outbox: Outbox,
     pending: HashMap<String, oneshot::Sender<Result<Value, Error>>>,
 }
 
-/// A shown block's pane: its registration, and the queue its stream forwards after its own bytes.
+/// A shown block's pane: its registration, its session, and the queue its stream forwards after its own bytes.
 /// Events and link states go through `side` (never awaited, so one busy pane can't stall the control connection).
 struct Reg {
     id: u64,
+    session: String,
     side: async_channel::Sender<Output>,
 }
 
@@ -359,7 +366,7 @@ impl Link {
             socket: socket.to_owned(),
             tuning,
             conn: Mutex::new(Conn {
-                outbox: None,
+                outbox: Outbox::Held(Vec::new()),
                 pending: HashMap::new(),
             }),
             next: AtomicU64::new(0),
@@ -416,8 +423,12 @@ impl Link {
         Ok((word(session), word(block), view))
     }
 
-    /// Makes a call nobody waits for, in the order asked; a failure is logged.
+    /// Makes a call nobody waits for, in the order asked; a failure is logged. While Rex is away it is kept.
     pub fn tell(&self, method: &str, payload: Value) {
+        if let Outbox::Held(held) = &mut lock(&self.0.conn).outbox {
+            let (_, req) = self.request(method, &payload);
+            return held.push(req);
+        }
         let asked = self.ask(method, payload).and_then(|a| Ok((a, runtime()?)));
         match asked {
             Ok(((id, answer), rt)) => {
@@ -449,6 +460,13 @@ impl Link {
         }
     }
 
+    /// A request under its own id.
+    fn request(&self, method: &str, payload: &Value) -> (String, Message) {
+        let id = (self.0.next.fetch_add(1, Ordering::Relaxed) + 1).to_string();
+        let req = json!({"type": "request", "id": id, "method": method, "payload": payload});
+        (id, Message::text(req.to_string()))
+    }
+
     /// Sends a request now and hands back where its answer will come. Requests leave in the order they are asked,
     /// on one socket, so a caller that doesn't wait still keeps them in order.
     fn ask(
@@ -456,17 +474,17 @@ impl Link {
         method: &str,
         payload: Value,
     ) -> Result<(String, oneshot::Receiver<Result<Value, Error>>), Error> {
-        let id = (self.0.next.fetch_add(1, Ordering::Relaxed) + 1).to_string();
+        let (id, req) = self.request(method, &payload);
         let (tx, rx) = oneshot::channel();
-        let req = json!({"type": "request", "id": id, "method": method, "payload": payload});
         // Insert and send under the one lock teardown takes: either the request is on the live
         // connection (and will be answered or cleared with it), or it is refused now.
         let mut conn = lock(&self.0.conn);
-        let Some(outbox) = conn.outbox.clone() else {
+        let Outbox::Up(outbox) = &conn.outbox else {
             return Err(Error::Protocol("Rex is reconnecting".into()));
         };
+        let outbox = outbox.clone();
         conn.pending.insert(id.clone(), tx);
-        if outbox.send(Message::text(req.to_string())).is_err() {
+        if outbox.send(req).is_err() {
             conn.pending.remove(&id);
             return Err(Error::Protocol("control connection closed".into()));
         }
@@ -598,8 +616,17 @@ impl Link {
     async fn serve(&self, ws: Ws, resumed: bool) {
         let (mut sink, mut stream) = ws.split();
         let (send, mut outbox) = mpsc::unbounded_channel::<Message>();
-        lock(&self.0.conn).outbox = Some(send);
-        self.set(LinkState::Connected);
+        {
+            let mut conn = lock(&self.0.conn);
+            if let Outbox::Held(held) =
+                std::mem::replace(&mut conn.outbox, Outbox::Up(send.clone()))
+            {
+                for req in held {
+                    let _ = send.send(req);
+                }
+            }
+        }
+        drop(send);
         // ping_ms 0 turns pings off (an interval of 0 would panic the writer task).
         let ping_ms = self.0.tuning.ping_ms;
         let writer = tokio::spawn(async move {
@@ -628,7 +655,7 @@ impl Link {
             }
         });
         let link = self.clone();
-        tokio::spawn(async move { link.resync(resumed).await });
+        let resync = tokio::spawn(async move { link.resync(resumed).await });
         let silence = self.silence();
         // Events count from 1 on each connection.
         let mut last_seq = 0;
@@ -661,6 +688,7 @@ impl Link {
             }
         }
         writer.abort();
+        resync.abort();
         // No longer `Connected` before it stops taking requests, so `get` never hands out a link with no outbox. The
         // panes hear it from `keep`, with the attempt.
         self.0
@@ -668,7 +696,7 @@ impl Link {
             .send_replace(LinkState::Reconnecting { attempt: 0 });
         // Answers to what was in flight are lost with the connection.
         let mut conn = lock(&self.0.conn);
-        conn.outbox = None;
+        conn.outbox = Outbox::Held(Vec::new());
         conn.pending.clear();
     }
 
@@ -682,11 +710,26 @@ impl Link {
         silence_window(self.0.tuning.silence_ms)
     }
 
-    /// After a welcome: what Rex forgot about us goes again (sessions attached, actions declared) when it started us
-    /// afresh, and every session we hold is read again, as events missed while away are lost.
+    /// After a welcome: what Rex forgot about us goes again (sessions attached, the blocks we show claimed, actions
+    /// declared) when it started us afresh, and every session we hold is read again, as events missed while away are
+    /// lost. Only then is the link `Connected`: a pane's claim needs its session attached.
     async fn resync(&self, resumed: bool) {
         if !resumed {
             self.refresh_all(Read::Attach).await;
+            let shown: Vec<(String, String)> = lock(&self.0.blocks)
+                .iter()
+                .map(|(block, r)| (r.session.clone(), block.clone()))
+                .collect();
+            for (session, block) in shown {
+                // `request`: ours again where nobody else owns it by now, never taken from another client.
+                let claim = json!({"session_id": session, "block_ids": [block], "mode": "request"});
+                if let Err(e) = self.call("session.own_block", claim).await {
+                    log::warn!("Rex claim failed: {e}");
+                }
+            }
+        }
+        self.set(LinkState::Connected);
+        if !resumed {
             let declared = lock(&self.0.declared).clone();
             if let Some(payload) = declared
                 && let Err(e) = self.call("client.keymap", payload).await
@@ -1010,12 +1053,9 @@ impl Link {
                             }
                             // A Rex pane asks `process` itself (`Remote::process`).
                             Input::Look => {}
+                            // Another client of this session may have taken the block (and its size) meanwhile.
                             Input::Claim => {
-                                // Another client of this session may have taken the block (and its size) meanwhile.
-                                let take = json!({"session_id": at.session, "block_ids": [at.block], "mode": "take"});
-                                if let Err(e) = self.ask("session.own_block", take) {
-                                    log::warn!("Rex claim failed: {e}");
-                                }
+                                wire = self.pump(&at, &out, wire, Event::Claim).await;
                                 due = Some(tokio::time::Instant::now());
                             }
                         }
@@ -1067,6 +1107,15 @@ impl Link {
             lost += gone;
             event = match act {
                 Act::Idle => break,
+                Act::Claim => {
+                    let take =
+                        json!({"session_id": at.session, "block_ids": [at.block], "mode": "take"});
+                    let asked = self.ask("session.own_block", take);
+                    if let Err(e) = &asked {
+                        log::warn!("Rex claim held: {e}");
+                    }
+                    Event::Claimed(asked.is_ok())
+                }
                 Act::Write(text) => Event::Wrote(
                     self.fire(at, &at.method("write"), json!({"data": text}))
                         .await,
@@ -1271,6 +1320,7 @@ pub fn open(
         at.block.clone(),
         Reg {
             id: reg,
+            session: at.session.clone(),
             side: side_tx.clone(),
         },
     );
