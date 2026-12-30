@@ -103,9 +103,10 @@ fn dock(svg: Option<&str>) {
     use objc2_app_kit::{NSApplication, NSImage};
     use objc2_foundation::NSData;
 
-    /// The drawing's own box, and the Mac's: the icon fills 824 of 1024, see-through around it.
+    /// The drawing's own box, and the Mac's: the icon fills 824 of 1024, see-through around it. Twice the size a Dock
+    /// draws at most, and no more: macOS keeps the pixels, 64 MB of them at 1024 points.
     const BOX: &str = r#"viewBox="0 0 256 256" width="256" height="256""#;
-    const MAC: &str = r#"viewBox="-31.068 -31.068 318.136 318.136" width="1024" height="1024""#;
+    const MAC: &str = r#"viewBox="-31.068 -31.068 318.136 318.136" width="256" height="256""#;
 
     let Some(main) = MainThreadMarker::new() else {
         return;

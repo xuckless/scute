@@ -25,7 +25,7 @@
     },
     "words": {
       "window": "Scute", "folder_label": "Folder", "folder_pick": "Folder for Scute", "cancel": "Cancel", "close": "Close",
-      "installing": "Installing Scute {version}", "installed": "Scute {version} is installed", "open": "Start Scute",
+      "installing": "Installing Scute {version}", "installed": "Scute {version} is installed", "open": "Start Scute", "open_folder": "Open in Scute",
       "failed": "Scute was not installed",
       "remove_title": "Remove Scute {version}", "remove": "Remove", "remove_open": "Scute is open and will close.",
       "remove_settings": "Delete my settings too", "removing": "Removing Scute"

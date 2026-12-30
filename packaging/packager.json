@@ -26,6 +26,8 @@
     "appdataPaths": ["$APPDATA\\scute", "$LOCALAPPDATA\\scute"]
   },
   "wix": {
+    "fragmentPaths": ["packaging/windows/folder-menu.wxs"],
+    "componentRefs": ["FolderMenu"],
     "bannerPath": "packaging/windows/msi-banner.bmp",
     "dialogImagePath": "packaging/windows/msi-dialog.bmp"
   },

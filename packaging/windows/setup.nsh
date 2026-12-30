@@ -14,6 +14,7 @@
 !define WORD_INSTALLING "Installing Scute ${VERSION}"
 !define WORD_INSTALLED "Scute ${VERSION} is installed"
 !define WORD_OPEN "Start Scute"
+!define WORD_OPEN_FOLDER "Open in Scute"
 !define WORD_FAILED "Scute was not installed"
 !define WORD_REMOVE_TITLE "Remove Scute ${VERSION}"
 !define WORD_REMOVE "Remove"

@@ -375,6 +375,13 @@ FunctionEnd
   ${EndIf}
 !macroend
 
+; The right click on a folder, or in one. The dot keeps the quote after a drive's own backslash (C:\) a quote.
+!macro FolderMenu of
+  WriteRegStr HKCU "Software\Classes\${of}\shell\${PRODUCT}" "" "${WORD_OPEN_FOLDER}"
+  WriteRegStr HKCU "Software\Classes\${of}\shell\${PRODUCT}" "Icon" "$\"$INSTDIR\${PROGRAM}$\""
+  WriteRegStr HKCU "Software\Classes\${of}\shell\${PRODUCT}\command" "" "$\"$INSTDIR\${PROGRAM}$\" $\"%V\.$\""
+!macroend
+
 Section
   SetDetailsPrint none
   SetOutPath $INSTDIR
@@ -409,6 +416,9 @@ Section
   WriteRegDWORD HKCU "${UNINSTKEY}" "NoModify" "1"
   WriteRegDWORD HKCU "${UNINSTKEY}" "NoRepair" "1"
   WriteRegDWORD HKCU "${UNINSTKEY}" "EstimatedSize" "{{estimated_size}}"
+
+  !insertmacro FolderMenu "Directory"
+  !insertmacro FolderMenu "Directory\Background"
 
   ; A shortcut starts its program in the folder that is current when it is made.
   SetOutPath $PROFILE
@@ -451,6 +461,8 @@ Section Uninstall
   RMDir "$SMPROGRAMS\${PRODUCT}"
   ; The setups up to 1.1.0 offered one on the desktop.
   Delete "$DESKTOP\${PRODUCT}.lnk"
+  DeleteRegKey HKCU "Software\Classes\Directory\shell\${PRODUCT}"
+  DeleteRegKey HKCU "Software\Classes\Directory\Background\shell\${PRODUCT}"
   DeleteRegKey HKCU "${UNINSTKEY}"
   ${If} $DeleteSettings = 1
     DeleteRegKey HKCU "${PRODUCTKEY}"
