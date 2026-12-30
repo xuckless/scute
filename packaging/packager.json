@@ -36,6 +36,8 @@
     "section": "utils",
     "depends": ["libc6", "libxcb1", "libxkbcommon0", "libxkbcommon-x11-0", "libfontconfig1", "libvulkan1", "libwayland-client0"],
     "files": {
+      "packaging/linux/dolphin.desktop": "usr/share/kio/servicemenus/cc.skink.Scute.desktop",
+      "packaging/linux/nautilus.py": "usr/share/nautilus-python/extensions/scute.py",
       "data/apps/skink.svg": "usr/share/icons/hicolor/scalable/apps/skink.svg",
       "LICENSE": "usr/share/doc/scute/LICENSE",
       "NOTICE": "usr/share/doc/scute/NOTICE",

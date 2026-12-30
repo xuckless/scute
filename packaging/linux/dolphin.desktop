@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Service
+MimeType=inode/directory;
+Actions=openInScute;
+X-KDE-Priority=TopLevel
+
+[Desktop Action openInScute]
+Name=Open in Scute
+Icon=cc.skink.Scute
+Exec=scute %f
