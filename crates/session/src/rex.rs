@@ -10,6 +10,7 @@
 
 //! inside one session (`session.view`) are read by `Link::view` for the app to follow.
 
+use crate::prefer::preferred;
 use crate::wire::{self, Act, Delivery, Event, Next, Route, Seq, Wire};
 use crate::{Answers, Error, IN_CAP, Input, LinkState, OUT_CAP, On, Output, Pane, Tuning};
 use base64::Engine as _;
@@ -38,6 +39,10 @@ const SHELL_FLAVOR: &str = "com.superlogical.terminal.shell";
 pub fn default_socket() -> Option<PathBuf> {
     if cfg!(not(unix)) {
         return None;
+    }
+    let chosen = preferred().server;
+    if !chosen.is_empty() {
+        return Some(socket_path(&chosen));
     }
     if let Ok(s) = std::env::var("REX_SERVER") {
         return Some(socket_path(&s));
@@ -1199,7 +1204,7 @@ async fn setup(
             let made = link
                 .call(
                     "session.create",
-                    json!({"label": name, "initial_windows": [{"layout": shell(fresh)}]}),
+                    json!({"label": name, "initial_windows": [{"layout": shell(link.socket(), fresh)}]}),
                 )
                 .await?;
             text(&made, "session_id")?
@@ -1225,7 +1230,7 @@ async fn setup(
             let made = link
                 .call(
                     "session.new_window",
-                    json!({"session_id": session, "layout": shell(fresh)}),
+                    json!({"session_id": session, "layout": shell(link.socket(), fresh)}),
                 )
                 .await?;
             made["block_ids"]
@@ -1291,19 +1296,28 @@ pub enum New {
 }
 
 impl New {
-    pub(crate) fn layout(&self) -> Value {
+    pub(crate) fn layout(&self, socket: &Path) -> Value {
         match self {
-            New::Shell(cwd) => shell(cwd.as_deref()),
+            New::Shell(cwd) => shell(socket, cwd.as_deref()),
             New::Block(flavor) => json!({"block": {"flavor": flavor}}),
         }
     }
 }
 
-/// A layout of one shell, started in `cwd` (at home when `None`).
-pub(crate) fn shell(cwd: Option<&Path>) -> Value {
-    match cwd {
-        Some(dir) => json!({"block": {"flavor": SHELL_FLAVOR, "options": {"cwd": dir}}}),
-        None => json!({"block": {"flavor": SHELL_FLAVOR}}),
+/// A layout of one shell on the server at `socket`, started in `cwd` (at home when `None`). The chosen shell is asked
+/// of this machine's server only: another's may not have it.
+pub(crate) fn shell(socket: &Path, cwd: Option<&Path>) -> Value {
+    let mut options = serde_json::Map::new();
+    if let Some(dir) = cwd {
+        options.insert("cwd".into(), json!(dir));
+    }
+    let chosen = preferred().shell;
+    if !chosen.is_empty() && default_socket().is_some_and(|s| s == socket) {
+        options.insert("shell".into(), json!(chosen));
+    }
+    match options.is_empty() {
+        true => json!({"block": {"flavor": SHELL_FLAVOR}}),
+        false => json!({"block": {"flavor": SHELL_FLAVOR, "options": options}}),
     }
 }
 

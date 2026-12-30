@@ -138,8 +138,8 @@ function _scute_prompt --on-event fish_prompt
     set -l s $status
     if not set -q _scute_once
         set -g _scute_once 1
-        test "$SCUTE_KIT" = 1; and command -q starship; and starship init fish | source
-        if test "$_scute_prompt_name" != plain
+        test "$SCUTE_KIT" = 1; and test "$_scute_prompt_name" != own; and command -q starship; and starship init fish | source
+        if not contains -- "$_scute_prompt_name" plain own
             # A Starship with no config of the person's own draws agnoster too.
             if set -q STARSHIP_SHELL; and not set -q STARSHIP_CONFIG; and not test -e $HOME/.config/starship.toml
                 set -gx STARSHIP_CONFIG $_scute_shell/starship/agnoster.toml

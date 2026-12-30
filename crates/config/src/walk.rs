@@ -47,6 +47,8 @@ pub struct Meta {
     pub map: bool,
     /// Left out of the pane.
     pub hidden: bool,
+    /// What one item of this list is called, before its number.
+    pub item: Option<String>,
     /// Keys an object may hold but ships without, with the value each starts from when set (the field's shape).
     pub offer: Map<String, Value>,
     /// A number is shown, and typed, this many times its value (an opacity in percent).
@@ -118,6 +120,9 @@ pub enum Part {
     /// The welcome, shown again.
     #[serde(rename = "@welcome")]
     Welcome,
+    /// The licences of what Scute is made of.
+    #[serde(rename = "@licences")]
+    Licences,
     /// The page's own pages.
     #[serde(rename = "@pages")]
     Pages,
@@ -182,6 +187,14 @@ pub struct Words {
     pub open: String,
     pub welcome: String,
     pub again: String,
+    pub licences: String,
+    /// Rex's server on its row: how it is (`{}` sessions, or just the one), and its button.
+    pub running: String,
+    pub session: String,
+    pub stopped: String,
+    pub stopping: String,
+    pub stop: String,
+    pub unstopped: String,
 }
 
 /// A small picture of a terminal: its lines, each in pieces of (colour role, colour role under it, words).
@@ -423,7 +436,7 @@ impl Settings {
             }
             _ => Kind::Text,
         });
-        let offered = meta.offer.clone();
+        let (offered, item) = (meta.offer.clone(), meta.item.clone());
         out.push(Row {
             path: path.to_owned(),
             depth,
@@ -446,16 +459,21 @@ impl Settings {
             _ => Vec::new(),
         };
         for (k, v) in kids {
-            // An item of a list is named by its own `name` or `label` when it has one (a theme, a button of the bar).
-            let named = (["name", "label"].iter())
-                .find_map(|k| v.get(k).and_then(Value::as_str))
-                .filter(|_| kind == Kind::List)
-                .map(str::to_owned);
-            let item = (kind == Kind::List)
-                .then(|| format!("Item {}", k.parse::<usize>().map_or(0, |i| i + 1)));
-            self.walk_into(&join(path, &k), v, depth + 1, named.or(item), out);
+            // A thing is called what it calls itself (a theme, an action); an item of a list without a name, by the
+            // list's word for one and its number.
+            let numbered = (item.as_deref().filter(|_| kind == Kind::List))
+                .map(|word| format!("{word} {}", k.parse::<usize>().map_or(0, |i| i + 1)));
+            let named = own_name(v).map(str::to_owned).or(numbered);
+            self.walk_into(&join(path, &k), v, depth + 1, named, out);
         }
     }
+}
+
+/// What a thing calls itself: its `name`, else its `label`.
+fn own_name(v: &Value) -> Option<&str> {
+    ["name", "label"]
+        .iter()
+        .find_map(|key| v.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()))
 }
 
 /// Whether `path` is `root` or inside it.
@@ -579,6 +597,38 @@ mod tests {
             .iter()
             .flat_map(|(file, text)| s.walk(file, &serde_json::from_str(text).unwrap()))
             .collect()
+    }
+
+    /// Rows with no name or range of their own to give: drawn by a part of their own, or (the bar and its menus)
+    /// named elsewhere.
+    const UNNAMED: &[&str] = &["themes", "ui/keys", "ui/bar", "ui/menu"];
+
+    #[test]
+    fn every_row_has_a_name_and_every_number_a_range() {
+        let s = Settings::parse(DEFAULT_SETTINGS).unwrap();
+        let rows = shipped(&s);
+        let shown = |r: &&Row| !UNNAMED.iter().any(|root| under(&r.path, root));
+        for row in rows.iter().filter(shown) {
+            let (up, key) = row.path.rsplit_once('/').unwrap_or(("", &row.path));
+            let over = rows.iter().find(|r| r.path == up);
+            // A key of the person's own (a host, a command, a drawing) is its name.
+            let theirs = over.is_some_and(|o| o.meta.map);
+            let listed = over.is_some_and(|o| o.meta.item.is_some());
+            assert!(
+                row.meta.name.is_some() || own_name(&row.value).is_some() || listed || theirs,
+                "{}: {key} is shown as it is written",
+                row.path
+            );
+            if row.kind == Kind::Number {
+                let (min, max) = (row.meta.min, row.meta.max);
+                let v = row.value.as_f64().unwrap_or_default();
+                assert!(
+                    min.zip(max).is_some_and(|(min, max)| min <= v && v <= max),
+                    "{}: {v} has no range that holds it ({min:?} to {max:?})",
+                    row.path
+                );
+            }
+        }
     }
 
     #[test]

@@ -637,6 +637,10 @@ pub struct PageUi {
     pub mark: f32,
     pub about: f32,
     pub version: f32,
+    /// A card of more rows than this is made a row at a time, only what is on show.
+    pub long: usize,
+    /// How far beyond the page's edges rows are still made, so the keyboard walks on into them.
+    pub overdraw: f32,
 }
 
 /// The slider (grid): its track narrows to `least` where the row is short of room.
@@ -1253,6 +1257,8 @@ pub struct RexUi {
     /// Whether the terminal colours go to Rex too, so programs that ask see ours (other clients of the session see
     /// them as well).
     pub push_theme: bool,
+    /// Where this machine's Rex listens, as a socket path or a `unix://` address; empty is where it listens by itself.
+    pub server: String,
     /// Other machines' Rex servers, picked in the sessions menu.
     pub hosts: Vec<Host>,
     /// The sessions menu's words.
@@ -2020,6 +2026,8 @@ pub struct ShellKit {
     pub card: KitCard,
     /// What each found thing is called, by its id (`ohMyZsh`, `starship`…).
     pub names: BTreeMap<String, String>,
+    /// The shell new tabs start; empty is the person's own.
+    pub command: String,
     /// The prompt Starship draws: `auto` (the Oh My Zsh theme found, if we have its twin, else `scute`), `scute`
     /// (`prompt` and `palette` below, coloured by the theme) or a preset in `data/shell/starship` (`agnoster`).
     pub preset: String,

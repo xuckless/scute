@@ -110,12 +110,23 @@ fn repaint(cx: &mut App) {
         cx.update_global::<Offers, _>(|o, _| o.found.clear());
     }
     let design = live::design(cx);
+    scute_session::prefer(scute_session::Prefer {
+        shell: design.shell.command.clone(),
+        server: design.ui.rex.server.clone(),
+    });
     let roles = Look::new(design, Screen::PLAIN).roles;
-    if let Some(data) = kit::data_dir()
-        && let Err(e) = kit::repaint(&design.shell, &roles, &data)
-    {
+    let Some(data) = kit::data_dir() else { return };
+    if let Err(e) = kit::repaint(&design.shell, &roles, &data) {
         log::warn!("starship palette: {e}");
     }
+    let shell = design.shell.clone();
+    cx.background_executor()
+        .spawn(async move {
+            if let Err(e) = kit::replugin(&shell, &data) {
+                log::warn!("shell plugins: {e}");
+            }
+        })
+        .detach();
 }
 
 /// The one place the card changes: the new state, then what it asks for, then a redraw.
@@ -398,6 +409,9 @@ pub fn recommendations(
         }
     };
     let facts = facts(&shell, &data, cards);
+    // Set up all has something to do while the kit is not on, or a row still offers to install.
+    let left = kit::state(&data) != kit::State::On
+        || (facts.iter()).any(|(.., act)| matches!(act, Some((_, true, _))));
     let rows = facts
         .into_iter()
         .map(|(id, glyph, name, help, state, act)| {
@@ -455,7 +469,7 @@ pub fn recommendations(
             .child(dismiss("rec-failed-dismiss".into()))
             .into_any_element(),
         ],
-        (Card::Quiet, Cards::Tools(_)) => vec![
+        (Card::Quiet, Cards::Tools(_)) if left => vec![
             line("rec-all".into(), div().into_any_element(), "".into())
                 .child(button(
                     "rec-all-button".into(),
@@ -465,7 +479,7 @@ pub fn recommendations(
                 ))
                 .into_any_element(),
         ],
-        (Card::Quiet, Cards::Agents | Cards::Lines) => Vec::new(),
+        (Card::Quiet, Cards::Tools(_) | Cards::Agents | Cards::Lines) => Vec::new(),
         // A job's news is told once, under the tools.
         (Card::Working(_) | Card::Failed(_), Cards::Lines) => Vec::new(),
     };

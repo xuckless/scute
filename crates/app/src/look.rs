@@ -895,6 +895,7 @@ mod tests {
         "settings.page.mark",
         "settings.page.about",
         "settings.page.version",
+        "settings.page.overdraw",
         "settings.slider.width",
         "settings.slider.least",
         "settings.slider.height",
@@ -1131,6 +1132,7 @@ mod tests {
         // Counts.
         "settings.segment.most",
         "settings.segment.letters",
+        "settings.page.long",
         "tabs.keepClosed",
         "tabs.reopen",
         "bar.stripAt",

@@ -223,11 +223,13 @@ fn watch(source: RexSource, cx: &mut App) {
     .detach();
 }
 
-/// Rex's rows: its name, how it stands and what can be done; then who makes it, or where it is.
+/// Rex's rows: its name, how it stands and what can be done; then who makes it, or where it is. Where it is here, a
+/// caller that knows its `server` says that instead of the version, so Rex is told of once.
 pub fn rows(
     look: &Look,
     (dress, ui): (Dress, &scute_config::RowUi),
     tip: impl Fn(String, &mut App) -> AnyView + Clone + 'static,
+    server: Option<Vec<AnyElement>>,
     cx: &mut App,
 ) -> Vec<AnyElement> {
     let rex = live::design(cx).shell.rex.clone();
@@ -300,11 +302,16 @@ pub fn rows(
         )
     };
     let (help, tip) = (words.help.clone(), tip.clone());
-    let first = row("rex", &words.name, Some(&words.icon))
-        .tooltip(move |_, cx| tip(help.clone(), cx))
-        .child(quiet(said.into()))
-        .children(install.map(|label| press("rex-install", label, true, Event::Install)))
-        .child(open("rex-page", &words.page, rex.page.clone()));
+    let first =
+        row("rex", &words.name, Some(&words.icon)).tooltip(move |_, cx| tip(help.clone(), cx));
+    let server = server.filter(|_| matches!(now, Rex::There(_)));
+    let first = match server {
+        Some(server) => first.children(server),
+        None => first
+            .child(quiet(said.into()))
+            .children(install.map(|label| press("rex-install", label, true, Event::Install)))
+            .child(open("rex-page", &words.page, rex.page.clone())),
+    };
     let second = row("rex-about", "", None);
     let second = match now {
         Rex::There(found) => {

@@ -260,6 +260,9 @@ pub fn omz_theme(zshrc: &str) -> Option<&str> {
         .next_back()
 }
 
+/// The `preset` that leaves the person's prompt alone.
+const OWN: &str = "own";
+
 /// The preset `kit.preset` names; `auto` picks the twin of the Oh My Zsh theme in `zshrc` when there is one.
 pub fn preset(kit: &ShellKit, zshrc: &str) -> Option<&'static str> {
     let name = match kit.preset.as_str() {
@@ -648,7 +651,7 @@ pub fn remove_tool(tool: &Tool, data: &Path) -> std::io::Result<()> {
 }
 
 /// Writes the chosen prompt where the shells read it, and, with a kit, Starship's config again from `roles`: at start,
-/// on install and whenever the design changes. `plain` leaves Starship its own look.
+/// on install and whenever the design changes. `plain` leaves Starship its own look; `own` starts no Starship at all.
 pub fn repaint(kit: &ShellKit, roles: &Roles, data: &Path) -> std::io::Result<()> {
     write_atomic(&data.join(PROMPT_FILE), kit.preset.as_bytes())?;
     let dir = data.join(KIT);
@@ -659,14 +662,42 @@ pub fn repaint(kit: &ShellKit, roles: &Roles, data: &Path) -> std::io::Result<()
         .and_then(|h| std::fs::read_to_string(h.join(".zshrc")).ok())
         .unwrap_or_default();
     let text = preset(kit, &zshrc).map_or_else(|| starship_toml(kit, roles), str::to_owned);
+    // Nushell reads its Starship script by name, so it is put aside under another.
+    let nu = dir.join(NU_AUTOLOAD);
+    let (from, to) = match kit.preset == OWN {
+        true => ("starship.nu", "starship.nu.aside"),
+        false => ("starship.nu.aside", "starship.nu"),
+    };
+    gone(std::fs::rename(nu.join(from), nu.join(to)))?;
     match (
         dir.exists(),
-        their_config(STARSHIP) || kit.preset == "plain",
+        their_config(STARSHIP) || kit.preset == "plain" || kit.preset == OWN,
     ) {
         (false, _) => Ok(()),
         (true, false) => write_atomic(&dir.join(STARSHIP_TOML), text.as_bytes()),
         (true, true) => gone(std::fs::remove_file(dir.join(STARSHIP_TOML))),
     }
+}
+
+/// The plugin switches changed: the list is written again and fetched, where the kit wrote one. A fetch that fails
+/// leaves the old list, so the next change tries again. It runs Sheldon: never call it on a window's thread.
+pub fn replugin(kit: &ShellKit, data: &Path) -> std::io::Result<()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let list = data.join(KIT).join(SHELDON_DIR).join(PLUGINS_TOML);
+    let new = sheldon_toml(kit);
+    let Ok(old) = std::fs::read_to_string(&list) else {
+        return Ok(());
+    };
+    if old == new || their_config(SHELDON) {
+        return Ok(());
+    }
+    write_atomic(&list, new.as_bytes())?;
+    fetch_plugins(kit, data).inspect_err(|_| {
+        let _ = write_atomic(&list, old.as_bytes());
+    })
 }
 
 /// Turns the kit on or off for shells started from now on, keeping what is installed.
