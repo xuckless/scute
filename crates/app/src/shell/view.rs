@@ -357,21 +357,29 @@ impl Scute {
         let tile = self.tab_tile(i, t, cx);
         let tid = t.id;
         let hung = self.tab_menu(tid, cx);
-        let renaming = if let Over::Rename { tab, text } = &self.over
-            && *tab == tid
-        {
-            Some(text.clone())
-        } else {
-            None
+        let label = self.tab_name(t, cx);
+        let field = match &self.over {
+            Over::Rename { tab, field, .. } => (*tab == tid).then_some(field),
+            Over::None
+            | Over::Palette { .. }
+            | Over::Activity { .. }
+            | Over::Sessions { .. }
+            | Over::Commands
+            | Over::Tab(_)
+            | Over::Confirm(_)
+            | Over::Quit(_)
+            | Over::Prompt { .. } => None,
         };
-        let label = renaming.clone().unwrap_or_else(|| self.tab_name(t, cx));
-        let caret = renaming.map(|_| {
+        let naming = field.is_some();
+        let named = if let Some(field) = field {
+            // A press in the name is the field's: it neither goes to the tab nor drags it.
             div()
-                .flex_none()
-                .w(px(ui.palette.caret))
-                .h(g(ui.menu.icon))
-                .bg(hsla(r.accent))
-        });
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down_out(cx.listener(|s, _, window, cx| s.take_name(window, cx)))
+                .child(field.clone())
+        } else {
+            div().truncate().child(label.clone())
+        };
         let moving = self.moving(i, t.id);
         let landed = match &self.drag {
             Some(Drag::Landing { tab, by }) if *tab == tid => Some(by[self.along()]),
@@ -417,29 +425,20 @@ impl Scute {
             .when(on, |d| d.child(self.pill()))
             .child(tile)
             .child(
-                div()
+                named
                     .relative()
-                    // Named in place, the caret follows the words.
-                    .map(|d| {
-                        if caret.is_some() {
-                            d.flex_none()
-                        } else {
-                            d.flex_1()
-                        }
-                    })
+                    .flex_1()
                     .min_w_0()
-                    .truncate()
                     .text_color(hsla(r.ink).opacity(if on { 1. } else { tb.quiet }))
                     .font_weight(if on {
                         FontWeight::MEDIUM
                     } else {
                         FontWeight::NORMAL
-                    })
-                    .child(label),
+                    }),
             )
-            .children(caret)
             .children(hung)
-            .child(self.tab_close(i, tid, cx))
+            // While its name is typed the tab is a text field alone: nothing to close by a slip.
+            .children((!naming).then(|| self.tab_close(i, tid, cx)))
             // Let go, it is drawn as lifted as the copy that carried it, then settles as a hover does.
             .when(landed.is_some(), |d| d.scale(tb.lift))
             .transition(
@@ -772,6 +771,7 @@ impl Scute {
             .size_full()
             .flex()
             .items_center()
+            .text_size(self.look.text())
             .gap(g(bar_ui.gap))
             // The same room at the bar's end as at its start (`chrome::bar_end`).
             .pr(crate::chrome::bar_end(&ui.bar))
@@ -841,6 +841,7 @@ impl Scute {
             .filter(|_| matches!(press, Press::Open(Menu::Commands)))
             .map(|(settings, _)| settings.read(cx).leave().to_owned());
         let open = shown.is_some() || leaves.is_some();
+        let cross = shown.is_some() || (leaves.is_some() && crate::chrome::BAR_CROSS);
         let label = leaves.unwrap_or_else(|| label.to_owned());
         let menu = match (press, shown) {
             (Press::Open(_), Some(m)) => {
@@ -890,7 +891,7 @@ impl Scute {
             // While its menu is open it says what a second press does.
             .child(
                 icon(SharedString::from(
-                    if open { "x" } else { glyph }.to_owned(),
+                    if cross { "x" } else { glyph }.to_owned(),
                 ))
                 .morphs(("bar-glyph", i))
                 .color(hsla(r.ink)),
@@ -1091,6 +1092,7 @@ impl Scute {
         div()
             .id("scute")
             .relative()
+            .text_size(self.look.text())
             .size_full()
             .flex()
             .when(self.side == Side::Right, |d| d.flex_row_reverse())

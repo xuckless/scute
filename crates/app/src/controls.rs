@@ -261,10 +261,8 @@ pub fn toggle(
     Switch::new(id)
         .checked(on)
         .accessibility_label(label)
-        .on_change(move |on, _, window, cx| {
-            cx.stop_propagation();
-            set(on, window, cx)
-        })
+        // The press goes on: stopped here, the switch would never hear the button come up and its knob would stay held.
+        .on_change(move |on, _, window, cx| set(on, window, cx))
         .into_any_element()
 }
 

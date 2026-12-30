@@ -3,6 +3,7 @@
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
+use std::collections::HashMap;
 
 pub const DEFAULT_SETTINGS: &str = include_str!("../../../data/settings.json");
 
@@ -120,6 +121,9 @@ pub enum Part {
     /// The welcome, shown again.
     #[serde(rename = "@welcome")]
     Welcome,
+    /// What came with the last updates, shown again.
+    #[serde(rename = "@news")]
+    News,
     /// The licences of what Scute is made of.
     #[serde(rename = "@licences")]
     Licences,
@@ -186,6 +190,7 @@ pub struct Words {
     pub folder: String,
     pub open: String,
     pub welcome: String,
+    pub news: String,
     pub again: String,
     pub licences: String,
     /// Rex's server on its row: how it is (`{}` sessions, or just the one), and its button.
@@ -195,6 +200,9 @@ pub struct Words {
     pub stopping: String,
     pub stop: String,
     pub unstopped: String,
+    pub starting: String,
+    pub start: String,
+    pub unstarted: String,
 }
 
 /// A small picture of a terminal: its lines, each in pieces of (colour role, colour role under it, words).
@@ -208,6 +216,56 @@ pub struct Pictures {
     pub sample: Picture,
 }
 
+/// What settings.json says of its paths, (pattern, meta) in order. There are a thousand of each and every row asks, so a
+/// pattern with no `*` is found by its path. A key that does not fit `Meta` is named and left out; the rest of its
+/// pattern, and every other pattern, still count.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(from = "Vec<(String, Value)>")]
+pub struct Patterns {
+    metas: Vec<Value>,
+    /// Which of `metas` a path with a pattern of its own has.
+    exact: HashMap<String, Vec<usize>>,
+    /// The patterns with a `*`, and which of `metas` each has.
+    any: Vec<(String, usize)>,
+}
+
+impl From<Vec<(String, Value)>> for Patterns {
+    fn from(paths: Vec<(String, Value)>) -> Patterns {
+        let mut out = Patterns::default();
+        for (i, (pattern, meta)) in paths.into_iter().enumerate() {
+            let keys = match meta {
+                Value::Object(keys) => keys,
+                _ => Map::new(),
+            };
+            let fits = keys.into_iter().filter(|(k, v)| {
+                let one = Value::Object(Map::from_iter([(k.clone(), v.clone())]));
+                serde_json::from_value::<Meta>(one)
+                    .inspect_err(|e| log::warn!("settings.json {pattern} {k}: {e}"))
+                    .is_ok()
+            });
+            out.metas.push(Value::Object(fits.collect()));
+            match pattern.split('/').any(|part| part == "*") {
+                true => out.any.push((pattern, i)),
+                false => out.exact.entry(pattern).or_default().push(i),
+            }
+        }
+        out
+    }
+}
+
+impl Patterns {
+    /// What is said of `path`, in the file's order.
+    fn of(&self, path: &str) -> Vec<&Value> {
+        let any = (self.any.iter()).filter(|(pattern, _)| matches(pattern, path));
+        let mut at: Vec<usize> = (self.exact.get(path).into_iter().flatten())
+            .chain(any.map(|(_, i)| i))
+            .copied()
+            .collect();
+        at.sort_unstable();
+        at.into_iter().map(|i| &self.metas[i]).collect()
+    }
+}
+
 /// `settings.json`.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -217,7 +275,7 @@ pub struct Settings {
     pub words: Words,
     pub pictures: Pictures,
     /// (pattern, meta), merged in order: a later match wins field by field.
-    pub paths: Vec<(String, Value)>,
+    pub paths: Patterns,
     /// Shortcut groups, in order: (name, the actions in it). An action in none goes under `general`.
     pub groups: Vec<(String, Vec<String>)>,
     pub general: String,
@@ -241,10 +299,59 @@ pub struct Welcome {
     /// What Next says on the last step.
     pub done: String,
     pub steps: Vec<Step>,
+    /// What Next says on the last step of the news.
+    pub read: String,
+    /// What came with each update, newest first. A person who had Scute before is shown what is newer than what they
+    /// saw last; a new one gets the welcome, and has then seen it all.
+    pub news: Vec<News>,
+}
+
+/// What came with an update: the steps that tell of it. `id` is kept in the person's state once they have seen it, so
+/// it never changes.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct News {
+    pub id: String,
+    pub steps: Vec<Step>,
+}
+
+/// The steps the welcome's panel goes through, and what its last button says.
+#[derive(Clone, Debug, Default)]
+pub struct Tour {
+    pub done: String,
+    pub steps: Vec<Step>,
 }
 
 impl Welcome {
-    /// The steps' ids in order: the welcome moves by id, never by place.
+    /// Everything, for a new person.
+    pub fn whole(&self) -> Tour {
+        Tour {
+            done: self.done.clone(),
+            steps: self.steps.clone(),
+        }
+    }
+
+    /// What is newer than the news `seen`; all of it for one that isn't there (an older Scute kept none).
+    pub fn since(&self, seen: &str) -> Tour {
+        let mut steps: Vec<Step> = Vec::new();
+        for step in (self.news.iter().take_while(|n| n.id != seen)).flat_map(|n| &n.steps) {
+            if !steps.iter().any(|s| s.id == step.id) {
+                steps.push(step.clone());
+            }
+        }
+        Tour {
+            done: self.read.clone(),
+            steps,
+        }
+    }
+
+    /// The newest news: what a person has seen once a window opened.
+    pub fn newest(&self) -> &str {
+        self.news.first().map_or("", |n| &n.id)
+    }
+}
+
+impl Tour {
+    /// The steps' ids in order: the panel moves by id, never by place.
     pub fn ids(&self) -> Vec<String> {
         self.steps.iter().map(|s| s.id.clone()).collect()
     }
@@ -260,8 +367,28 @@ pub struct Step {
     pub title: String,
     /// One plain line under the title.
     pub about: String,
+    #[serde(default)]
+    pub when: When,
     #[serde(flatten)]
     pub body: Body,
+}
+
+/// Whom a step is for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum When {
+    #[default]
+    Always,
+    /// Only where there is no Rex yet.
+    NoRex,
+}
+
+/// One thing that is new, in plain words.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Note {
+    pub icon: String,
+    pub name: String,
+    pub text: String,
 }
 
 /// What a step shows under its title, with what that needs.
@@ -272,6 +399,10 @@ pub enum Body {
     Hello,
     /// The themes as pictures, then these settings' rows.
     Looks { rows: Vec<String> },
+    /// These settings' rows alone.
+    Rows { rows: Vec<String> },
+    /// What is new, line by line.
+    Notes { notes: Vec<Note> },
     /// These Recommendations, by tool name.
     Tools { tools: Vec<String> },
     /// Rex's rows: get it, or how it is.
@@ -319,25 +450,11 @@ impl Settings {
         serde_json::from_str(text)
     }
 
-    /// What the patterns say about `path`. A key that does not fit `Meta` is named and left out; the rest of its
-    /// pattern, and every other pattern, still count.
+    /// What the patterns say about `path`.
     pub fn meta(&self, path: &str) -> Meta {
-        let mut out = Value::Object(Map::new());
-        for (pattern, meta) in self.paths.iter().filter(|(p, _)| matches(p, path)) {
-            let Value::Object(keys) = meta else { continue };
-            let fits = keys.iter().filter(|(k, v)| {
-                let one = Value::Object(Map::from_iter([((*k).clone(), (*v).clone())]));
-                let fit = serde_json::from_value::<Meta>(one);
-                if let Err(e) = &fit {
-                    log::warn!("settings.json {pattern} {k}: {e}");
-                }
-                fit.is_ok()
-            });
-            out = crate::store::merge(
-                &out,
-                &Value::Object(fits.map(|(k, v)| (k.clone(), v.clone())).collect()),
-            );
-        }
+        let out = (self.paths.of(path).into_iter()).fold(Value::Object(Map::new()), |out, meta| {
+            crate::store::merge(&out, meta)
+        });
         serde_json::from_value(out).unwrap_or_default()
     }
 
@@ -799,7 +916,8 @@ mod tests {
             paths: vec![
                 ("a/*".into(), serde_json::json!({"min": "low", "help": "x"})),
                 ("a/b".into(), serde_json::json!({"name": "Bee", "max": 5})),
-            ],
+            ]
+            .into(),
             ..Settings::default()
         };
         let m = s.meta("a/b");

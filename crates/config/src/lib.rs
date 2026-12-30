@@ -272,15 +272,65 @@ const ROLE_NAMES: &[(&str, fn(&Roles) -> Rgb)] = &[
     ("cyan", |r| r.cyan),
 ];
 
+/// The least way (Oklab) between two blocks of the prompt: closer ones read as one.
+const APART: f64 = 0.07;
+
 impl Roles {
-    /// The role a data file names; the ink for a name we don't know.
+    /// The role a data file names, or a block of the prompt (`BLOCKS`); the ink for a name we don't know.
     pub fn named(&self, name: &str) -> Rgb {
+        if let Some(i) = BLOCKS.iter().position(|b| *b == name) {
+            return self.programs()[self.blocks()[i] - 1];
+        }
         ROLE_NAMES
             .iter()
             .find(|(n, _)| *n == name)
             .map_or(self.ink, |(_, f)| f(self))
     }
+
+    /// ANSI colours 1 to 6 in order.
+    fn programs(&self) -> [Rgb; 6] {
+        [
+            self.red,
+            self.green,
+            self.yellow,
+            self.blue,
+            self.magenta,
+            self.cyan,
+        ]
+    }
+
+    /// The prompt's blocks (`BLOCKS`) as ANSI colours (1..=6), so each theme has a prompt of its own: the folder is the
+    /// colour nearest the accent; a clean branch is green and a changed one yellow, unless that is too near a block
+    /// already coloured.
+    pub fn blocks(&self) -> [usize; 3] {
+        let all = self.programs().map(to_lab);
+        let far = |a: V3, b: V3| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt();
+        let accent = to_lab(self.accent);
+        let near = |i: &usize| far(all[i - 1], accent);
+        let folder = (1..=6)
+            .min_by(|a, b| near(a).total_cmp(&near(b)))
+            .unwrap_or(BLUE);
+        let pick = |wish: [usize; 4], taken: &[usize]| {
+            let apart = |i: &usize| taken.iter().all(|t| far(all[i - 1], all[t - 1]) >= APART);
+            let free = |i: &usize| !taken.contains(i);
+            (wish.iter().copied().find(apart))
+                .or_else(|| wish.iter().copied().find(free))
+                .unwrap_or(wish[0])
+        };
+        let clean = pick([GREEN, CYAN, BLUE, MAGENTA], &[folder]);
+        let changed = pick([YELLOW, MAGENTA, RED, CYAN], &[folder, clean]);
+        [folder, clean, changed]
+    }
 }
+
+/// The prompt's blocks, as `pictures` in settings.json names them: the folder, a clean branch, a changed one.
+const BLOCKS: [&str; 3] = ["folder", "clean", "changed"];
+const RED: usize = 1;
+const GREEN: usize = 2;
+const YELLOW: usize = 3;
+const BLUE: usize = 4;
+const MAGENTA: usize = 5;
+const CYAN: usize = 6;
 
 /// How nine colours become every role (`Theme::roles`): WCAG contrast targets, and how far each surface steps from
 /// the ground toward the ink. A pair is (light theme, dark theme).
@@ -1243,7 +1293,7 @@ pub struct Splits {
     pub least: f32,
 }
 
-/// The short word that something happened ("Copied"), in a corner of the window.
+/// The short word that something happened ("Copied"), at the window's edge.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToastUi {
@@ -1258,13 +1308,15 @@ pub struct ToastUi {
     pub words: std::collections::BTreeMap<String, String>,
 }
 
-/// A corner of the window.
+/// Where along the window's edge: a corner, or the middle of its top or bottom.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Corner {
     TopLeft,
+    Top,
     TopRight,
     BottomLeft,
+    Bottom,
     BottomRight,
 }
 
@@ -1717,6 +1769,9 @@ pub struct Type {
     pub text: String,
     /// The rounded voice of `text`, for what you press (tabs, buttons), as Wubble does.
     pub round: String,
+    /// The chrome's own size, whatever the terminal's is: larger terminal text makes no larger menus.
+    pub chrome: f32,
+    /// The terminal's.
     pub size: f32,
     pub row: f32,
     /// Weight of plain grid text, 100 to 900 (400 regular, 500 medium).
@@ -2156,6 +2211,8 @@ pub struct RexKit {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RexSetupWords {
     pub name: String,
+    /// The row's name where there is none yet: what Install fetches.
+    pub server: String,
     pub icon: String,
     pub help: String,
     pub looking: String,
@@ -2172,6 +2229,10 @@ pub struct RexSetupWords {
     pub terms: String,
     pub at: String,
     pub folder: String,
+    pub ours: String,
+    pub remove: String,
+    pub removing: String,
+    pub kept: String,
 }
 
 /// What a fetched Rex file is for.
@@ -2180,8 +2241,11 @@ pub struct RexSetupWords {
 pub enum RexHow {
     /// A shell script we run.
     Script,
-    /// An installer or disk image the system opens, for the person to finish.
+    /// An installer the system opens, for the person to finish.
     Open,
+    /// The address is a release list: the file it names is checked against its sha256 and unpacked into
+    /// `~/.local/bin`.
+    Archive,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2189,11 +2253,17 @@ pub struct RexSource {
     /// HTTPS only; plain HTTP is taken from this computer alone.
     pub url: String,
     pub how: RexHow,
+    /// The script's arguments.
     pub args: Vec<String>,
+    /// The release list's name for the archive.
+    pub file: String,
     /// What to do in the window that opened.
     pub then: String,
-    /// Apps that are Rex too, where no `rex` program is found.
-    pub apps: Vec<String>,
+    /// Where `rex` is when it is not on the PATH: inside Rex's app, or where an installer puts it.
+    pub places: Vec<String>,
+    /// `rex`'s own commands that start the server by itself and stop doing so, run where it has them.
+    pub boot: Vec<String>,
+    pub unboot: Vec<String>,
 }
 
 /// Recommendations' row for agents: what it's called, its icon and hover help, and what it says set up or not.

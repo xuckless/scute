@@ -106,12 +106,17 @@ function _scute_agnoster
     set_color normal
     set_color -b black
     echo -n @(prompt_hostname)' '
-    set_color -b blue black
+    # The blocks (folder, clean branch, changed branch) take the theme's colours, which the app keeps in a file.
+    set -l blocks 4 2 3
+    test -r $_scute_shell/colours; and read -l -d ' ' -a blocks <$_scute_shell/colours
+    set -l ansi red green yellow blue magenta cyan
+    set -l folder $ansi[$blocks[1]]
+    set_color -b $folder black
     echo -n ' '(string replace -r '^'(string escape --style=regex -- $HOME)'(?=$|/)' '~' -- $PWD)' '
     if test -n "$ref"
-        set -l colour green
-        test -n "$dirty"; and set colour yellow
-        set_color -b $colour blue
+        set -l colour $ansi[$blocks[2]]
+        test -n "$dirty"; and set colour $ansi[$blocks[3]]
+        set_color -b $colour $folder
         echo -n 
         set_color black
         echo -n " $ref "
@@ -120,7 +125,7 @@ function _scute_agnoster
         echo -n 
     else
         set_color normal
-        set_color blue
+        set_color $folder
         echo -n 
     end
     set_color normal

@@ -209,7 +209,13 @@ impl Settings {
             .corner_shape(CornerShape::Continuous)
             .bg(hsla(look.roles.well))
             .child(icon("search").color(hsla(look.roles.ink3)))
-            .child(div().flex_1().min_w_0().child(self.search.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(look.text())
+                    .child(self.search.clone()),
+            )
     }
 }
 

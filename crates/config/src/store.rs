@@ -177,6 +177,22 @@ pub fn program(name: &str) -> Option<PathBuf> {
         })
 }
 
+/// The `rex` program, else the first of `places` that is there: where Rex's app or installer keeps it, which the
+/// app's PATH doesn't have. A place may start with a variable (`$ProgramFiles/…`).
+pub fn rex_program(places: &[String]) -> Option<PathBuf> {
+    program("rex").or_else(|| {
+        places
+            .iter()
+            .filter_map(|p| match p.strip_prefix('$') {
+                Some(p) => p
+                    .split_once('/')
+                    .and_then(|(v, rest)| Some(var(v)?.join(rest))),
+                None => Some(PathBuf::from(p)),
+            })
+            .find(|p| p.is_file())
+    })
+}
+
 /// The person's home folder: `$HOME`, or `%USERPROFILE%` on Windows.
 pub fn home_dir() -> Option<PathBuf> {
     var(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
@@ -270,6 +286,12 @@ pub const KIT_ENV: [(&str, &str); 3] = [
 
 /// The chosen prompt (`shell.json` `preset`) under `data_dir()`: the app writes it, the shells read it.
 pub const PROMPT_FILE: &str = "shell/prompt";
+
+/// The colours of the prompt's blocks (`Roles::blocks`) beside it, read by the shells before each prompt.
+pub const COLOURS_FILE: &str = "shell/colours";
+
+/// The Starship preset a Starship with no config is pointed at, in the same colours.
+pub const AGNOSTER_FILE: &str = "shell/starship/agnoster.toml";
 
 /// `$XDG_STATE_HOME/scute`, `~/.local/state/scute`, or `%LOCALAPPDATA%\scute`.
 pub fn state_dir() -> Option<PathBuf> {

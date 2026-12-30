@@ -6,8 +6,8 @@ use super::mode::{Event, Mode};
 use super::rail::{Rail, rail};
 use super::row::{Tip, tool};
 use super::values::{Known, Walked};
-use super::view::{Go, View};
-use super::{SHORTCUTS, Settings, toggle};
+use super::view::{Go, Open, View};
+use super::{SHORTCUTS, Settings, SettingsEvent, toggle};
 use crate::card::Cards;
 use crate::controls::{self, Act, Dress, act, reach};
 use crate::live;
@@ -307,8 +307,20 @@ impl Settings {
             .min_w_0()
             .min_h_0()
             .flex()
-            .child(column);
+            .child(column)
+            .children((!crate::chrome::BAR_CROSS).then(|| self.corner(cx)));
         vec![rail.into_any_element(), beside.into_any_element()]
+    }
+
+    /// The cross in the page's corner, where the bar has none (`chrome::BAR_CROSS`).
+    fn corner(&self, cx: &mut Context<Self>) -> Div {
+        let (look, me) = (&self.look, cx.entity().downgrade());
+        let inset = look.g(look.ui.settings.rail.pad[0]);
+        let label = self.meta.words.close.clone();
+        let close = tool("close-settings".into(), look, "x", label, move |_, cx| {
+            let _ = me.update(cx, |_, cx| cx.emit(SettingsEvent::Close));
+        });
+        div().absolute().top(inset).right(inset).child(close)
     }
 
     /// The field the settings are pasted in, while one is open.
@@ -567,7 +579,12 @@ impl Settings {
             Part::Welcome => vec![self.said(
                 &said.welcome,
                 &said.again,
-                cx.listener(|s, _, _, cx| s.turn(Go::Begin, cx)),
+                cx.listener(|s, _, _, cx| s.open(Open::Welcome, cx)),
+            )],
+            Part::News => vec![self.said(
+                &said.news,
+                &said.again,
+                cx.listener(|s, _, _, cx| s.open(Open::News(""), cx)),
             )],
             Part::Folder => vec![self.said(&said.folder, &said.open, |_, _, cx| {
                 Settings::open_folder(cx)

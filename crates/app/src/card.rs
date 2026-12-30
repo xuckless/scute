@@ -13,14 +13,18 @@ use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
     AnyElement, AnyView, App, BorrowAppContext as _, CornerShape, Div, Global, InteractiveElement,
     IntoElement, ObjectFit, ParentElement, SharedString, Stateful, StatefulInteractiveElement,
-    Styled, StyledImage as _, div, img,
+    Styled, StyledImage as _, Task, div, img,
 };
 use parallax::icons::icon;
-use scute_config::{RowUi, ShellKit};
+use scute_config::{Roles, RowUi, ShellKit};
 use scute_kit::dotfile::{self, Line, Startup};
 use scute_kit::{self as kit, Answer};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// How long the design rests before the shells' files are written from it.
+const PAINT_AFTER: Duration = Duration::from_millis(300);
 
 /// What the row is doing; one for the whole app. Every change goes through `Card::next`.
 #[derive(Clone, Debug, PartialEq)]
@@ -91,6 +95,8 @@ impl Card {
 pub struct Offers {
     card: Card,
     found: HashMap<String, Option<SharedString>>,
+    /// The shells' files, about to be written after a change of the design.
+    _paint: Task<()>,
 }
 impl Global for Offers {}
 
@@ -99,34 +105,53 @@ pub fn follow(cx: &mut App) {
     cx.set_global(Offers {
         card: Card::Quiet,
         found: HashMap::new(),
+        _paint: Task::ready(()),
     });
     cx.observe_global::<Live>(repaint).detach();
+    // The first shell reads what this writes, so it is there before any window is.
+    if let Some((shell, roles, data)) = painted(cx) {
+        paint(&shell, &roles, &data)
+    }
     repaint(cx);
 }
 
 /// The design changed: the palette follows, and what each host was offered is worked out again.
+/// A slider held changes it many times a second, so the files are written once it rests, off the window's thread.
 fn repaint(cx: &mut App) {
-    if cx.has_global::<Offers>() {
-        cx.update_global::<Offers, _>(|o, _| o.found.clear());
-    }
+    let Some((shell, roles, data)) = painted(cx) else {
+        return;
+    };
+    let rest = cx.background_executor().timer(PAINT_AFTER);
+    let task = cx.background_executor().spawn(async move {
+        rest.await;
+        paint(&shell, &roles, &data);
+        if let Err(e) = kit::replugin(&shell, &data) {
+            log::warn!("shell plugins: {e}");
+        }
+    });
+    cx.update_global::<Offers, _>(|o, _| {
+        o.found.clear();
+        o._paint = task
+    });
+}
+
+/// Tells the sessions which shell and server the design prefers, and says what the shells' files are written from.
+fn painted(cx: &App) -> Option<(ShellKit, Roles, PathBuf)> {
     let design = live::design(cx);
     scute_session::prefer(scute_session::Prefer {
         shell: design.shell.command.clone(),
         server: design.ui.rex.server.clone(),
+        places: kit::rex::source(&design.shell.rex).map_or_else(Vec::new, |s| s.places.clone()),
     });
     let roles = Look::new(design, Screen::PLAIN).roles;
-    let Some(data) = kit::data_dir() else { return };
-    if let Err(e) = kit::repaint(&design.shell, &roles, &data) {
+    let data = kit::data_dir()?;
+    Some((design.shell.clone(), roles, data))
+}
+
+fn paint(shell: &ShellKit, roles: &Roles, data: &Path) {
+    if let Err(e) = kit::repaint(shell, roles, data) {
         log::warn!("starship palette: {e}");
     }
-    let shell = design.shell.clone();
-    cx.background_executor()
-        .spawn(async move {
-            if let Err(e) = kit::replugin(&shell, &data) {
-                log::warn!("shell plugins: {e}");
-            }
-        })
-        .detach();
 }
 
 /// The one place the card changes: the new state, then what it asks for, then a redraw.

@@ -684,11 +684,13 @@ impl Render for Field {
                     .px(g(2.))
                     .rounded(g(2.))
                     .corner_shape(CornerShape::Continuous)
-                    .bg(hsla(r.well)),
-                Ground::Bare | Ground::Middle => d,
+                    .bg(hsla(r.well))
+                    .font_family(SharedString::from(look.ui.kind.text.clone()))
+                    .text_size(look.text()),
+                Ground::Middle => d.text_size(look.text()),
+                // In the type and size of what holds it.
+                Ground::Bare => d,
             })
-            .font_family(SharedString::from(look.ui.kind.text.clone()))
-            .text_size(look.text())
             .text_color(hsla(r.ink))
             .cursor(CursorStyle::IBeam)
             .on_key_down(cx.listener(Self::key))

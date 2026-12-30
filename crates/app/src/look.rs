@@ -139,7 +139,7 @@ pub fn sized(ui: &Ui, screen: Screen) -> Sizing {
     Sizing {
         ui: out,
         grow,
-        text: snap(ui.kind.size, k, screen.scale),
+        text: snap(ui.kind.chrome, k, screen.scale),
     }
 }
 
@@ -601,10 +601,12 @@ impl Look {
         let (rest, on) = (hsla(r.ground), hsla(r.on_accent));
         let track = hsla(r.ink).opacity(self.ui.settings.switch.rest);
         let worn = hsla(r.accent);
+        let knob = self.g(self.ui.settings.switch.knob);
         styles.switch = StyleSheet::default()
             .part(TogglePart::Indicator, |s| s.bg(track).border_color(none))
             .part_state(TogglePart::Indicator, State::Checked, |s| s.bg(worn))
-            .part(TogglePart::Thumb, |s| s.bg(rest))
+            // One size, held or not: Parallax's held knob grows past its track.
+            .part(TogglePart::Thumb, |s| s.bg(rest).size(knob).m_0())
             .part_state(TogglePart::Thumb, State::Checked, |s| s.bg(on));
     }
 }
@@ -874,6 +876,8 @@ mod tests {
         "toast.margin",
         // A time.
         "toast.ms",
+        // Snapped to device pixels on its own (`Sizing::text`).
+        "type.chrome",
         "tabs.height",
         "tabs.sideHeight",
         "tabs.maxWidth",

@@ -37,14 +37,17 @@ use crate::live::{self, Live};
 use crate::look::{Lie, Look, Room, Screen, room};
 use parallax::gpui::{
     AnyWindowHandle, AppContext as _, Context, Entity, EventEmitter, FocusHandle, KeyDownEvent,
-    ListState, ScrollHandle, SharedString, Subscription, UniformListScrollHandle, Window, point,
-    px,
+    ListState, ScrollHandle, SharedString, Subscription, Task, UniformListScrollHandle, Window,
+    point, px,
 };
-use scute_config::walk::{Body, DEFAULT_SETTINGS, Item, Kind, Part, Settings as Meta, under};
+use scute_config::walk::{
+    Body, DEFAULT_SETTINGS, Item, Kind, Part, Settings as Meta, Tour, When, under,
+};
 use scute_config::{Platform, RowUi};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::LazyLock;
 
 /// What the pane tells the window.
 pub enum SettingsEvent {
@@ -59,14 +62,18 @@ struct Typing {
 
 pub struct Settings {
     pub focus: FocusHandle,
-    meta: Meta,
+    meta: &'static Meta,
+    /// The steps the welcome goes through: all of them, or the news.
+    tour: Tour,
     look: Look,
     view: View,
     search: Entity<Field>,
     mode: Mode,
     /// Why a row's last change was refused, or what it costs; quiet, on the row.
     notes: HashMap<String, String>,
+    /// The system's fonts, once it has named them.
     fonts: Vec<String>,
+    _fonts: Task<()>,
     /// Every row and theme as they are now; none after a change, until the next draw walks them again.
     walked: Option<Rc<Walked>>,
     /// The pages whose Advanced fold is open, by id.
@@ -107,23 +114,58 @@ pub(crate) const CONTEXT: &str = "Settings";
 /// Where the shortcuts are.
 pub const SHORTCUTS: &str = "ui/keys";
 
-impl Settings {
-    pub fn new(open: Open, look: Look, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut meta = Meta::parse(DEFAULT_SETTINGS).unwrap_or_else(|e| {
+/// `settings.json`, read once: it is a thousand rows, and ships inside the program.
+pub fn meta() -> &'static Meta {
+    static META: LazyLock<Meta> = LazyLock::new(|| {
+        Meta::parse(DEFAULT_SETTINGS).unwrap_or_else(|e| {
             log::warn!("settings.json: {e}");
             Meta::default()
-        });
-        // A step for what this system hasn't got would be an empty one.
-        (meta.welcome.steps).retain(|s| crate::permission::HERE || s.body != Body::Permission);
+        })
+    });
+    &META
+}
+
+/// The steps that tell what is newer than the news `seen`.
+pub fn news(seen: &str) -> Tour {
+    here(
+        meta().welcome.since(seen),
+        scute_session::rex_installed(),
+        crate::permission::HERE,
+    )
+}
+
+/// `tour` without the steps that have nothing to say on this computer: `rex` when it is installed, `asks` when the
+/// system asks before programs reach files.
+pub(crate) fn here(mut tour: Tour, rex: bool, asks: bool) -> Tour {
+    tour.steps.retain(|s| {
+        let for_them = match s.when {
+            When::Always => true,
+            When::NoRex => !rex,
+        };
+        for_them && (asks || s.body != Body::Permission)
+    });
+    tour
+}
+
+impl Settings {
+    pub fn new(open: Open, look: Look, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let meta = meta();
         crate::permission::look(cx);
         let search = cx.new(|cx| {
             let mut field = Field::new("", &meta.words.search, look.clone(), cx);
             field.ground = field::Ground::Bare;
             field
         });
-        let mut fonts = window.text_system().all_font_names();
-        fonts.sort();
-        fonts.dedup();
+        // The system takes a tenth of a second to name its fonts, so the page never waits for them.
+        let system = cx.text_system().clone();
+        let named = (cx.background_executor()).spawn(async move { system.all_font_names() });
+        let fonts = cx.spawn(async move |me, cx| {
+            let fonts = named.await;
+            let _ = me.update(cx, |s: &mut Settings, cx| {
+                s.fonts = fonts;
+                cx.notify()
+            });
+        });
         let focus = cx.focus_handle();
         let subs = [
             cx.subscribe(&search, |s, f, ev: &FieldEvent, cx| match ev {
@@ -164,11 +206,13 @@ impl Settings {
             focus,
             view,
             meta,
+            tour: Tour::default(),
             look,
             search,
             mode: Mode::Idle,
             notes: HashMap::new(),
-            fonts,
+            fonts: Vec::new(),
+            _fonts: fonts,
             walked: None,
             unfolded: HashSet::new(),
             scroll: ScrollHandle::new(),
@@ -255,12 +299,23 @@ impl Settings {
     pub fn shows(&self, open: Open) -> bool {
         match open {
             Open::Page(at) => self.view.shows(Open::Page(&self.page_of(at))),
-            Open::Any | Open::Welcome => self.view.shows(open),
+            Open::Any | Open::Welcome | Open::News(_) => self.view.shows(open),
         }
     }
 
     /// Shows what `open` asks for.
     pub fn open(&mut self, open: Open, cx: &mut Context<Self>) {
+        match open {
+            Open::Welcome => {
+                self.tour = here(
+                    meta().welcome.whole(),
+                    scute_session::rex_installed(),
+                    crate::permission::HERE,
+                )
+            }
+            Open::News(seen) => self.tour = news(seen),
+            Open::Any | Open::Page(_) => {}
+        }
         if let Some(go) = open.go() {
             self.turn(go, cx)
         }
@@ -280,7 +335,7 @@ impl Settings {
             Go::Show(at) => Go::Show(self.page_of(&at)),
             Go::Type(_) | Go::Find(_) | Go::Begin | Go::Next | Go::Back | Go::Step(_) => go,
         };
-        let view = match self.view.clone().next(go, &self.meta.welcome.ids()) {
+        let view = match self.view.clone().next(go, &self.tour.ids()) {
             Turn::To(view) => view,
             Turn::Close => return cx.emit(SettingsEvent::Close),
         };

@@ -22,7 +22,7 @@ use parallax::widgets::{
     Button, ButtonPart, ButtonVariant, ControlSize, SegmentItem, SegmentedControl, SegmentedPart,
     State,
 };
-use scute_config::walk::{Body, Step};
+use scute_config::walk::{Body, Note, Step};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -50,7 +50,7 @@ impl Settings {
         let g = |n: f32| look.g(n);
         let least = [ui.share, f32::from(g(ui.most)), f32::from(g(ui.least))];
         let Size { width, height } = size(window, least).map(px);
-        let body = (self.meta.welcome.steps.iter())
+        let body = (self.tour.steps.iter())
             .find(|s| s.id == *id)
             .map(|step| self.shown(step, shape, walked, tip, cx));
         let panel = div()
@@ -101,8 +101,8 @@ impl Settings {
     /// The steps by name, or by icon where names have no room; the lens slides to the one on show.
     fn steps(&self, id: &str, shape: Rail, cx: &mut Context<Self>) -> impl IntoElement {
         let (look, me) = (&self.look, cx.entity().downgrade());
-        let steps = &self.meta.welcome.steps;
-        let ids = self.meta.welcome.ids();
+        let steps = &self.tour.steps;
+        let ids = self.tour.ids();
         let ui = &look.ui.settings.welcome;
         let (text, ink, thumb) = (look.text(), hsla(look.roles.ink), look.raised());
         // Parallel to the panel's own corner, as far in as the steps are.
@@ -144,8 +144,9 @@ impl Settings {
     fn foot(&self, id: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let (look, w) = (&self.look, &self.meta.welcome);
         let ui = &look.ui.settings;
-        let first = w.steps.first().is_some_and(|s| s.id == *id);
-        let last = w.steps.last().is_some_and(|s| s.id == *id);
+        let steps = &self.tour.steps;
+        let first = steps.first().is_some_and(|s| s.id == *id);
+        let last = steps.last().is_some_and(|s| s.id == *id);
         let text = look.text();
         let press = |id: &'static str, label: &str, variant| {
             Button::new(id)
@@ -156,7 +157,7 @@ impl Settings {
                     s.text_size(text).font_weight(FontWeight::NORMAL)
                 })
         };
-        let next = if last { &w.done } else { &w.next };
+        let next = if last { &self.tour.done } else { &w.next };
         let words = cx.theme().size.control(ControlSize::Large).padding_x;
         div()
             .flex_none()
@@ -197,8 +198,8 @@ impl Settings {
     ) -> AnyElement {
         let look = &self.look;
         let g = |n: f32| look.g(n);
-        let (ui, motion) = (&look.ui.settings.welcome, &look.ui.motion);
-        let [a, b, c, d] = motion.out;
+        let (ui, moves) = (&look.ui.settings.welcome, &look.moves);
+        let [a, b, c, d] = moves.ease;
         let words = div()
             .flex_none()
             .line_height(g(look.ui.settings.line))
@@ -236,9 +237,53 @@ impl Settings {
             .child(held)
             .animate(SharedString::from(format!("step {}", step.id)))
             .fade_in()
-            .duration(Duration::from_millis(motion.arrive as u64))
+            .duration(Duration::from_millis(moves.pop as u64))
             .curve(Cubic::new(a, b, c, d))
             .move_y(g(ui.rise), px(0.))
+            .into_any_element()
+    }
+
+    /// The rows of the settings at `paths`.
+    fn rows_at(
+        &self,
+        paths: &[String],
+        walked: &Rc<Walked>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        (paths.iter())
+            .filter_map(|path| walked.rows.iter().find(|k| k.row.path == *path))
+            .map(|k| self.row(&k.row, &k.now, k.shipped.as_ref(), 0, None, cx))
+            .collect()
+    }
+
+    /// One thing that is new: its name, and what it means under it.
+    fn told(&self, note: &Note) -> AnyElement {
+        let (look, ui) = (&self.look, &self.look.ui.settings);
+        let glyph = icon(SharedString::from(note.icon.clone())).color(hsla(look.roles.accent));
+        div()
+            .flex()
+            .gap(look.g(ui.welcome_row.gap))
+            .px(look.g(ui.welcome_row.pad))
+            .py(look.g(ui.welcome.gap / 2.))
+            .child(
+                div()
+                    .flex_none()
+                    .h(look.g(ui.line))
+                    .flex()
+                    .items_center()
+                    .child(glyph),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .line_height(look.g(ui.line))
+                    .child(note.name.clone())
+                    .child(
+                        div()
+                            .text_color(hsla(look.roles.ink2))
+                            .child(note.text.clone()),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -278,13 +323,10 @@ impl Settings {
                     .flex_col()
                     .child(self.theme_list(walked, cx))
                     .into_any_element(),
-                card(
-                    rows.iter()
-                        .filter_map(|path| walked.rows.iter().find(|k| k.row.path == *path))
-                        .map(|k| self.row(&k.row, &k.now, k.shipped.as_ref(), 0, None, cx))
-                        .collect(),
-                ),
+                card(self.rows_at(rows, walked, cx)),
             ],
+            Body::Rows { rows } => vec![card(self.rows_at(rows, walked, cx))],
+            Body::Notes { notes } => vec![card(notes.iter().map(|n| self.told(n)).collect())],
             Body::Tools { tools } => {
                 vec![card(recommendations(
                     &look,
@@ -310,6 +352,7 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::here;
     use scute_config::store::FILES;
     use scute_config::walk::{DEFAULT_SETTINGS, Settings as Meta};
     use serde_json::Value;
@@ -351,14 +394,15 @@ mod tests {
             .flat_map(|(file, text)| meta.walk(file, &serde_json::from_str(text).unwrap()))
             .map(|row| row.path)
             .collect();
-        let ids = meta.welcome.ids();
+        let ids = meta.welcome.whole().ids();
         assert!(!ids.is_empty(), "the welcome has no steps");
         assert_eq!(
             ids.len(),
             ids.iter().collect::<HashSet<_>>().len(),
             "two steps share an id"
         );
-        for step in &meta.welcome.steps {
+        let news = meta.welcome.news.iter().flat_map(|n| &n.steps);
+        for step in meta.welcome.steps.iter().chain(news) {
             assert!(
                 icons["draw"].get(&step.icon).is_some(),
                 "{}: no icon {}",
@@ -366,7 +410,7 @@ mod tests {
                 step.icon
             );
             match &step.body {
-                Body::Looks { rows } => {
+                Body::Looks { rows } | Body::Rows { rows } => {
                     for path in rows {
                         assert!(paths.contains(path), "{}: no setting {path}", step.id)
                     }
@@ -380,8 +424,51 @@ mod tests {
                         )
                     }
                 }
+                Body::Notes { notes } => {
+                    for note in notes {
+                        assert!(
+                            icons["draw"].get(&note.icon).is_some(),
+                            "{}: no icon {}",
+                            step.id,
+                            note.icon
+                        )
+                    }
+                }
                 Body::Hello | Body::Rex | Body::Agents | Body::Permission | Body::Choices => {}
             }
+        }
+    }
+
+    #[test]
+    fn each_person_sees_the_steps_meant_for_them() {
+        let welcome = Meta::parse(DEFAULT_SETTINGS).unwrap().welcome;
+        let newcomer = |rex| here(welcome.whole(), rex, true).ids();
+        let updater = |seen, rex, asks| here(welcome.since(seen), rex, asks).ids();
+        // A new person always meets Rex; one who updates, only without it; one who has read the news, nothing.
+        let table = [
+            ("new, no Rex", newcomer(false).contains(&"rex".into()), true),
+            ("new, Rex", newcomer(true).contains(&"rex".into()), true),
+        ];
+        for (who, got, want) in table {
+            assert_eq!(got, want, "{who}");
+        }
+        let all = ["new", "looks", "motion", "rex", "access"];
+        let table: [(&str, Vec<String>, &[&str]); 4] = [
+            ("updated, no Rex", updater("", false, true), &all),
+            (
+                "updated, Rex",
+                updater("", true, true),
+                &["new", "looks", "motion", "access"],
+            ),
+            (
+                "updated, not a Mac",
+                updater("", false, false),
+                &["new", "looks", "motion", "rex"],
+            ),
+            ("has read it", updater(welcome.newest(), false, true), &[]),
+        ];
+        for (who, got, want) in table {
+            assert_eq!(got, want, "{who}");
         }
     }
 }

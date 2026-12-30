@@ -542,3 +542,27 @@ fn every_mark_is_whole() {
         );
     }
 }
+
+#[test]
+fn every_theme_has_a_prompt_of_its_own() {
+    let design = Design::defaults().unwrap();
+    let blocks = |name: &str| {
+        let theme = design.themes.iter().find(|t| t.name == name);
+        theme.expect(name).roles(&design.ui.derive).blocks()
+    };
+    // (theme, folder, clean branch, changed branch): the accent's colour first, then green and yellow where they are free.
+    let table = [
+        ("nacre", [4, 2, 3]),
+        ("walnut", [3, 2, 5]),
+        ("matcha", [2, 6, 3]),
+        ("Everforest Dark", [2, 5, 3]),
+        ("Nord", [6, 2, 3]),
+    ];
+    for (name, want) in table {
+        assert_eq!(blocks(name), want, "{name}");
+    }
+    for theme in &design.themes {
+        let [a, b, c] = blocks(&theme.name);
+        assert!(a != b && b != c && a != c, "{}", theme.name);
+    }
+}

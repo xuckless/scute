@@ -352,8 +352,12 @@ impl Scute {
             this.select(state.active, window, cx);
         }
         this.serve_rex(window, cx, None);
-        if state.greet {
-            this.settings(Open::Welcome, window, cx);
+        match &state.seen {
+            None => this.settings(Open::Welcome, window, cx),
+            Some(seen) if !crate::settings::news(seen).steps.is_empty() => {
+                this.settings(Open::News(seen), window, cx)
+            }
+            Some(_) => {}
         }
         this
     }

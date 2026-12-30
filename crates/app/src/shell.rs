@@ -279,7 +279,10 @@ enum Over {
     /// A tab's new name, typed in its place.
     Rename {
         tab: u64,
-        text: String,
+        was: String,
+        field: Entity<Field>,
+        /// What the field says, and the keys leaving it.
+        _events: [Subscription; 2],
     },
     /// Every tab by what its program is doing; the keys type into the filter.
     Activity {
@@ -316,8 +319,8 @@ impl Over {
     fn text(&mut self) -> Option<&mut String> {
         match self {
             Over::Palette { query, .. } | Over::Activity { query } => Some(query),
-            Over::Rename { text, .. } => Some(text),
             Over::None
+            | Over::Rename { .. }
             | Over::Sessions { .. }
             | Over::Commands
             | Over::Tab(_)
@@ -417,7 +420,7 @@ pub struct Scute {
     settings: Option<(Entity<crate::settings::Settings>, Subscription)>,
     /// The Rex servers this window serves (`serve_rex`): one serving loop per socket.
     served_rex: HashMap<PathBuf, Task<()>>,
-    /// The short word in the corner (`toast.rs`).
+    /// The short word at the window's edge (`toast.rs`).
     toast: crate::toast::Toast<Task<()>>,
 }
 

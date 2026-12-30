@@ -98,6 +98,7 @@ mod tests {
             mono_fallbacks: Vec::new(),
             text: String::new(),
             round: String::new(),
+            chrome: 13.,
             size: 13.,
             row,
             weight: 400.,

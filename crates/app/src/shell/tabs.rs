@@ -302,7 +302,9 @@ impl Scute {
         match &mut self.over {
             Over::None => return,
             // Their fields have the keys, and hear Escape and Enter themselves, one layer at a time.
-            Over::Sessions { .. } | Over::Prompt { field: Some(_), .. } => return,
+            Over::Rename { .. } | Over::Sessions { .. } | Over::Prompt { field: Some(_), .. } => {
+                return;
+            }
             // A menu alone keeps only its own Close key; the rest go on to the terminal.
             Over::Commands
             | Over::Tab(_)
@@ -313,7 +315,7 @@ impl Scute {
                 Some(_) | None => return,
             },
             // Typed through the window: the table's keys, else a character into the text.
-            Over::Palette { .. } | Over::Rename { .. } | Over::Activity { .. } => match hit {
+            Over::Palette { .. } | Over::Activity { .. } => match hit {
                 Some((_, run)) => run(self, window, cx),
                 None => {
                     let typed = (self.over.text()).is_some_and(|text| type_into(text, k));
@@ -384,16 +386,9 @@ impl Scute {
                     self.select(i, window, cx)
                 }
             }
-            Over::Rename { tab, text } => {
-                let name = Some(text.trim().to_owned()).filter(|n| !n.is_empty());
-                if let Some(i) = self.at(*tab) {
-                    self.tabs[i].name = name;
-                    self.keep_name(i, cx);
-                }
-                self.open(Over::None, window, cx)
-            }
             // Enter is their fields' or nothing's.
             Over::None
+            | Over::Rename { .. }
             | Over::Sessions { .. }
             | Over::Commands
             | Over::Tab(_)
@@ -630,7 +625,7 @@ impl Scute {
         let now = State {
             window: Some([size.width.into(), size.height.into()]),
             mode,
-            greet: false,
+            seen: Some(crate::settings::meta().welcome.newest().to_owned()),
             rail: Some(self.rail_w.into()),
             tabs: (self.tabs.iter())
                 .map(|t| {
