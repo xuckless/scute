@@ -159,7 +159,7 @@
       "failed": "Couldn't install", "nothing": "the installer finished, but there is no rex",
       "install": "Install", "again": "Try again", "page": "Open download page",
       "by": "Made by Superlogical. Installing accepts their terms", "terms": "Terms",
-      "at": "At {at}. It has no uninstaller of its own", "folder": "Show folder"
+      "at": "At {at}. No uninstaller of its own", "folder": "Show folder"
     },
     "sources": {
       "linux": {"url": "https://pkgs.superlogical.com/rex/install.sh", "how": "script", "args": ["--user"], "then": "", "apps": []},
