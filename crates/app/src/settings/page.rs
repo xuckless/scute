@@ -16,7 +16,7 @@ use parallax::gpui::{
     AnyElement, AnyView, App, AppContext as _, Context, CornerShape, Div, FontWeight,
     InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, ParentElement, Render, Role,
     SharedString, Stateful, StatefulInteractiveElement, Styled, StyledTransform as _, Window, div,
-    px, turns,
+    px,
 };
 use parallax::icons::icon;
 use parallax::prelude::ActiveTheme as _;
@@ -24,6 +24,16 @@ use parallax_style::transition::{Props, TransitionExt as _};
 use scute_config::walk::{Item, Kind, Page, Part, Spot, under, words};
 use serde_json::Value;
 use std::rc::Rc;
+
+/// What the settings stand on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ground {
+    Solid,
+    /// What the terminal is about to be: its frost with its ground on that.
+    Terminal,
+    /// The welcome's panel alone, with the field around it.
+    Field,
+}
 
 /// The settings a card's part draws itself, so they are not rows as well.
 const DRAWN: &[&str] = &["themes", SHORTCUTS];
@@ -37,7 +47,8 @@ pub(super) fn head(look: &Look, words: String) -> AnyElement {
     div()
         .flex_none()
         .h(look.g(8.))
-        .pl(look.g(3.))
+        // Over its rows' names.
+        .pl(look.g(look.ui.settings.row.pad))
         .pt(look.g(2.))
         .flex()
         .items_center()
@@ -64,13 +75,6 @@ impl Render for Settings {
         let r = &look.roles;
         let ui = &look.ui;
         let walked = self.walked(cx);
-        let me = cx.entity().downgrade();
-        let fold = move |name: String, cx: &mut App| {
-            let _ = me.update(cx, |s, cx| {
-                toggle(&mut s.shut, &name);
-                cx.notify()
-            });
-        };
         let tip = {
             let look = look.clone();
             move |help: String, cx: &mut App| -> AnyView {
@@ -78,7 +82,13 @@ impl Render for Settings {
             }
         };
         let inside: Vec<AnyElement> = match &self.view {
-            View::Welcome(id) => self.welcome(id, shape, &walked.rows, fold, tip, cx),
+            View::Welcome(id) => self.welcome(
+                id,
+                (shape, window.viewport_size().map(f32::from)),
+                &walked,
+                tip,
+                cx,
+            ),
             View::Page(_) | View::Search { .. } | View::Found { .. } => {
                 self.pages(shape, &walked, tip, cx)
             }
@@ -97,15 +107,15 @@ impl Render for Settings {
             })
             .rounded(px(ui.pane.radius))
             .corner_shape(CornerShape::Continuous)
-            // Solid, or what the terminal is about to be: its frost with its ground on that.
-            .map(|d| match self.previews() {
-                true => d.backdrop(look.milk(ui.pane.frost)).child(
+            .map(|d| match self.ground() {
+                Ground::Terminal => d.backdrop(look.milk(ui.pane.frost)).child(
                     div()
                         .absolute()
                         .inset_0()
                         .bg(hsla(r.ground).opacity(ui.pane.opacity)),
                 ),
-                false => d.bg(hsla(r.ground)),
+                Ground::Solid => d.bg(hsla(r.ground)),
+                Ground::Field => d,
             })
             .overflow_hidden()
             .font_family(SharedString::from(ui.kind.text.clone()))
@@ -135,8 +145,17 @@ impl Render for Settings {
 const PREVIEWS: &[&str] = &["ui/pane/opacity", "ui/pane/frost"];
 
 impl Settings {
-    /// Whether the sheet is as see-through as the terminal now: while one of `PREVIEWS` is held.
-    pub fn previews(&self) -> bool {
+    /// What the settings stand on now.
+    pub fn ground(&self) -> Ground {
+        match self.dress() {
+            Dress::Welcome => Ground::Field,
+            Dress::Page if self.previews() => Ground::Terminal,
+            Dress::Page => Ground::Solid,
+        }
+    }
+
+    /// Whether what stands under the rows is as see-through as the terminal: while one of `PREVIEWS` is held.
+    pub(super) fn previews(&self) -> bool {
         self.look.ui.pane.opacity < 1.
             && matches!(&self.mode, Mode::Slide { path, .. } if PREVIEWS.contains(&path.as_str()))
     }
@@ -282,7 +301,6 @@ impl Settings {
             Mode::Idle
             | Mode::Edit { .. }
             | Mode::AddKey { .. }
-            | Mode::Choice(_)
             | Mode::Colour { .. }
             | Mode::Bezier(_)
             | Mode::Scrub { .. }
@@ -383,7 +401,7 @@ impl Settings {
     }
 
     /// Cards under quiet heads.
-    fn grouped(&self, groups: Vec<(String, Vec<AnyElement>)>) -> Vec<AnyElement> {
+    pub(super) fn grouped(&self, groups: Vec<(String, Vec<AnyElement>)>) -> Vec<AnyElement> {
         (groups.into_iter())
             .filter(|(_, rows)| !rows.is_empty())
             .flat_map(|(name, rows)| [head(&self.look, name), self.card(rows).into_any_element()])
@@ -567,7 +585,6 @@ impl Settings {
         let open = self.unfolded.contains(&page.id);
         let (id, name) = (page.id.clone(), self.meta.words.advanced.clone());
         let motion = cx.theme().motion.clone();
-        let turned = turns(if open { 0.25 } else { 0. });
         let more = reach(div().id(SharedString::from(format!("more {id}"))), look)
             .flex_none()
             .self_start()
@@ -590,11 +607,13 @@ impl Settings {
                 cx.notify()
             }))
             .child(
-                div()
-                    .id(SharedString::from(format!("turn {}", page.id)))
-                    .rotate(turned)
-                    .child(icon("chevron-right").color(hsla(look.roles.ink2)))
-                    .transition(Props::ROTATE, motion.fast_spatial.clone()),
+                icon(if open {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                })
+                .morphs(SharedString::from(format!("turn {}", page.id)))
+                .color(hsla(look.roles.ink2)),
             )
             .child(name);
         let card = open.then(|| {
@@ -663,10 +682,12 @@ impl Settings {
     }
 
     /// Your choices, each a switch after its name; what it means shows on hover. One whose settings all have a row on a
-    /// card is not said twice.
-    fn choice_cards(&self, cx: &mut Context<Self>) -> Vec<(String, Vec<AnyElement>)> {
+    /// card is not said twice on a page; the welcome, which has no such cards, says them all.
+    pub(super) fn choice_cards(&self, cx: &mut Context<Self>) -> Vec<(String, Vec<AnyElement>)> {
         let (look, ui) = (&self.look, self.row_ui());
-        let carded = |path: &String| self.meta.place(path).is_some_and(|p| p.spot == Spot::Card);
+        let page = self.dress() == Dress::Page;
+        let carded =
+            |path: &String| page && self.meta.place(path).is_some_and(|p| p.spot == Spot::Card);
         (self.meta.choices.iter())
             .map(|group| {
                 let left = (group.choices.iter()).filter(|c| !c.set.keys().all(carded));
@@ -676,18 +697,18 @@ impl Settings {
                         controls::line(SharedString::from(format!("choice {}", c.name)), look, &ui)
                             .child(
                                 div()
-                                    .flex_shrink(1.)
-                                    .w(look.g(ui.name_long))
+                                    .map(|d| match self.dress() {
+                                        Dress::Page => d.flex_shrink(1.).w(look.g(ui.name_long)),
+                                        Dress::Welcome => d.flex_1().min_w_0(),
+                                    })
                                     .py(look.g(ui.gap / 4.))
                                     .child(c.name.clone()),
                             )
                             .child(controls::toggle(
                                 SharedString::from(format!("is {}", c.name)),
-                                look,
                                 c.name.clone(),
                                 is,
                                 move |to, _, cx| crate::choices::turn(&whole, to, cx),
-                                cx,
                             ));
                     self.tipped(row, c.about.clone()).into_any_element()
                 });

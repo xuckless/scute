@@ -31,8 +31,8 @@ use crate::restore::Saved;
 use crate::settings::Open;
 use crate::wallpaper;
 use parallax::gpui::{
-    App, AppContext, Context, Entity, EntityId, KeyDownEvent, Pixels, Point, ShaderId,
-    Subscription, Task, Window,
+    App, AppContext, Context, Entity, EntityId, KeyDownEvent, Pixels, Point, ScrollHandle,
+    ShaderId, Subscription, Task, Window,
 };
 use parallax::gpui::{Image, RenderImage};
 use scute_config::{Chord, Side};
@@ -342,6 +342,8 @@ pub struct Scute {
     /// Where the tabs are (starts as `ui.json` `tabs.side`; `tabsPlace` moves them).
     side: Side,
     tabs_open: bool,
+    /// Where the tabs are scrolled to, when more are there than fit.
+    strip: ScrollHandle,
     /// The side rail's width, and whether its edge is being dragged.
     rail_w: Pixels,
     /// Each program's own icon, looked up once by name (`app_icon`); `None` when it has none and wears our glyph.
@@ -718,6 +720,7 @@ impl Scute {
             return;
         }
         self.active = i % self.tabs.len();
+        self.strip.scroll_to_item(self.active);
         // Going to a tab shows it: the settings were over it. A split's gap being dragged was the old tab's.
         self.settings = None;
         self.drag = None;

@@ -265,6 +265,7 @@ impl Scute {
             active: 0,
             side,
             tabs_open,
+            strip: Default::default(),
             rail_w: state.rail.map_or(rail_w, px),
             app_icons: HashMap::new(),
             drag: None,
@@ -573,15 +574,20 @@ mod tests {
     #[test]
     fn plain_keys_reach_the_program() {
         let (store, _) = scute_config::store::Store::load(None).expect("the bundled design parses");
+        // A Mac's full screen has a chord of its own.
+        let kept: &[(&str, &str)] = match std::env::consts::OS {
+            "macos" => &[],
+            _ => &[("fullscreen", "f11")],
+        };
         for platform in [Platform::Mac, Platform::Other] {
             let (chords, bad) = store.design.ui.chords(platform);
             assert!(bad.is_empty(), "{bad:?}");
-            let taken: Vec<_> = grid_chords(&chords)
-                .iter()
+            let ours = grid_chords(&chords);
+            let taken: Vec<_> = (ours.iter())
                 .filter(|(_, c)| !(c.ctrl || c.shift || c.alt || c.super_))
-                .map(|(n, c)| (n.clone(), c.key.clone()))
+                .map(|(n, c)| (n.as_str(), c.key.as_str()))
                 .collect();
-            assert_eq!(taken, [("fullscreen".to_owned(), "f11".to_owned())]);
+            assert_eq!(taken, kept);
         }
     }
 }

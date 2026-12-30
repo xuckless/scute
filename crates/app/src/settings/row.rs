@@ -6,8 +6,7 @@ use super::mode::{Event, Mode};
 use super::numbers::number;
 use super::specs_of;
 use crate::controls::{
-    Dress, curve, glyph, hsv_rgb, line, pad, picker, reach, rgb_hsv, spot, swatch, switch, toggle,
-    well,
+    Dress, curve, glyph, hsv_rgb, line, pad, picker, reach, rgb_hsv, spot, swatch, toggle, well,
 };
 use crate::field::FieldEvent;
 use crate::live;
@@ -51,11 +50,8 @@ impl Settings {
             .id(id("name"))
             .flex_none()
             .w(look.g((ui.name - indent).max(0.)))
-            .map(|d| match self.dress() {
-                // A long name takes a second line.
-                Dress::Page => d.py(look.g(1.)),
-                Dress::Welcome => d.truncate(),
-            })
+            // A long name takes a second line.
+            .py(look.g(1.))
             .map(|d| match heading {
                 true => d.text_size(look.small()).text_color(hsla(r.ink3)),
                 false => d.text_color(hsla(r.ink)),
@@ -73,15 +69,17 @@ impl Settings {
             .flex()
             .items_center()
             .gap(look.g(look.ui.settings.well.gap))
+            // In the welcome every control ends at the card's far edge.
+            .when(self.dress() == Dress::Welcome, |d| d.justify_end())
             .children(self.note(&path))
             .child(control)
-            .child(
+            .children((self.dress() == Dress::Page).then(|| {
                 div()
                     .flex()
                     .flex_none()
                     .items_center()
-                    .children(self.tools(row, shipped, parent, changed, cx)),
-            );
+                    .children(self.tools(row, shipped, parent, changed, cx))
+            }));
         let line = line(id("row"), look, &ui)
             .pl(look.g(ui.pad + indent))
             .child(name)
@@ -116,16 +114,13 @@ impl Settings {
         })
     }
 
-    /// A value's well as this place wears it: on a page its own sizes, and reached by the keyboard.
+    /// A value's well, reached by the keyboard.
     pub(super) fn dressed(&self, well: Stateful<Div>) -> Stateful<Div> {
         let (look, ui) = (&self.look, &self.look.ui.settings.well);
-        match self.dress() {
-            Dress::Page => reach(well, look)
-                .px(look.g(ui.pad))
-                .gap(look.g(ui.gap))
-                .max_w(look.g(ui.most)),
-            Dress::Welcome => well,
-        }
+        reach(well, look)
+            .px(look.g(ui.pad))
+            .gap(look.g(ui.gap))
+            .max_w(look.g(ui.most))
     }
 
     /// Whether `path` is a shipped theme's name, which stays (the store refuses otherwise).
@@ -139,7 +134,6 @@ impl Settings {
         let r = &look.roles;
         let path = row.path.clone();
         let id = |tag: &str| SharedString::from(format!("{tag} {path}"));
-        let dress = self.dress();
         let typing = match &self.mode {
             Mode::Edit { path: p, typing } | Mode::AddKey { path: p, typing } if *p == path => {
                 Some(typing.field.clone())
@@ -148,7 +142,6 @@ impl Settings {
             | Mode::Edit { .. }
             | Mode::AddKey { .. }
             | Mode::Import(_)
-            | Mode::Choice(_)
             | Mode::Colour { .. }
             | Mode::Bezier(_)
             | Mode::Scrub { .. }
@@ -169,10 +162,7 @@ impl Settings {
                 let set = move |v, _: &mut Window, cx: &mut App| {
                     let _ = me.update(cx, |s, cx| s.apply(&path, json!(v), cx));
                 };
-                match dress {
-                    Dress::Page => toggle(id("sw"), look, row.name.clone(), on, set, cx),
-                    Dress::Welcome => switch(id("sw"), look, on, set),
-                }
+                toggle(id("sw"), row.name.clone(), on, set)
             }
             (Kind::Colour, None) => self.colour_well(row, now, cx),
             (Kind::Choice | Kind::Font, None) => self.choice(row, now, cx),
@@ -267,8 +257,7 @@ impl Settings {
             true => (row.meta.empty.clone(), r.ink3),
             false => (text, r.ink),
         };
-        // The welcome's text wells stay plain.
-        let after = Some(&row.meta.icon).filter(|i| !i.is_empty() && self.dress() == Dress::Page);
+        let after = Some(&row.meta.icon).filter(|i| !i.is_empty());
         let after = after.map(|i| icon(SharedString::from(i.clone())).color(hsla(r.ink2)));
         self.dressed(well(id("text"), look))
             .max_w(look.g(look.ui.settings.well.most))
@@ -385,14 +374,15 @@ impl Settings {
             }
         }
         if changed {
+            // Off the eye until the pointer or the keyboard is on the row.
             tools.push(
-                tool(
+                on_hover(tool(
                     id("reset"),
                     look,
                     "reset",
                     "Back to the default",
                     on(|s, cx, p| s.reset(p, cx), path.clone()),
-                )
+                ))
                 .into_any_element(),
             );
         }
@@ -483,7 +473,6 @@ impl Settings {
             | Mode::Edit { .. }
             | Mode::AddKey { .. }
             | Mode::Import(_)
-            | Mode::Choice(_)
             | Mode::Colour { .. }
             | Mode::Bezier(_)
             | Mode::Scrub { .. }
@@ -492,12 +481,9 @@ impl Settings {
             | Mode::Hold { .. }
             | Mode::FindKey
             | Mode::Reset => (row.path == "ui/wallpaper/file").then(|| {
-                let shelf = crate::wallpaper::shelf(look);
-                match self.dress() {
-                    Dress::Page => shelf.pl(look.g(indent)),
-                    Dress::Welcome => shelf.pb(look.g(2.)).pr(look.g(4.)).justify_end(),
-                }
-                .into_any_element()
+                crate::wallpaper::shelf(look)
+                    .pl(look.g(indent))
+                    .into_any_element()
             }),
         }
     }

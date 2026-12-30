@@ -7,6 +7,7 @@ use super::{ACTIONS, Ask, Drag, MENUS, Menu, Over, Scute, Shut, Split, Spot, Tab
 use crate::look::{Room, Screen, hsla, now, room};
 use crate::menu::Place;
 use crate::programs::{app_icon, tile};
+use crate::settings::Ground as Stands;
 use crate::wallpaper;
 use parallax::gpui::{
     Anchor, AnyElement, App, Context, CornerShape, CustomMaterial, Div, ExternalPaths, FontWeight,
@@ -157,6 +158,13 @@ impl Render for Scute {
     }
 }
 
+/// An end of the row of tabs.
+#[derive(Clone, Copy)]
+enum End {
+    First,
+    Last,
+}
+
 impl Scute {
     /// Whether the body's last drawing holds until it is told otherwise: every pane on show keeps still.
     fn keeps_still(&self, cx: &App) -> bool {
@@ -215,14 +223,15 @@ impl Scute {
             .child(measure(&self.seen, SEEN_SHEET))
             .map(|d| match &self.settings {
                 Some((s, _)) => {
-                    let previews = s.read(cx).previews();
-                    let shows = match previews {
-                        true => Shows::Blur,
-                        false => Shows::Nothing,
+                    let ground = s.read(cx).ground();
+                    let shows = match ground {
+                        Stands::Terminal => Shows::Blur,
+                        Stands::Solid => Shows::Nothing,
+                        Stands::Field => Shows::Field,
                     };
                     d.child(s.clone())
                         .child(self.covers(s.entity_id(), shows))
-                        .children(previews.then(|| self.glass(In::Body)))
+                        .children((ground == Stands::Terminal).then(|| self.glass(In::Body)))
                 }
                 None => d.children(pages),
             });
@@ -488,7 +497,7 @@ impl Scute {
                 .rounded(g(tb.radius))
                 .corner_shape(CornerShape::Continuous)
                 .font_family(SharedString::from(ui.kind.round.clone()))
-                .backdrop(self.look.milk(tb.pill).fallback(hsla(r.raised_hover)))
+                .backdrop(self.look.milk(tb.pill))
                 .text_color(hsla(r.ink))
                 .font_weight(FontWeight::MEDIUM)
                 .child(self.tab_tile(d.from, t, cx))
@@ -514,14 +523,24 @@ impl Scute {
             .inset_0()
             .rounded(self.look.g(tb.radius))
             .corner_shape(CornerShape::Continuous)
-            .backdrop(
-                self.look
-                    .milk(tb.pill)
-                    .fallback(hsla(self.look.roles.raised_hover)),
-            )
+            .backdrop(self.look.milk(tb.pill))
             .child(measure(&self.seen, SEEN_PILL))
-            .layout_id("tab-pill")
-            .with_transition(cx.theme().motion.fast_spatial.clone())
+            // It glides over everything, so not where the tabs scroll: it would run out of their row.
+            .map(|d| match self.tabs_scroll() {
+                true => d.into_any_element(),
+                false => (d.layout_id("tab-pill"))
+                    .with_transition(cx.theme().motion.fast_spatial.clone())
+                    .into_any_element(),
+            })
+    }
+
+    /// Whether more tabs are there than fit.
+    fn tabs_scroll(&self) -> bool {
+        let most = self.strip.max_offset();
+        match self.side {
+            Side::Top => most.x >= px(1.),
+            Side::Left | Side::Right => most.y >= px(1.),
+        }
     }
 
     /// What a tab does under the pointer. In the bar a press on a tab picks it; it doesn't move the window. Twice
@@ -662,6 +681,7 @@ impl Scute {
             .min_w_0()
             // More tabs than fit scroll along the row (and down the rail).
             .overflow_x_scroll()
+            .track_scroll(&self.strip)
             .h(g(tb.strip))
             .flex()
             .items_center()
@@ -686,8 +706,12 @@ impl Scute {
                             .flex()
                             .flex_initial()
                             .min_w_0()
+                            .items_center()
+                            .gap(g(tb.strip_gap))
                             .child(self.glass(In::Bar))
-                            .child(strip.children(tabs.drain(..))),
+                            .children(self.more_tabs(End::First, cx))
+                            .child(strip.children(tabs.drain(..)))
+                            .children(self.more_tabs(End::Last, cx)),
                     )
                 } else {
                     d
@@ -769,15 +793,109 @@ impl Scute {
                     Press::Open(Menu::Tab(_) | Menu::Confirm(_) | Menu::Prompt) => {}
                 }
             }))
-            .child(icon(SharedString::from(glyph.to_owned())).color(hsla(r.ink)))
+            // While its menu is open it says what a second press does.
+            .child(
+                icon(SharedString::from(
+                    if open { "x" } else { glyph }.to_owned(),
+                ))
+                .morphs(("bar-glyph", i))
+                .color(hsla(r.ink)),
+            )
             .children(menu.map(|m| div().absolute().top(g(bar_ui.drop)).left_0().child(m)))
             .transition(Props::COLORS, cx.theme().motion.hover.clone())
             .into_any_element()
     }
 
+    /// The arrow at one end of the tabs, there while they are more than fit: lit where tabs wait beyond it, and a press
+    /// goes on by what is in view. Both keep their place, so nothing shifts as the tabs scroll.
+    fn more_tabs(&self, end: End, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.tabs_scroll() {
+            return None;
+        }
+        let (at, most) = (self.strip.offset(), self.strip.max_offset());
+        let top = self.side == Side::Top;
+        let (at, most) = match top {
+            true => (-at.x, most.x),
+            false => (-at.y, most.y),
+        };
+        let (look, bar) = (&self.look, &self.look.ui.bar);
+        let (id, glyph, label, waits) = match (end, top) {
+            (End::First, true) => ("tabs-first", "chevron-left", "Earlier tabs", at >= px(1.)),
+            (End::First, false) => ("tabs-first", "chevron-up", "Earlier tabs", at >= px(1.)),
+            (End::Last, true) => (
+                "tabs-last",
+                "chevron-right",
+                "More tabs",
+                most - at >= px(1.),
+            ),
+            (End::Last, false) => (
+                "tabs-last",
+                "chevron-down",
+                "More tabs",
+                most - at >= px(1.),
+            ),
+        };
+        let tb = &look.ui.tabs;
+        let ink = if waits {
+            look.roles.ink
+        } else {
+            look.roles.ink3
+        };
+        Some(
+            div()
+                .id(id)
+                .flex_none()
+                .map(|d| match top {
+                    true => d.w(look.g(tb.more)).h(look.g(tb.height)),
+                    false => d.h(look.g(tb.more)).w_full(),
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(look.g(tb.radius))
+                .corner_shape(CornerShape::Continuous)
+                .when(waits, |d| {
+                    d.cursor_pointer()
+                        .backdrop(look.milk(bar.milk))
+                        .hover(|d| d.bg(look.wash(bar.hover)))
+                        .active(|d| d.bg(look.wash(bar.press)))
+                })
+                .role(Role::Button)
+                .aria_label(label)
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.page_tabs(end);
+                    cx.notify()
+                }))
+                .child(icon(glyph).color(hsla(ink)))
+                .into_any_element(),
+        )
+    }
+
+    /// Scrolls the tabs on, or back, by as many as are in view.
+    fn page_tabs(&self, end: End) {
+        let (mut at, most) = (self.strip.offset(), self.strip.max_offset());
+        let seen = self.strip.bounds().size;
+        let (at_, most, seen) = match self.side {
+            Side::Top => (&mut at.x, most.x, seen.width),
+            Side::Left | Side::Right => (&mut at.y, most.y, seen.height),
+        };
+        *at_ = match end {
+            End::First => *at_ + seen,
+            End::Last => *at_ - seen,
+        }
+        .clamp(-most, px(0.));
+        self.strip.set_offset(at);
+    }
+
     /// Down the side: the tabs on the field, the rail sliding open and shut; what it holds keeps its width, so
     /// nothing reflows while it moves. Along the top there is none.
-    fn rail(&self, tabs: Vec<AnyElement>, cx: &App) -> Option<impl IntoElement + use<>> {
+    fn rail(
+        &self,
+        tabs: Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
         let rail_w = self.rail_w;
         (self.side != Side::Top).then(|| {
             div()
@@ -793,14 +911,25 @@ impl Scute {
                 .child(self.glass(In::Body))
                 .child(
                     div()
-                        .id("rail-tabs")
                         .w(rail_w)
                         .h_full()
-                        .overflow_y_scroll()
                         .flex()
                         .flex_col()
                         .gap(self.look.g(self.look.ui.tabs.rail_gap))
-                        .children(tabs),
+                        .children(self.more_tabs(End::First, cx))
+                        .child(
+                            div()
+                                .id("rail-tabs")
+                                .flex_initial()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .track_scroll(&self.strip)
+                                .flex()
+                                .flex_col()
+                                .gap(self.look.g(self.look.ui.tabs.rail_gap))
+                                .children(tabs),
+                        )
+                        .children(self.more_tabs(End::Last, cx)),
                 )
                 // Following the pointer while it's dragged; easing only when it opens or shuts.
                 .transition(

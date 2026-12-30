@@ -358,13 +358,13 @@ pub fn recommendations(
     // A job starts only from a quiet card: while one runs or a failure waits, the buttons that start one are inert.
     let ready = card == Card::Quiet;
     let button = |id: SharedString, label: String, main: bool, press: Box<dyn Fn(&mut App)>| {
-        controls::pressed(id, look, dress, (label, main), press)
+        controls::pressed(id, look, (label, main), press)
             .when(!ready, |d| d.text_color(hsla(r.ink3)).cursor_default())
     };
     // The dismiss button stays live in every state: `Card::next` decides what a press does.
     let dismiss = |id: SharedString| {
         let press = Box::new(|cx: &mut App| go(Event::Dismiss, cx));
-        controls::pressed(id, look, dress, (words.later.clone(), false), press)
+        controls::pressed(id, look, (words.later.clone(), false), press)
     };
     // A row's icon, its name in the names' column, then what the caller adds.
     let line = |id: SharedString, glyph: AnyElement, text: SharedString| {
@@ -374,7 +374,6 @@ pub fn recommendations(
             Dress::Page if text.is_empty() => row,
             Dress::Page => row.child(name.w(look.g(ui.name)).child(text)),
             Dress::Welcome => row
-                .pr(look.g(2.))
                 .child(
                     div()
                         .flex_none()
@@ -384,7 +383,8 @@ pub fn recommendations(
                         .justify_center()
                         .child(glyph),
                 )
-                .child(name.w(look.g(ui.name)).truncate().child(text)),
+                // What it says or offers stands at the card's far edge, one under the other.
+                .child(name.flex_1().min_w_0().truncate().child(text)),
         }
     };
     let facts = facts(&shell, &data, cards);
@@ -406,6 +406,12 @@ pub fn recommendations(
                     .into_any_element(),
             };
             let tip = tip.clone();
+            // In the welcome a row says how it is, or what to press: never both.
+            let (state, act) = match (dress, act) {
+                (Dress::Welcome, Some((label, true, job))) => (None, Some((label, true, job))),
+                (Dress::Welcome, Some((_, false, _)) | None) => (Some(state), None),
+                (Dress::Page, act) => (Some(state), act),
+            };
             let press = act.map(|(label, main, job)| {
                 button(
                     SharedString::from(format!("rec-act-{id}")),
@@ -416,7 +422,7 @@ pub fn recommendations(
             });
             line(SharedString::from(format!("rec-{id}")), glyph, name.into())
                 .tooltip(move |_, cx| tip(help.clone(), cx))
-                .child(div().flex_none().text_color(hsla(r.ink3)).child(state))
+                .children(state.map(|s| div().flex_none().text_color(hsla(r.ink3)).child(s)))
                 .children(press)
                 .into_any_element()
         });
@@ -439,14 +445,21 @@ pub fn recommendations(
             .into_any_element(),
         ],
         (Card::Quiet, Cards::Tools(_)) => vec![
-            line("rec-all".into(), div().into_any_element(), "".into())
-                .child(button(
-                    "rec-all-button".into(),
-                    words.set_up_all.clone(),
-                    true,
-                    Box::new(|cx| run(Job::Kit, cx)),
-                ))
-                .into_any_element(),
+            line(
+                "rec-all".into(),
+                div().into_any_element(),
+                match dress {
+                    Dress::Page => "".into(),
+                    Dress::Welcome => words.all.clone().into(),
+                },
+            )
+            .child(button(
+                "rec-all-button".into(),
+                words.set_up_all.clone(),
+                false,
+                Box::new(|cx| run(Job::Kit, cx)),
+            ))
+            .into_any_element(),
         ],
         (Card::Quiet, Cards::Agents) => Vec::new(),
     };

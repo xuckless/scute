@@ -14,7 +14,7 @@ mod guide;
 #[cfg(target_os = "macos")]
 mod mac;
 
-use crate::controls::{self, Dress};
+use crate::controls;
 use crate::live;
 use crate::look::{Look, hsla};
 use parallax::gpui::{
@@ -229,33 +229,32 @@ fn app_of(exe: &Path) -> Option<PathBuf> {
 /// The permission as a row: its name, how it is, and the button that asks for it while it isn't there.
 pub fn row(
     look: &Look,
-    (dress, ui): (Dress, &RowUi),
+    ui: &RowUi,
     tip: impl Fn(String, &mut App) -> AnyView + Clone + 'static,
     cx: &App,
 ) -> AnyElement {
     let words = &look.ui.permission.words;
     let r = &look.roles;
     let (state, press) = match at(cx) {
-        At::Unread => (String::new(), None),
-        At::Untold => (words.untold.clone(), None),
-        At::Missing(_) => (words.missing.clone(), Some(words.ask.clone())),
-        At::Asking(_) => (words.asking.clone(), Some(words.again.clone())),
-        At::Granted => (words.granted.clone(), None),
+        At::Unread => (None, None),
+        At::Untold => (Some(words.untold.clone()), None),
+        At::Missing(_) => (None, Some(words.ask.clone())),
+        At::Asking(_) => (Some(words.asking.clone()), Some(words.again.clone())),
+        At::Granted => (Some(words.granted.clone()), None),
     };
     let help = words.help.clone();
     controls::line("permission", look, ui)
         .tooltip(move |_, cx| tip(help.clone(), cx))
         .child(
             div()
-                .flex_none()
-                .w(look.g(ui.name))
+                .flex_1()
                 .text_color(hsla(r.ink))
                 .child(words.name.clone()),
         )
-        .child(div().flex_none().text_color(hsla(r.ink3)).child(state))
+        .children(state.map(|s| div().flex_none().text_color(hsla(r.ink3)).child(s)))
         .children(press.map(|label| {
             let id = SharedString::from("permission-ask");
-            controls::pressed(id, look, dress, (label, true), Box::new(ask))
+            controls::pressed(id, look, (label, true), Box::new(ask))
         }))
         .into_any_element()
 }

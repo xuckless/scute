@@ -1,238 +1,302 @@
-//! The welcome: a few steps over the same rows and cards, one column in the middle of the window.
+//! The welcome: a few steps over the same rows and cards, on a frosted panel in the middle of the window that keeps its
+//! size, so that nothing moves from step to step but what a step holds.
 
 use super::page::head;
 use super::rail::Rail;
-use super::values::Known;
+use super::values::Walked;
 use super::view::Go;
 use super::{Settings, SettingsEvent};
-use crate::card::Cards;
-use crate::controls::{Dress, button, plain};
-use crate::look::{Look, hsla};
+use crate::card::{Cards, recommendations};
+use crate::controls::Dress;
+use crate::look::hsla;
 use parallax::gpui::prelude::FluentBuilder as _;
 use parallax::gpui::{
-    AnyElement, AnyView, App, Context, CornerShape, Div, ElementId, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    div, svg,
+    AnyElement, AnyView, App, Context, CornerShape, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, SharedString, Size, StatefulInteractiveElement, Styled, div, px, svg,
 };
 use parallax::icons::icon;
+use parallax::motion::curves::Cubic;
+use parallax::motion::{AnimateExt as _, Chain as _};
 use parallax::prelude::ActiveTheme as _;
-use parallax_style::transition::{Props, TransitionExt as _};
+use parallax::widgets::{
+    Button, ButtonPart, ButtonVariant, ControlSize, SegmentItem, SegmentedControl, SegmentedPart,
+};
 use scute_config::walk::{Body, Step};
+use std::rc::Rc;
+use std::time::Duration;
 
-/// A step in the row of steps, as a side tab: icon and name; the one shown wears the milky pill.
-fn step_tab(
-    look: &Look,
-    rail: Rail,
-    id: impl Into<ElementId>,
-    glyph_name: &str,
-    label: String,
-    on: bool,
-) -> Stateful<Div> {
-    let r = &look.roles;
-    // Icons alone still say their name to a screen reader.
-    let name = match rail {
-        Rail::Named => Some(label.clone()),
-        Rail::Icons | Rail::Top => None,
-    };
-    div()
-        .id(id)
-        .aria_label(SharedString::from(label))
-        .flex_none()
-        .h(look.g(9.))
-        .pl(look.g(2.))
-        .pr(look.g(1.5))
-        .flex()
-        .items_center()
-        .gap(look.g(2.))
-        .rounded(look.g(2.5))
-        .corner_shape(CornerShape::Continuous)
-        .cursor_pointer()
-        .font_family(SharedString::from(look.ui.kind.round.clone()))
-        .map(|d| {
-            if on {
-                d.backdrop(look.milk(0.72).fallback(hsla(r.raised_hover)))
-            } else {
-                d.hover(|d| d.bg(look.wash(0.12)))
-                    .active(|d| d.bg(look.wash(0.16)))
-            }
-        })
-        .role(Role::Tab)
-        .aria_selected(on)
-        .child(
-            icon(SharedString::from(glyph_name.to_owned())).color(hsla(if on {
-                r.ink
-            } else {
-                r.ink2
-            })),
-        )
-        .children(name.map(|name| {
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_color(hsla(r.ink).opacity(if on { 1. } else { 0.78 }))
-                .font_weight(if on {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .child(name)
-        }))
+/// The panel's size in a window of this size: `share` of it both ways, so that it has the window's proportions.
+fn size(window: Size<f32>, [share, most, least]: [f32; 3]) -> Size<f32> {
+    let k = share
+        .min(most / window.width.max(1.))
+        .max(least / window.height.max(1.))
+        .min(1.);
+    window.map(|n| n * k)
 }
 
 impl Settings {
-    /// The welcome on the step `id`. One column, as wide as reads well and no wider than the window: the steps, the
-    /// step's title and line, what it holds, then Back and Next right under it, where the hand already is.
+    /// The welcome on the step `id`: the panel, with the steps and the buttons where they always are.
     pub(super) fn welcome(
         &self,
         id: &str,
-        shape: Rail,
-        all: &[Known],
-        fold: impl Fn(String, &mut App) + Clone + 'static,
+        (shape, window): (Rail, Size<f32>),
+        walked: &Rc<Walked>,
         tip: impl Fn(String, &mut App) -> AnyView + Clone + 'static,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let look = self.look.clone();
-        let r = &look.roles;
-        let ui = &look.ui;
-        let hover = cx.theme().motion.hover.clone();
-        let w = &self.meta.welcome;
-        let step = w.steps.iter().find(|s| s.id == *id);
-        let first = w.steps.first().map(|s| s.id.as_str()) == Some(id);
-        let last = w.steps.last().map(|s| s.id.as_str()) == Some(id);
-        let steps = div()
+        let ui = &look.ui.settings.welcome;
+        let g = |n: f32| look.g(n);
+        let least = [ui.share, f32::from(g(ui.most)), f32::from(g(ui.least))];
+        let Size { width, height } = size(window, least).map(px);
+        let body = (self.meta.welcome.steps.iter())
+            .find(|s| s.id == *id)
+            .map(|step| self.shown(step, shape, walked, tip, cx));
+        let panel = div()
+            .w(width)
+            .h(height)
+            .max_w_full()
+            .max_h_full()
+            .overflow_hidden()
             .flex()
-            .flex_wrap()
-            .gap(look.g(1.))
-            .children(w.steps.iter().map(|st| {
-                let to = st.id.clone();
-                step_tab(
-                    &look,
-                    shape,
-                    SharedString::from(format!("step {}", st.id)),
-                    &st.icon,
-                    st.name.clone(),
-                    st.id == *id,
-                )
-                .on_click(cx.listener(move |me, _, _, cx| me.turn(Go::Step(to.clone()), cx)))
-                .transition(Props::COLORS, hover.clone())
-            }));
-        let body = self.step_body(step, all, fold, tip, cx);
-        let next = if last { &w.done } else { &w.next };
-        let buttons = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(look.g(2.))
-            .pl(look.g(3.))
-            .pt(look.g(4.))
-            .when(!first, |d| {
-                d.child(
-                    button("welcome-back", &look, w.back.clone(), false)
-                        .on_click(cx.listener(|s, _, _, cx| s.turn(Go::Back, cx))),
-                )
+            .flex_col()
+            .rounded(g(ui.radius))
+            .corner_shape(CornerShape::Continuous)
+            .map(|d| match self.previews() {
+                true => d
+                    .backdrop(look.milk(look.ui.pane.frost))
+                    .bg(hsla(look.roles.ground).opacity(look.ui.pane.opacity)),
+                false => d.backdrop(look.stained()),
             })
             .child(
-                button("welcome-next", &look, next.clone(), true)
-                    .on_click(cx.listener(|s, _, _, cx| s.turn(Go::Next, cx))),
+                div()
+                    .flex_none()
+                    .p(g(ui.pad))
+                    .child(self.steps(id, shape, cx)),
             )
+            // The one thing that changes.
             .child(
-                plain("welcome-skip", &look, w.skip.clone(), false)
-                    .ml(look.g(4.))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close))),
-            );
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .px(g(ui.side))
+                    .pt(g(ui.gap))
+                    .children(body),
+            )
+            .child(self.foot(id, cx));
         vec![
             div()
-                .id("welcome")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&self.scroll)
+                .size_full()
+                .p(g(ui.margin))
                 .flex()
-                .flex_col()
                 .items_center()
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(look.g(ui.settings.welcome_width))
-                        // In the middle of the window, up and down too; a step taller than the window
-                        // starts at the top and scrolls.
-                        .flex_none()
-                        .my_auto()
-                        .px(look.g(2.))
-                        .py(look.g(3.))
-                        .flex()
-                        .flex_col()
-                        .child(steps)
-                        .children(step.map(|s| head(&look, s.title.clone())))
-                        .children(step.map(|s| {
-                            div()
-                                .px(look.g(3.))
-                                .pb(look.g(2.))
-                                .text_color(hsla(r.ink2))
-                                .child(s.about.clone())
-                        }))
-                        .children(body)
-                        .child(buttons),
-                )
+                .justify_center()
+                .child(panel)
                 .into_any_element(),
         ]
     }
 
-    /// What a step holds: the mark, rows of settings, or cards.
+    /// The steps by name, or by icon where names have no room; the lens slides to the one on show.
+    fn steps(&self, id: &str, shape: Rail, cx: &mut Context<Self>) -> impl IntoElement {
+        let (look, me) = (&self.look, cx.entity().downgrade());
+        let steps = &self.meta.welcome.steps;
+        let ids = self.meta.welcome.ids();
+        let ui = &look.ui.settings.welcome;
+        let (text, ink, thumb) = (look.text(), hsla(look.roles.ink), look.raised());
+        // Parallel to the panel's own corner, as far in as the steps are.
+        let corner = (cx.theme().radius).within(look.g(ui.radius), look.g(ui.pad));
+        SegmentedControl::new("welcome-steps")
+            .accessibility_label("Steps")
+            .selected(steps.iter().position(|s| s.id == *id))
+            .segments(steps.iter().map(|s| {
+                let item = SegmentItem::new(s.name.clone());
+                match shape {
+                    Rail::Named => item,
+                    Rail::Icons | Rail::Top => {
+                        item.content(icon(SharedString::from(s.icon.clone())))
+                    }
+                }
+            }))
+            .on_change(move |i, _, cx| {
+                let Some(id) = ids.get(i).cloned() else {
+                    return;
+                };
+                let _ = me.update(cx, |s, cx| s.turn(Go::Step(id), cx));
+            })
+            .part(SegmentedPart::Track, |s| {
+                s.h(look.g(ui.bar)).p_0().bg(look.wash(0.))
+            })
+            // One ink for all: the thumb is a wash, not the accent, so what lies on it is no lighter.
+            .part(SegmentedPart::Label, |s| {
+                (s.text_size(text).font_weight(FontWeight::NORMAL)).text_color(ink)
+            })
+            .part(SegmentedPart::Thumb, |s| {
+                s.bg(thumb)
+                    .rounded(corner)
+                    .corner_shape(CornerShape::Continuous)
+            })
+    }
+
+    /// Skip under the words, Back and Next under what the step holds: Next is under the hand on every step.
+    fn foot(&self, id: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let (look, w) = (&self.look, &self.meta.welcome);
+        let ui = &look.ui.settings;
+        let first = w.steps.first().is_some_and(|s| s.id == *id);
+        let last = w.steps.last().is_some_and(|s| s.id == *id);
+        let text = look.text();
+        let press = |id: &'static str, label: &str, variant| {
+            Button::new(id)
+                .variant(variant)
+                .size(ControlSize::Large)
+                .label(label.to_owned())
+                .part(ButtonPart::Label, |s| {
+                    s.text_size(text).font_weight(FontWeight::NORMAL)
+                })
+        };
+        let next = if last { &w.done } else { &w.next };
+        let words = cx.theme().size.control(ControlSize::Large).padding_x;
+        div()
+            .flex_none()
+            .p(look.g(ui.welcome.side))
+            .pt(look.g(ui.welcome.gap))
+            .flex()
+            .items_center()
+            .gap(look.g(ui.button.gap))
+            // Its word stands under the title's.
+            .child(
+                div().ml(-words).child(
+                    press("welcome-skip", &w.skip, ButtonVariant::Ghost)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close))),
+                ),
+            )
+            .child(div().flex_1())
+            .when(!first, |d| {
+                d.child(
+                    press("welcome-back", &w.back, ButtonVariant::Ghost)
+                        .on_click(cx.listener(|s, _, _, cx| s.turn(Go::Back, cx))),
+                )
+            })
+            .child(
+                press("welcome-next", next, ButtonVariant::Primary)
+                    .on_click(cx.listener(|s, _, _, cx| s.turn(Go::Next, cx))),
+            )
+    }
+
+    /// One step: its words, and what it holds beside them, or under them where there is no room beside. It comes in
+    /// once, as it is gone to.
+    fn shown(
+        &self,
+        step: &Step,
+        shape: Rail,
+        walked: &Rc<Walked>,
+        tip: impl Fn(String, &mut App) -> AnyView + Clone + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let look = &self.look;
+        let g = |n: f32| look.g(n);
+        let (ui, motion) = (&look.ui.settings.welcome, &look.ui.motion);
+        let [a, b, c, d] = motion.out;
+        let words = div()
+            .flex_none()
+            .line_height(g(look.ui.settings.line))
+            .child(
+                div()
+                    .text_size(g(ui.title))
+                    .line_height(g(ui.line))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(step.title.clone()),
+            )
+            .child(
+                div()
+                    .pt(g(ui.gap / 2.))
+                    .text_color(hsla(look.roles.ink2))
+                    .child(step.about.clone()),
+            );
+        let held = div()
+            .id("welcome")
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .rounded(g(look.ui.settings.page.card_radius))
+            .children(self.step_body(&step.body, walked, tip, cx));
+        div()
+            .size_full()
+            .flex()
+            .map(|d| match shape {
+                Rail::Named => d.flex_row().gap(g(ui.gutter)).child(words.w(g(ui.words))),
+                Rail::Icons | Rail::Top => d.flex_col().gap(g(ui.gap)).child(words),
+            })
+            .child(held)
+            .animate(SharedString::from(format!("step {}", step.id)))
+            .fade_in()
+            .duration(Duration::from_millis(motion.arrive as u64))
+            .curve(Cubic::new(a, b, c, d))
+            .move_y(g(ui.rise), px(0.))
+            .into_any_element()
+    }
+
+    /// What a step holds: the mark, the themes with rows of settings, cards, or your choices.
     fn step_body(
         &self,
-        step: Option<&Step>,
-        all: &[Known],
-        fold: impl Fn(String, &mut App) + Clone + 'static,
+        body: &Body,
+        walked: &Rc<Walked>,
         tip: impl Fn(String, &mut App) -> AnyView + Clone + 'static,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let look = self.look.clone();
-        let r = &look.roles;
-        let ui = &look.ui;
-        match step.map(|s| &s.body) {
-            Some(Body::Hello) => vec![
+        let ui = &look.ui.settings.welcome;
+        let dress = (Dress::Welcome, &self.row_ui());
+        // A card over the panel's glass: a wash, for what a row lies on is no second pane.
+        let card = |rows| (self.card(rows).max_w_full().bg(look.wash(ui.card))).into_any_element();
+        match body {
+            Body::Hello => vec![
                 div()
-                    .px(look.g(3.))
-                    .py(look.g(4.))
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .child(
                         svg()
                             .data(crate::update::MARK)
-                            .size(look.g(ui.settings.welcome_mark))
-                            .text_color(hsla(r.accent)),
+                            .size(look.g(ui.mark))
+                            .text_color(hsla(look.roles.accent)),
                     )
                     .into_any_element(),
             ],
-            Some(Body::Rows { rows }) => rows
-                .iter()
-                .filter_map(|path| all.iter().find(|k| k.row.path == *path))
-                .map(|k| self.row(&k.row, &k.now, k.shipped.as_ref(), 0, None, cx))
-                .collect(),
-            Some(Body::Tools { tools }) => crate::card::recommendations(
-                &look,
-                (Dress::Welcome, &self.row_ui()),
-                tip.clone(),
-                Cards::Tools(tools),
-                cx,
-            ),
-            Some(Body::Agents) => crate::card::recommendations(
-                &look,
-                (Dress::Welcome, &self.row_ui()),
-                tip.clone(),
-                Cards::Agents,
-                cx,
-            ),
-            Some(Body::Permission) => vec![crate::permission::row(
-                &look,
-                (Dress::Welcome, &self.row_ui()),
-                tip.clone(),
-                cx,
-            )],
-            Some(Body::Choices) => {
-                crate::choices::rows(&self.meta.choices, &self.shut, &look, fold.clone(), cx)
+            Body::Looks { rows } => vec![
+                div()
+                    .flex_none()
+                    .h(look.g(ui.themes))
+                    .mb(look.g(ui.gap))
+                    .flex()
+                    .flex_col()
+                    .child(self.theme_list(walked, cx))
+                    .into_any_element(),
+                card(
+                    rows.iter()
+                        .filter_map(|path| walked.rows.iter().find(|k| k.row.path == *path))
+                        .map(|k| self.row(&k.row, &k.now, k.shipped.as_ref(), 0, None, cx))
+                        .collect(),
+                ),
+            ],
+            Body::Tools { tools } => {
+                vec![card(recommendations(
+                    &look,
+                    dress,
+                    tip,
+                    Cards::Tools(tools),
+                    cx,
+                ))]
             }
-            None => Vec::new(),
+            Body::Agents => vec![card(recommendations(&look, dress, tip, Cards::Agents, cx))],
+            Body::Permission => vec![card(vec![crate::permission::row(&look, dress.1, tip, cx)])],
+            Body::Choices => (self.choice_cards(cx).into_iter())
+                .flat_map(|(name, rows)| [head(&look, name), card(rows)])
+                .collect(),
         }
     }
 }
@@ -244,6 +308,31 @@ mod tests {
     use scute_config::walk::{DEFAULT_SETTINGS, Settings as Meta};
     use serde_json::Value;
     use std::collections::HashSet;
+
+    #[test]
+    fn the_panel_has_the_windows_proportions() {
+        let limits = [0.8, 900., 450.];
+        // (window, the panel)
+        let table = [
+            ([1000., 700.], [800., 560.]),
+            // No wider than reads well, and still as the window is.
+            ([1800., 1000.], [900., 500.]),
+            // Low: as tall as it needs, wider with it.
+            ([1000., 500.], [900., 450.]),
+            // Lower than that: all of it, and it scrolls.
+            ([800., 400.], [800., 400.]),
+        ];
+        for ([w, h], want) in table {
+            let got = size(
+                Size {
+                    width: w,
+                    height: h,
+                },
+                limits,
+            );
+            assert_eq!([got.width, got.height], want, "{w}x{h}");
+        }
+    }
 
     #[test]
     fn every_welcome_step_names_what_is_there() {
@@ -271,7 +360,7 @@ mod tests {
                 step.icon
             );
             match &step.body {
-                Body::Rows { rows } => {
+                Body::Looks { rows } => {
                     for path in rows {
                         assert!(paths.contains(path), "{}: no setting {path}", step.id)
                     }

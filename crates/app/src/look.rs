@@ -4,12 +4,17 @@
 
 use parallax::gpui::{
     App, BackdropMaterial, Font, FontFallbacks, FontFeatureTag, FontFeatures, FontStyle,
-    FontWeight, Hsla, Keystroke, LineCap, LineJoin, Pixels, Size, Window, font, px, rgb,
+    FontWeight, Hsla, Keystroke, LineCap, LineJoin, Pixels, Size, Styled as _, Window,
+    WindowAppearance, font, px, rgb,
 };
 use parallax::motion::curves::Cubic;
 use parallax::motion::{Timing, Transition};
 use parallax::platform::behaviour::current_behaviour;
+use parallax::widgets::text_field::TextFieldPart;
 use parallax::widgets::theme::{Appearance, Theme};
+use parallax::widgets::{
+    Material, ScrollbarPart, SelectPart, State, StyleSheet, ThemeStyles, TogglePart,
+};
 use scute_config::{Chord, Design, Field, FitUi, Icons, RAMPS, Rgb, Roles, Ui, mix};
 use std::time::Duration;
 
@@ -321,10 +326,43 @@ impl Look {
         hsla(self.roles.ink).opacity(if self.light { light } else { dark })
     }
 
+    /// The ground of what holds a value: a wash, so that it shows on a page, a card and frost alike.
+    pub fn well(&self) -> Hsla {
+        self.wash(self.ui.wash.well)
+    }
+
+    /// The ground of what is pressed to act: the accent, thinly, so that it never reads as a value.
+    pub fn act(&self) -> Hsla {
+        hsla(self.roles.accent).opacity(self.ui.wash.act)
+    }
+
+    fn appearance(&self) -> WindowAppearance {
+        match self.light {
+            true => WindowAppearance::Light,
+            false => WindowAppearance::Dark,
+        }
+    }
+
+    /// Flat frosted glass in the theme's own colour: what a panel over the field is made of.
+    pub fn stained(&self) -> BackdropMaterial {
+        let ui = &self.ui.settings.welcome;
+        let ground = hsla(self.roles.ground);
+        let mut glass = BackdropMaterial::frosted_stained_glass(self.appearance(), ground);
+        (glass.density, glass.body) = (ui.stain, ui.body);
+        // Where there is no glass, or it goes for a while on a slow GPU: the colour the glass comes to.
+        glass.fallback(hsla(mix(
+            self.roles.ground,
+            self.roles.ink,
+            f64::from(ui.flat),
+        )))
+    }
+
     /// Flat milky frost (the owner's Glassy "Milk"): no bezel, no bending, no rim, no dispersion, no shadow of its
-    /// own (the frame traces shadows). `amount` is how milky.
+    /// own (the frame traces shadows). `amount` is how milky. Where there is no glass, or it goes for a while on a slow
+    /// GPU, the colour the frost comes to over the field stands in, so nothing jumps.
     pub fn milk(&self, amount: f32) -> BackdropMaterial {
         let (r, f) = (&self.roles, &self.ui.frost);
+        let tint = mix(r.raised_hover, r.ink, f.tint);
         BackdropMaterial::frosted(f.blur)
             .bezel(f.bezel)
             .ior(f.ior)
@@ -332,9 +370,13 @@ impl Look {
             .shine(f.shine)
             .edge(f.edge)
             .shadow(f.shadow)
-            .tint(hsla(mix(r.raised_hover, r.ink, f.tint)))
+            .tint(hsla(tint))
             .milk(amount)
-            .fallback(hsla(r.raised))
+            .fallback(hsla(mix(
+                mix(r.ground, r.ink, f.field),
+                tint,
+                f64::from(amount),
+            )))
     }
 
     /// The frame's shader (`shaders/frame.wgsl`) with its constants written from `ui.json` `backdrop`: the field
@@ -454,7 +496,7 @@ impl Look {
         // No drawn borders from the look: Parallax's title bar draws its seam in this token, and our surfaces draw
         // their own one-device-pixel hairlines where an edge is needed.
         c.border = Hsla::transparent_black();
-        c.input = hsla(r.well);
+        c.input = hsla(r.line);
         c.ring = hsla(r.accent);
         c.selection = hsla(r.select);
         // Crisp motion: our durations on our ease-out (ui.json `motion`), no springs that wander past the mark.
@@ -466,6 +508,10 @@ impl Look {
                 Cubic::new(a, b, c, d),
             ))
         };
+        // Parallax's glass: what is held or slides is a lens, what opens over the rest is frosted.
+        let page = self.appearance();
+        theme.material.glass.lens = Some(Material::Backdrop(BackdropMaterial::lens(page)));
+        theme.material.menu = Material::Backdrop(BackdropMaterial::frosted_glass(page));
         theme.motion.hover = crisp(m.hover);
         theme.motion.toggle = crisp(m.hover);
         theme.motion.fast_spatial = crisp(m.moving);
@@ -483,6 +529,18 @@ impl Look {
         theme.radius.sm = self.g(k.radius[0]);
         theme.radius.md = self.g(k.radius[1]);
         theme.radius.lg = self.g(k.radius[2]);
+        theme.size.list_max_height = self.g(self.ui.menu.list);
+        let ui = &self.ui.settings;
+        for toggle in &mut theme.size.toggles {
+            toggle.switch_width = self.g(ui.switch.width);
+            toggle.switch_height = self.g(ui.switch.height);
+            toggle.switch_inset = self.g(ui.switch.inset);
+        }
+        // A round knob at rest, on, under the pointer and held: the look's own is as wide as its track.
+        let knob = Some(Size::new(self.g(ui.switch.knob), self.g(ui.switch.knob)));
+        let thumb = &mut theme.parts.switch_thumb;
+        (thumb.off, thumb.on, thumb.hover, thumb.pressed) = (knob, knob, knob, knob);
+        self.dress(&mut theme.styles);
         theme.text.font_family = Some(self.ui.kind.text.clone().into());
         theme.text.mono_families = MONO;
         // A terminal wants its rows: a slimmer bar than GNOME's 46 px header.
@@ -524,6 +582,32 @@ impl Look {
             }
         }
         theme.set(cx);
+    }
+
+    /// Parallax's controls in our colours: a value lies in a well, what is chosen has a tick and no weight of its own.
+    fn dress(&self, styles: &mut ThemeStyles) {
+        let (r, text) = (&self.roles, self.text());
+        let (well, over) = (self.well(), self.wash(self.ui.menu.hover));
+        let none = Hsla::transparent_black();
+        styles.select = StyleSheet::default()
+            .part(SelectPart::Trigger, |s| {
+                s.bg(well).border_color(none).text_size(text)
+            })
+            .part(SelectPart::Option, |s| s.text_size(text))
+            .part_state(SelectPart::Option, State::Checked, |s| s.bg(none))
+            .part_state(SelectPart::Option, State::Hovered, |s| s.bg(over));
+        styles.combobox = styles.select.clone();
+        styles.text_field = StyleSheet::default().part(TextFieldPart::Field, |s| {
+            s.bg(well).border_color(none).text_size(text)
+        });
+        // A list that goes on is cut off at its end: that says so.
+        styles.scrollbar = StyleSheet::default()
+            .part(ScrollbarPart::Track, |s| s.opacity(0.))
+            .part(ScrollbarPart::Thumb, |s| s.opacity(0.));
+        let (rest, on) = (hsla(r.ink2), hsla(r.on_accent));
+        styles.switch = StyleSheet::default()
+            .part(TogglePart::Thumb, |s| s.bg(rest))
+            .part_state(TogglePart::Thumb, State::Checked, |s| s.bg(on));
     }
 }
 
@@ -805,6 +889,7 @@ mod tests {
         "tabs.close",
         "tabs.strip",
         "tabs.stripGap",
+        "tabs.more",
         "tabs.rail",
         "tabs.railMin",
         "tabs.railMax",
@@ -839,6 +924,8 @@ mod tests {
         "menu.pad",
         "menu.corner",
         "menu.margin",
+        "menu.list",
+        "menu.field",
         "controls.sizes.*.*",
         "controls.gap",
         "controls.icon",
@@ -846,8 +933,26 @@ mod tests {
         "controls.overlay",
         "controls.radius.*",
         "programs.markSize",
-        "settings.welcomeWidth",
-        "settings.welcomeMark",
+        "permission.size.*",
+        "permission.icon",
+        "permission.gap",
+        "permission.lookMs",
+        "permission.waitMs",
+        "settings.welcome.most",
+        "settings.welcome.least",
+        "settings.welcome.words",
+        "settings.welcome.margin",
+        "settings.welcome.radius",
+        "settings.welcome.pad",
+        "settings.welcome.side",
+        "settings.welcome.bar",
+        "settings.welcome.mark",
+        "settings.welcome.title",
+        "settings.welcome.line",
+        "settings.welcome.gutter",
+        "settings.welcome.themes",
+        "settings.welcome.gap",
+        "settings.welcome.rise",
         "settings.ring",
         "settings.line",
         "settings.row.height",
@@ -1051,12 +1156,21 @@ mod tests {
         "frost.edge",
         "frost.shadow",
         "frost.tint",
+        "frost.field",
         "wash.light",
         "wash.highlight",
         "wash.highlightLight",
         "wash.raised.*",
+        "wash.well",
+        "wash.act",
+        "menu.most",
         "settings.row.hover",
         "settings.welcomeRow.hover",
+        "settings.welcome.share",
+        "settings.welcome.card",
+        "settings.welcome.stain",
+        "settings.welcome.body",
+        "settings.welcome.flat",
         "settings.slider.hover",
         "settings.slider.press",
         "settings.button.press",

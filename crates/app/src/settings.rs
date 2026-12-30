@@ -19,6 +19,7 @@ mod values;
 mod view;
 mod welcome;
 
+pub use page::Ground;
 pub use row::Tip;
 pub use view::Open;
 
@@ -29,7 +30,7 @@ use values::Walked;
 use view::{Go, Turn, View};
 
 use crate::controls::Dress;
-use crate::field::{Field, FieldEvent, Ground};
+use crate::field::{self, Field, FieldEvent};
 use crate::live::{self, Live};
 use crate::look::{Lie, Look, Room, Screen, room};
 use parallax::gpui::{
@@ -67,8 +68,6 @@ pub struct Settings {
     walked: Option<Rc<Walked>>,
     /// The pages whose Advanced fold is open, by id.
     unfolded: HashSet<String>,
-    /// Groups of Your choices pressed shut (they start open).
-    shut: HashSet<String>,
     scroll: ScrollHandle,
     /// The number the pointer was last moved onto: the only one the wheel turns, so a page scrolling under a pointer
     /// at rest changes nothing.
@@ -111,7 +110,7 @@ impl Settings {
         crate::permission::look(cx);
         let search = cx.new(|cx| {
             let mut field = Field::new("", &meta.words.search, look.clone(), cx);
-            field.ground = Ground::Bare;
+            field.ground = field::Ground::Bare;
             field
         });
         let mut fonts = window.text_system().all_font_names();
@@ -158,7 +157,6 @@ impl Settings {
             fonts,
             walked: None,
             unfolded: HashSet::new(),
-            shut: HashSet::new(),
             scroll: ScrollHandle::new(),
             resting: None,
             filter: Filter::All,
@@ -192,7 +190,6 @@ impl Settings {
             | Mode::Colour { typing, .. }
             | Mode::Import(typing) => Some(&typing.field),
             Mode::Idle
-            | Mode::Choice(_)
             | Mode::Bezier(_)
             | Mode::Scrub { .. }
             | Mode::Record { .. }
@@ -319,10 +316,6 @@ impl Settings {
                 cx,
             ),
             Act::Step { path, by } => self.step(&path, by, cx),
-            Act::Choose { path, back } => {
-                cx.stop_propagation();
-                self.choose(&path, back, cx)
-            }
             Act::Walk { back } => {
                 cx.stop_propagation();
                 self.in_window(cx, move |_, window, cx| match back {
@@ -378,7 +371,6 @@ impl Settings {
                     | Mode::Edit { .. }
                     | Mode::AddKey { .. }
                     | Mode::Import(_)
-                    | Mode::Choice(_)
                     | Mode::Colour { .. }
                     | Mode::Bezier(_)
                     | Mode::Scrub { .. }

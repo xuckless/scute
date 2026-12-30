@@ -380,6 +380,6 @@ fn list<T: Clone + 'static>(
         .backdrop(look.milk(m.milk))
         .text_size(size)
         .role(Role::Menu)
-        .children(rows)
+        .children(rows.map(|row| div().flex_none().child(row)))
         .into_any_element()
 }

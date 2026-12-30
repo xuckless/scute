@@ -23,8 +23,6 @@ pub(super) enum Mode<T = Typing, B = Task<()>> {
     },
     /// Pasting settings, or a file's path to read them from.
     Import(T),
-    /// A choice's menu is open.
-    Choice(String),
     /// A colour's picker is open in place, with its hex field; `hsv` is where the picker's knobs sit.
     Colour {
         path: String,
@@ -137,11 +135,6 @@ pub(super) enum Act {
     Walk {
         back: bool,
     },
-    /// The choice whose menu is open goes to the next one, or the one before.
-    Choose {
-        path: String,
-        back: bool,
-    },
     /// The focus goes to the question's other answer.
     Other,
 }
@@ -189,7 +182,6 @@ impl<T, B> Mode<T, B> {
             | Mode::Scrub { path, .. }
             | Mode::Slide { path, .. }
             | Mode::Hold { path, .. }
-            | Mode::Choice(path)
             | Mode::Bezier(path) => under(path, root),
             Mode::Record { action, .. } => under(&join(SHORTCUTS, action), root),
             Mode::Idle | Mode::Import(_) | Mode::FindKey | Mode::Reset => false,
@@ -211,7 +203,6 @@ impl<T, B> Mode<T, B> {
                 | M::Slide { .. }
                 | M::Hold { .. }
                 | M::Reset
-                | M::Choice(_)
                 | M::Colour { .. }
                 | M::Bezier(_)
                 | M::Scrub { .. }
@@ -228,7 +219,6 @@ impl<T, B> Mode<T, B> {
                 | M::Slide { .. }
                 | M::Hold { .. }
                 | M::Reset
-                | M::Choice(_)
                 | M::Colour { .. }
                 | M::Bezier(_)
                 | M::Scrub { .. }
@@ -271,7 +261,6 @@ impl<T, B> Mode<T, B> {
                 | M::Slide { .. }
                 | M::Hold { .. }
                 | M::Reset
-                | M::Choice(_)
                 | M::Colour { .. }
                 | M::Bezier(_)
                 | M::Scrub { .. }
@@ -288,7 +277,6 @@ impl<T, B> Mode<T, B> {
                 | M::Slide { .. }
                 | M::Hold { .. }
                 | M::Reset
-                | M::Choice(_)
                 | M::Colour { .. }
                 | M::Bezier(_)
                 | M::Scrub { .. }
@@ -304,7 +292,6 @@ impl<T, B> Mode<T, B> {
                 | M::Slide { .. }
                 | M::Hold { .. }
                 | M::Reset
-                | M::Choice(_)
                 | M::Colour { .. }
                 | M::Bezier(_)
                 | M::Scrub { .. }) => (m, Act::Ignore),
@@ -355,7 +342,6 @@ impl<T, B> Mode<T, B> {
                 | M::AddKey { .. }
                 | M::Import(_)
                 | M::Reset
-                | M::Choice(_)
                 | M::Colour { .. }
                 | M::Bezier(_)
                 | M::Record { .. }
@@ -374,7 +360,6 @@ impl<T, B> Mode<T, B> {
                 | M::AddKey { .. }
                 | M::Import(_)
                 | M::Reset
-                | M::Choice(_)
                 | M::Colour { .. }
                 | M::Bezier(_)
                 | M::Record { .. }
@@ -393,7 +378,6 @@ impl<T, B> Mode<T, B> {
                 | M::Slide { .. }
                 | M::Hold { .. }
                 | M::Reset
-                | M::Choice(_)
                 | M::Bezier(_)
                 | M::Scrub { .. }
                 | M::Record { .. }
@@ -413,7 +397,6 @@ impl<T, B> Mode<T, B> {
                 | M::Import(_)
                 | M::Slide { .. }
                 | M::Reset
-                | M::Choice(_)
                 | M::Colour { .. }
                 | M::Bezier(_)
                 | M::Scrub { .. }
@@ -421,13 +404,6 @@ impl<T, B> Mode<T, B> {
                 | M::FindKey) => (m, Act::Ignore),
             },
             Event::Walk { back } => match self {
-                M::Choice(path) => {
-                    let act = Act::Choose {
-                        path: path.clone(),
-                        back,
-                    };
-                    (M::Choice(path), act)
-                }
                 M::Reset => (M::Reset, Act::Other),
                 // The keys are no longer the pane's to take a chord from.
                 M::Record { .. } | M::FindKey => (M::Idle, Act::Walk { back }),
@@ -470,9 +446,6 @@ pub(super) mod tests {
     }
     fn import() -> M {
         Mode::Import(())
-    }
-    fn choice() -> M {
-        Mode::Choice("themes/1/name".into())
     }
     fn colour(hsv: [f32; 3]) -> M {
         Mode::Colour {
@@ -600,20 +573,7 @@ pub(super) mod tests {
                 edit(),
                 Redraw,
             ),
-            (
-                "import open",
-                import(),
-                Event::Open(choice()),
-                choice(),
-                Redraw,
-            ),
-            (
-                "choice open",
-                choice(),
-                Event::Open(choice()),
-                choice(),
-                Redraw,
-            ),
+            ("import open", import(), Event::Open(find()), find(), Redraw),
             (
                 "colour open",
                 colour(GREY),
@@ -668,7 +628,6 @@ pub(super) mod tests {
             ("edit done", edit(), Event::Done, idle(), Redraw),
             ("add key done", add_key(), Event::Done, idle(), Redraw),
             ("import done", import(), Event::Done, idle(), Redraw),
-            ("choice done", choice(), Event::Done, idle(), Redraw),
             ("colour done", colour(GREY), Event::Done, idle(), Redraw),
             ("bezier done", bezier(), Event::Done, idle(), Redraw),
             ("scrub done", scrub(false), Event::Done, idle(), Redraw),
@@ -681,7 +640,6 @@ pub(super) mod tests {
             ("edit escape", edit(), Event::Escape, idle(), Take),
             ("add key escape", add_key(), Event::Escape, idle(), Take),
             ("import escape", import(), Event::Escape, idle(), Take),
-            ("choice escape", choice(), Event::Escape, idle(), Take),
             ("colour escape", colour(GREY), Event::Escape, idle(), Take),
             ("bezier escape", bezier(), Event::Escape, idle(), Take),
             ("scrub escape", scrub(false), Event::Escape, idle(), Take),
@@ -704,13 +662,6 @@ pub(super) mod tests {
                 import(),
                 Event::Modifier,
                 import(),
-                Ignore,
-            ),
-            (
-                "choice modifier",
-                choice(),
-                Event::Modifier,
-                choice(),
                 Ignore,
             ),
             (
@@ -810,13 +761,6 @@ pub(super) mod tests {
                 Ignore,
             ),
             (
-                "choice chord",
-                choice(),
-                chord(&["paste"]),
-                choice(),
-                Ignore,
-            ),
-            (
                 "colour chord",
                 colour(GREY),
                 chord(&["paste"]),
@@ -891,7 +835,6 @@ pub(super) mod tests {
             ("edit blur", edit(), Event::Blur, edit(), Ignore),
             ("add key blur", add_key(), Event::Blur, add_key(), Ignore),
             ("import blur", import(), Event::Blur, import(), Ignore),
-            ("choice blur", choice(), Event::Blur, choice(), Ignore),
             (
                 "colour blur",
                 colour(GREY),
@@ -922,7 +865,6 @@ pub(super) mod tests {
             ("edit move", edit(), far(true), edit(), Ignore),
             ("add key move", add_key(), far(true), add_key(), Ignore),
             ("import move", import(), far(true), import(), Ignore),
-            ("choice move", choice(), far(true), choice(), Ignore),
             ("colour move", colour(GREY), far(true), colour(GREY), Ignore),
             ("bezier move", bezier(), far(true), bezier(), Ignore),
             (
@@ -984,13 +926,6 @@ pub(super) mod tests {
                 Ignore,
             ),
             (
-                "choice move released",
-                choice(),
-                far(false),
-                choice(),
-                Ignore,
-            ),
-            (
                 "colour move released",
                 colour(GREY),
                 far(false),
@@ -1038,7 +973,6 @@ pub(super) mod tests {
             ("edit up", edit(), Event::Up, edit(), Ignore),
             ("add key up", add_key(), Event::Up, add_key(), Ignore),
             ("import up", import(), Event::Up, import(), Ignore),
-            ("choice up", choice(), Event::Up, choice(), Ignore),
             ("colour up", colour(GREY), Event::Up, colour(GREY), Ignore),
             ("bezier up", bezier(), Event::Up, bezier(), Ignore),
             (
@@ -1057,7 +991,6 @@ pub(super) mod tests {
             ("edit changed", edit(), inside(), idle(), Redraw),
             ("add key changed", add_key(), inside(), idle(), Redraw),
             ("import changed", import(), inside(), import(), Ignore),
-            ("choice changed", choice(), inside(), idle(), Redraw),
             ("colour changed", colour(GREY), inside(), idle(), Redraw),
             ("bezier changed", bezier(), inside(), idle(), Redraw),
             ("scrub changed", scrub(false), inside(), idle(), Redraw),
@@ -1084,13 +1017,6 @@ pub(super) mod tests {
                 add_key(),
                 outside(),
                 add_key(),
-                Ignore,
-            ),
-            (
-                "choice changed elsewhere",
-                choice(),
-                outside(),
-                choice(),
                 Ignore,
             ),
             (
@@ -1140,7 +1066,6 @@ pub(super) mod tests {
             ("edit hsv", edit(), hsv(), edit(), Ignore),
             ("add key hsv", add_key(), hsv(), add_key(), Ignore),
             ("import hsv", import(), hsv(), import(), Ignore),
-            ("choice hsv", choice(), hsv(), choice(), Ignore),
             (
                 "colour hsv",
                 colour(GREY),
@@ -1235,7 +1160,6 @@ pub(super) mod tests {
             ("edit beat", edit(), Event::Beat, edit(), Ignore),
             ("add key beat", add_key(), Event::Beat, add_key(), Ignore),
             ("import beat", import(), Event::Beat, import(), Ignore),
-            ("choice beat", choice(), Event::Beat, choice(), Ignore),
             (
                 "colour beat",
                 colour(GREY),
@@ -1275,7 +1199,7 @@ pub(super) mod tests {
             ("find beat", find(), Event::Beat, find(), Ignore),
             ("slide beat", slide(), Event::Beat, slide(), Ignore),
             ("reset beat", reset(), Event::Beat, reset(), Ignore),
-            // Walking the focus: an open menu moves its choice, the question its answer, a chord awaited is let go.
+            // Walking the focus: the question moves its answer, a chord awaited is let go.
             (
                 "idle walk",
                 idle(),
@@ -1303,16 +1227,6 @@ pub(super) mod tests {
                 walk(false),
                 import(),
                 Act::Walk { back: false },
-            ),
-            (
-                "choice walk",
-                choice(),
-                walk(true),
-                choice(),
-                Act::Choose {
-                    path: "themes/1/name".into(),
-                    back: true,
-                },
             ),
             (
                 "colour walk",
@@ -1408,16 +1322,6 @@ pub(super) mod tests {
                 Act::Walk { back: true },
             ),
             ("idle shift up", idle(), plain("up", true), idle(), Ignore),
-            (
-                "choice down",
-                choice(),
-                plain("down", false),
-                choice(),
-                Act::Choose {
-                    path: "themes/1/name".into(),
-                    back: false,
-                },
-            ),
             (
                 "reset tab",
                 reset(),

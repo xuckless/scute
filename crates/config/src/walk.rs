@@ -251,8 +251,8 @@ pub struct Step {
 pub enum Body {
     /// The app's mark.
     Hello,
-    /// These settings' rows, as the pane draws them.
-    Rows { rows: Vec<String> },
+    /// The themes as pictures, then these settings' rows.
+    Looks { rows: Vec<String> },
     /// These Recommendations, by tool name.
     Tools { tools: Vec<String> },
     /// Recommendations' agents row.

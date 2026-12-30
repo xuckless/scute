@@ -555,7 +555,6 @@ pub struct PermissionWords {
     pub name: String,
     pub help: String,
     pub granted: String,
-    pub missing: String,
     pub asking: String,
     /// The system won't say.
     pub untold: String,
@@ -577,10 +576,7 @@ pub struct Place {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsUi {
-    /// The welcome's column at most (grid): narrower when the window is.
-    pub welcome_width: f32,
-    /// The app's mark on the welcome's first step (grid).
-    pub welcome_mark: f32,
+    pub welcome: WelcomeUi,
     /// How thick the ring around what the keyboard is on is (grid).
     pub ring: f32,
     /// How tall a line of words is on a page (grid).
@@ -598,6 +594,46 @@ pub struct SettingsUi {
     pub button: ButtonUi,
     pub themes: ThemesUi,
     pub ask: AskUi,
+}
+
+/// The welcome: a frosted panel of one size on the field, its steps along the top and its buttons along the foot, so
+/// that only what a step holds changes (grid).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WelcomeUi {
+    /// How much of the window it takes, in the window's own proportions; no wider than `most`, and no lower than
+    /// `least` while the window has the room.
+    pub share: f32,
+    pub most: f32,
+    pub least: f32,
+    /// How wide a step's words run beside what it holds, and between the two.
+    pub words: f32,
+    pub gutter: f32,
+    /// What the window keeps free around it.
+    pub margin: f32,
+    pub radius: f32,
+    /// Around the steps, and around everything else.
+    pub pad: f32,
+    pub side: f32,
+    /// How tall the steps are.
+    pub bar: f32,
+    /// The app's mark on the first step.
+    pub mark: f32,
+    /// A step's title, and the room between a step's parts.
+    pub title: f32,
+    pub gap: f32,
+    /// The themes' cards: how much of them shows.
+    pub themes: f32,
+    /// How far a step rises as it comes in.
+    pub rise: f32,
+    /// The wash of ink on the card a step's rows lie on.
+    pub card: f32,
+    /// The title's line, for one that takes two.
+    pub line: f32,
+    /// How much the panel's glass takes from what is behind it, and how much of its own colour it lays over.
+    pub stain: f32,
+    pub body: f32,
+    /// How far from the ground to the ink the glass comes out: what stands in for it where there is none.
+    pub flat: f32,
 }
 
 /// One row of a setting (grid).
@@ -785,6 +821,11 @@ pub struct MenuUi {
     pub pad: f32,
     pub corner: f32,
     pub margin: f32,
+    /// How tall a list of choices grows before it scrolls, how wide its field is (grid), and past how many it is found
+    /// by typing.
+    pub list: f32,
+    pub field: f32,
+    pub most: usize,
     /// How milky the panel's frost is (0..1).
     pub milk: f32,
     /// How much smaller headings and keys are than the text, px.
@@ -815,6 +856,8 @@ pub struct Frost {
     pub shadow: f32,
     /// How far the frost's tint goes from the raised hover colour toward the ink.
     pub tint: f64,
+    /// How far from the ground to the ink the field is on the whole: what frost over it comes to where there is none.
+    pub field: f64,
 }
 
 /// Washes of ink: the highlights on frost and field.
@@ -828,6 +871,9 @@ pub struct Wash {
     pub highlight_light: f32,
     /// What is chosen, or pressed to act, on a page: light theme, dark theme.
     pub raised: [f32; 2],
+    /// What holds a value, on any ground; and how much accent is in the ground of what is pressed to act.
+    pub well: f32,
+    pub act: f32,
 }
 
 /// What Parallax still draws for us (the window controls), on our grid.
@@ -1737,6 +1783,8 @@ pub struct Tabs {
     /// The row of tabs along the top: its height and the gap between tabs.
     pub strip: f32,
     pub strip_gap: f32,
+    /// The arrow at each end of the tabs while more are there than fit, along the way they go.
+    pub more: f32,
     /// The side rail: its width at first, narrowest and widest, its dragged edge, the gap between its tabs.
     pub rail: f32,
     pub rail_min: f32,
@@ -2092,6 +2140,8 @@ pub struct KitCard {
     pub more: String,
     /// Recommendations' words: the button for all, each row's buttons and its state (`{version}` filled in).
     pub set_up_all: String,
+    /// What the row of `set_up_all` is called.
+    pub all: String,
     pub install: String,
     pub remove: String,
     pub installed: String,
