@@ -160,7 +160,7 @@
       "failed": "Couldn't install", "nothing": "the installer finished, but there is no rex",
       "install": "Install", "again": "Try again", "page": "Open download page",
       "by": "Made by Superlogical. Installing accepts their terms", "terms": "Terms",
-      "at": "At {at}. No uninstaller of its own", "folder": "Show folder",
+      "at": "At {at}", "folder": "Show folder",
       "ours": "At {at}, put there by Scute", "remove": "Remove", "removing": "Removing", "kept": "Couldn't remove it"
     },
     "sources": {

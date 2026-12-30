@@ -47,7 +47,7 @@
     "pressKeys": "Press keys", "unset": "Not set", "addKey": "Add a binding", "clearKey": "Clear", "resetKey": "Back to the default",
     "themes": "Themes", "unchange": "As it came", "own": "Make your own", "colours": "Change its colours", "done": "Done", "duplicate": "Duplicate", "remove": "Remove",
     "folder": "Config folder", "open": "Open", "welcome": "The welcome", "again": "Show again", "licences": "Licences",
-    "running": "Running, {} sessions", "session": "Running, 1 session", "stopped": "Not running", "stopping": "Stopping", "stop": "Stop", "unstopped": "Couldn't stop it"
+    "running": "Running, {} sessions", "session": "Running, 1 session", "stopped": "Not running", "stopping": "Stopping", "stop": "Stop", "unstopped": "Couldn't stop it", "starting": "Starting", "start": "Start", "unstarted": "Couldn't start it"
   },
   "pictures": {
     "theme": [

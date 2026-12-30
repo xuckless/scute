@@ -195,6 +195,9 @@ pub struct Words {
     pub stopping: String,
     pub stop: String,
     pub unstopped: String,
+    pub starting: String,
+    pub start: String,
+    pub unstarted: String,
 }
 
 /// A small picture of a terminal: its lines, each in pieces of (colour role, colour role under it, words).

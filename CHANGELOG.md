@@ -37,7 +37,8 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 - Motion, under Layout and motion: Off, Calm or Lively, how fast, and where a new pane grows from. It is Off where your
   system asks for less motion, until you choose.
-- Install Rex from the settings, fetched from Superlogical when you press it, and see whether its server runs, with Stop.
+- Install the Rex server from the settings, fetched from Superlogical when you press it, and remove it again. The same
+  row says whether it runs, and starts or stops it.
 - Add `scee`'s line to your shell from the settings, and take it out again.
 - Choose the shell that new tabs start, and which Rex server to use.
 - Keep a prompt of your own, and turn suggestions or command colours off.
