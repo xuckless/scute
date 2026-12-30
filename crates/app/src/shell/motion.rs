@@ -80,8 +80,11 @@ impl<const N: usize> Tween<N> {
 enum Arrival {
     /// The same arrangement: a window resized, a gap or an edge dragged. Panes are where they are laid out.
     Follow,
-    /// Split, closed, zoomed, evened out: panes glide, new ones pop.
+    /// Split, closed, zoomed, evened out: panes glide, new ones pop. Said once per change, and holding until a pane
+    /// has been laid out under it: the window may draw twice before it paints.
     Glide,
+    /// The same, with its panes laid out.
+    Glided,
 }
 
 /// A pane of the tab on show.
@@ -217,9 +220,9 @@ impl Stage {
         let (tab, place, shape) = (t.id, active, hasher.finish());
         self.ghosts.retain(|_, g| g.presence.moving(now));
         self.arrival = match &self.on {
-            Some(on) if on.tab == tab => match on.shape != shape && !held {
-                true => Arrival::Glide,
-                false => Arrival::Follow,
+            Some(on) if on.tab == tab => match (on.shape != shape && !held, self.arrival) {
+                (true, _) | (false, Arrival::Glide) => Arrival::Glide,
+                (false, Arrival::Follow | Arrival::Glided) => Arrival::Follow,
             },
             Some(on) => {
                 let was = tabs.iter().position(|t| t.id == on.tab);
@@ -233,8 +236,7 @@ impl Stage {
             }
             None => Arrival::Follow,
         };
-        self.on = Some(On { tab, place, shape });
-        for spot in &present {
+        self.on = Some(On { tab, place, shape });        for spot in &present {
             self.ghosts.remove(spot);
         }
         let gone: Vec<Spot> = (self.panes.keys())
@@ -246,7 +248,7 @@ impl Stage {
                 continue;
             };
             // What a pane's `scee` showed goes at once: its view went with it.
-            if self.arrival == Arrival::Glide && matches!(spot, Spot::Pane(_)) {
+            if self.arrival != Arrival::Follow && matches!(spot, Spot::Pane(_)) {
                 let mut presence = Tween::rest(p.presence.at(now), now);
                 presence.go([0.], moves.shut, moves.ease, now);
                 let ghost = Ghost {
@@ -280,7 +282,7 @@ impl Stage {
         if !self.panes.contains_key(spot) {
             let mut presence = Tween::rest([1.], now);
             let mut origin = [0.5, 0.5];
-            if arrival == Arrival::Glide {
+            if arrival != Arrival::Follow {
                 let before = self.panes.values().map(|p| p.place.to);
                 origin = grows_from(self.pane_from, bounds, before);
                 presence = Tween::rest([0.], now);
@@ -298,10 +300,13 @@ impl Stage {
             return Painted::still(bounds);
         };
         match arrival {
-            Arrival::Glide if p.place.to != bounds => {
+            Arrival::Glide | Arrival::Glided if p.place.to != bounds => {
                 p.place.go(bounds, moves.glide, moves.ease, now)
             }
-            Arrival::Glide | Arrival::Follow => p.place.follow(bounds, now),
+            Arrival::Glide | Arrival::Glided | Arrival::Follow => p.place.follow(bounds, now),
+        }
+        if arrival == Arrival::Glide {
+            self.arrival = Arrival::Glided;
         }
         let [at] = p.presence.at(now);
         Painted {
