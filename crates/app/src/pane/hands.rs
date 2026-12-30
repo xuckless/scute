@@ -279,8 +279,11 @@ impl TermPane {
         let m = &k.modifiers;
         let press = pressed(k);
         let app_key = self.chords.iter().any(|(_, c)| *c == press);
-        // Alt+F4 is Windows' own: unheard, the system closes the window.
-        let system = cfg!(target_os = "windows") && m.alt && k.key == "f4";
+        // Unheard, Windows does its own: Alt+F4 closes the window, Alt+Space opens its menu.
+        let system = cfg!(target_os = "windows")
+            && m.alt
+            && !m.control
+            && matches!(k.key.as_str(), "f4" | "space");
         if app_key || system {
             return; // bubbles up to the window's shortcuts
         }

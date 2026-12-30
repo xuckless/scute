@@ -1228,7 +1228,7 @@ impl Scute {
                             div()
                                 .flex_none()
                                 .h(px(ui.bar.height))
-                                .px(px(ui.bar.inset))
+                                .pl(px(ui.bar.inset))
                                 .flex()
                                 .items_center()
                                 .child(div().flex_1().min_w_0().h_full().child(bar))

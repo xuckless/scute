@@ -104,68 +104,69 @@ pub fn bar_end(bar: &Bar) -> Pixels {
     }
 }
 
-/// Our minimise, maximise or restore, and close, drawn as Linux's are, for the end of our bar on Windows. Windows
-/// does what they say itself (`window_control_area`), so its Snap layouts open over maximise. None in full screen,
-/// as no Windows app shows them there.
+/// Minimise, maximise or restore, and close as Windows 11 draws them, for the end of our bar there: as tall as the bar
+/// and against the window's edge, so a throw into the corner closes; close red under the pointer, and
+/// fainter while another window is in use. Windows does what they say itself (`window_control_area`), so its Snap
+/// layouts open over maximise. None in full screen, as no Windows app shows them there.
 pub fn controls(look: &Look, window: &Window) -> Option<Div> {
-    let (caption, r) = (&look.ui.window.caption, &look.roles);
-    let maximized = window.is_maximized();
+    let caption = &look.ui.window.caption;
+    let ink = hsla(look.roles.ink);
+    let plain = (look.wash(caption.hover), look.wash(caption.press), ink);
+    let [red, on_red] = caption.close.map(hsla);
+    let closing = (red, red.opacity(caption.close_press), on_red);
+    // Named as Windows names them, for a screen reader.
     let buttons = [
-        ("minus", WindowControlArea::Min, "Minimise", None),
-        match maximized {
-            true => ("minimize", WindowControlArea::Max, "Restore", None),
-            false => ("maximize", WindowControlArea::Max, "Maximise", None),
+        ("minus", WindowControlArea::Min, "Minimize", plain),
+        match window.is_maximized() {
+            true => ("minimize", WindowControlArea::Max, "Restore", plain),
+            false => ("maximize", WindowControlArea::Max, "Maximize", plain),
         },
-        ("x", WindowControlArea::Close, "Close", Some(r.red)),
+        ("x", WindowControlArea::Close, "Close", closing),
     ];
+    let rest = match window.is_window_active() {
+        true => ink,
+        false => ink.opacity(caption.quiet),
+    };
     (!window.is_fullscreen()).then(|| {
         div()
             .flex_none()
             .h_full()
             .flex()
-            .items_center()
-            .gap(look.g(caption.gap))
             // Room to take hold of, however full the bar is.
             .child(
                 div()
-                    .w(look.g(caption.button))
+                    .w(px(caption.width))
                     .h_full()
                     .window_control_area(WindowControlArea::Drag),
             )
-            .children(buttons.map(|(glyph, area, label, danger)| {
-                let hover = danger.map_or(look.wash(caption.hover), hsla);
-                let press = danger.map_or(look.wash(caption.press), |c| hsla(c).opacity(0.8));
-                let lit = danger.map(|_| hsla(r.on_accent));
+            // On the frost of the bar's own buttons, or the field's dashes would read as glyphs.
+            .child(
                 div()
-                    .id(label)
-                    .group(label)
+                    .h_full()
                     .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(look.g(caption.button))
-                    .window_control_area(area)
-                    // The press is the button's: the frame under it must not take it for a window drag.
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .role(Role::Button)
-                    .aria_label(label)
-                    .child(
+                    .rounded_bl(look.g(look.ui.bar.radius))
+                    .backdrop(look.milk(look.ui.bar.milk))
+                    .children(buttons.map(|(glyph, area, label, (hover, press, lit))| {
                         div()
-                            .id("circle")
+                            .id(label)
                             .flex()
                             .items_center()
                             .justify_center()
-                            .size(look.g(caption.circle))
-                            .rounded_full()
-                            .bg(look.wash(caption.rest))
-                            .text_color(hsla(r.ink))
-                            .group_hover(label, move |d| {
-                                let d = d.bg(hover);
-                                lit.map_or(d.clone(), |c| d.text_color(c))
+                            .w(px(caption.width))
+                            .h_full()
+                            .text_color(rest)
+                            .hover(move |d| d.bg(hover).text_color(lit))
+                            .active(move |d| d.bg(press).text_color(lit))
+                            .window_control_area(area)
+                            // The press is the button's: the frame under it must not take it for a window drag.
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.prevent_default()
                             })
-                            .group_active(label, move |d| d.bg(press))
-                            .child(icon(glyph)),
-                    )
-            }))
+                            .role(Role::Button)
+                            .aria_label(label)
+                            .child(icon(glyph))
+                    })),
+            )
     })
 }
 

@@ -9,7 +9,8 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 - Tabs slide like workspaces, up and down when they are at the side, and the pill glides to the active one. New panes pop
   open, closed ones fade away, and the others glide to their new places.
-- Windows: Scute draws its own bar and window buttons, and the menu bar is gone. Alt+F4 closes the window instead of
+- Windows: Scute draws its own bar, and the menu bar is gone. Minimize, maximize and close are where and how Windows 11
+  has them: against the corner, as tall as the bar, close red under the pointer. Alt+Space opens the window menu. Alt+F4 closes the window instead of
   going to the program.
 - Mac: Cmd+, opens the settings, as Cmd+E still does, and the shortcuts are on Cmd+/.
 - Closing one of several windows ends its programs, as closing its tabs would. Sessions you opened whole keep running.
