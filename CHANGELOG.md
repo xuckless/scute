@@ -50,6 +50,8 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A drawing (SVG) shown with `scee` can no longer load other files, and one that is far too large or deep is refused.
+- Animated GIFs move, and so do drawings with CSS animations.
 - What you do while Rex is reconnecting is no longer lost, your panes are yours again afterwards, and a pane that opens
   at that moment waits for it.
 - An accent typed as the first key after a film, a picture or a table combines.
