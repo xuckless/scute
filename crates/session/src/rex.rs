@@ -11,6 +11,7 @@
 //! inside one session (`session.view`) are read by `Link::view` for the app to follow.
 
 use crate::prefer::preferred;
+use crate::stream::{Stream, dial};
 use crate::wire::{self, Act, Delivery, Event, Next, Route, Seq, Wire};
 use crate::{Answers, Error, IN_CAP, Input, LinkState, OUT_CAP, On, Output, Pane, Tuning};
 use base64::Engine as _;
@@ -21,12 +22,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
-// The one place Rex's transport is named: a Unix socket. Windows has none, so Rex is not offered there (see
-// `default_socket`) and the local backend is used.
-#[cfg(not(unix))]
-use tokio::io::DuplexStream as Stream;
-#[cfg(unix)]
-use tokio::net::UnixStream as Stream;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, http::HeaderValue};
@@ -37,9 +32,6 @@ const SHELL_FLAVOR: &str = "com.superlogical.terminal.shell";
 /// Where a personal Rex server listens on this machine: a Mac has no runtime folder, so Rex keeps its socket with its
 /// own files there.
 pub fn default_socket() -> Option<PathBuf> {
-    if cfg!(not(unix)) {
-        return None;
-    }
     let chosen = preferred().server;
     if !chosen.is_empty() {
         return Some(socket_path(&chosen));
@@ -48,10 +40,13 @@ pub fn default_socket() -> Option<PathBuf> {
     if let Some(s) = std::env::var("REX_SERVER").ok().filter(|s| !s.is_empty()) {
         return Some(socket_path(&s));
     }
-    if cfg!(target_os = "macos") {
-        let home = scute_config::store::home_dir()?;
-        return Some(home.join("Library/Application Support/rex/server.sock"));
-    }
+    #[cfg(windows)]
+    return crate::stream::own_pipe();
+    #[cfg(target_os = "macos")]
+    return Some(
+        scute_config::store::home_dir()?.join("Library/Application Support/rex/server.sock"),
+    );
+    #[cfg(not(any(windows, target_os = "macos")))]
     runtime_socket().or_else(|| {
         let ours = scute_config::store::state_dir()?;
         Some(ours.with_file_name("rex").join("run/server.sock"))
@@ -74,8 +69,11 @@ pub(crate) fn runtime_socket() -> Option<PathBuf> {
 }
 
 /// The path in a server's address. `unix://` addresses are percent-encoded: on a Mac, Rex's own `REX_SERVER` spells
-/// "Application Support" with `%20`. A path without the scheme is taken as it is.
+/// "Application Support" with `%20`. A pipe's is `npipe:////./pipe/name`. A path without a scheme is taken as it is.
 pub(crate) fn socket_path(address: &str) -> PathBuf {
+    if let Some(pipe) = address.strip_prefix("npipe://") {
+        return PathBuf::from(pipe.replace('/', "\\"));
+    }
     let Some(path) = address.strip_prefix("unix://") else {
         return PathBuf::from(address);
     };
@@ -154,16 +152,6 @@ pub(crate) async fn within<T>(limit: Duration, fut: impl Future<Output = T>) -> 
     tokio::time::timeout(limit, fut)
         .await
         .map_err(|_| Error::Protocol("no sign of life in time".into()))
-}
-
-#[cfg(unix)]
-async fn dial(socket: &Path) -> std::io::Result<Stream> {
-    Stream::connect(socket).await
-}
-
-#[cfg(not(unix))]
-async fn dial(_socket: &Path) -> std::io::Result<Stream> {
-    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 async fn websocket(socket: &Path, path: &str, protocol: &str) -> Result<Ws, Error> {
@@ -1332,9 +1320,23 @@ pub(crate) fn shell(socket: &Path, cwd: Option<&Path>) -> Value {
     if let Some(dir) = cwd {
         options.insert("cwd".into(), json!(dir));
     }
-    let chosen = preferred().shell;
-    if !chosen.is_empty() && default_socket().is_some_and(|s| s == socket) {
-        options.insert("shell".into(), json!(chosen));
+    if default_socket().is_some_and(|s| s == socket) {
+        let chosen = preferred().shell;
+        let program = match chosen.is_empty() {
+            true => scute_config::store::default_shell(),
+            false => chosen.clone(),
+        };
+        // With a command, `shell` is what runs it: nothing does.
+        match crate::local::command(&program) {
+            Some(command) => {
+                options.insert("shell".into(), json!("none"));
+                options.insert("command".into(), json!(command));
+            }
+            None if chosen.is_empty() => {}
+            None => {
+                options.insert("shell".into(), json!(chosen));
+            }
+        }
     }
     match options.is_empty() {
         true => json!({"block": {"flavor": SHELL_FLAVOR}}),

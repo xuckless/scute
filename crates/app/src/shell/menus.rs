@@ -10,6 +10,7 @@ use crate::live;
 use crate::look::caps;
 use crate::menu::{Row, Tail};
 use crate::programs::glyph;
+use crate::settings::Open;
 use parallax::gpui::{
     App, AppContext as _, Context, Pixels, Point, SharedString, Window, point, px,
 };
@@ -217,17 +218,21 @@ impl Scute {
             .map(|n| row(n, false, String::new(), Pick::Saved(n.clone())))
             .peekable();
         let saved_head = (saved.peek()).map(|_| [Row::Line, Row::Head(w.saved.clone().into())]);
-        // Without Rex here: start it when it is installed, else say sessions run here.
+        // Without Rex here: start it when it is installed, else say sessions run here and offer it.
+        let offer = |icon: &'static str, label: &str, pick| Row::Item {
+            icon: icon.into(),
+            label: label.to_owned().into(),
+            keys: String::new(),
+            on: false,
+            lit: false,
+            pick,
+        };
         let missing = (!on_rex && self.server(cx).is_none()).then(|| match rex_installed() {
-            true => Row::Item {
-                icon: "play".into(),
-                label: w.start.clone().into(),
-                keys: String::new(),
-                on: false,
-                lit: false,
-                pick: Pick::StartRex,
-            },
-            false => Row::Head(w.missing.clone().into()),
+            true => vec![offer("play", &w.start, Pick::StartRex)],
+            false => vec![
+                Row::Head(w.missing.clone().into()),
+                offer("package", &w.install, Pick::InstallRex),
+            ],
         });
         field
             .into_iter()
@@ -244,7 +249,7 @@ impl Scute {
                     .into_iter()
                     .filter_map(|n| self.action_row(n)),
             )
-            .chain(missing)
+            .chain(missing.into_iter().flatten())
             .chain([Row::Line])
             .chain(m.sessions.iter().filter_map(|n| self.action_row(n)))
             .chain([Row::Line])
@@ -628,6 +633,7 @@ impl Scute {
             | Pick::Session(_)
             | Pick::Host(..)
             | Pick::StartRex
+            | Pick::InstallRex
             | Pick::RenameHeld => {}
         }
         self.open(Over::None, window, cx);
@@ -702,6 +708,10 @@ impl Scute {
                 {
                     self.open_session(link.clone(), id, window, cx)
                 }
+            }
+            Pick::InstallRex => {
+                crate::card::rex::install(cx);
+                self.settings(Open::Page(crate::card::RECOMMEND), window, cx)
             }
             Pick::StartRex => {
                 cx.spawn_in(window, async move |this, cx| {

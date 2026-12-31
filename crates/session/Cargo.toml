@@ -22,6 +22,11 @@ tokio-tungstenite = "0.30.0"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(windows)'.dependencies]
+tokio = { version = "1.54.2", features = ["process"] }
+# Whose pipe Rex's is (stream.rs), at the version Parallax uses.
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Pipes", "Win32_System_Threading"] }
+
 [dev-dependencies]
 scute-vt = { path = "../vt" }
 

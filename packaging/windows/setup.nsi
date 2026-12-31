@@ -391,9 +391,15 @@ Section
   {{#each binaries}}
   !insertmacro SetAside "{{this}}"
   {{/each}}
+  {{#each resources}}
+  !insertmacro SetAside "{{this}}"
+  {{/each}}
   ClearErrors
   File "/oname=${PROGRAM}" "{{main_binary_path}}"
   {{#each binaries}}
+  File "/oname={{this}}" "{{@key}}"
+  {{/each}}
+  {{#each resources}}
   File "/oname={{this}}" "{{@key}}"
   {{/each}}
   ${If} ${Errors}
@@ -401,6 +407,9 @@ Section
   ${EndIf}
   Delete "$INSTDIR\${PROGRAM}.*.old"
   {{#each binaries}}
+  Delete "$INSTDIR\\{{this}}.*.old"
+  {{/each}}
+  {{#each resources}}
   Delete "$INSTDIR\\{{this}}.*.old"
   {{/each}}
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -433,6 +442,9 @@ Function .onInstFailed
     {{#each binaries}}
     !insertmacro PutBack "{{this}}"
     {{/each}}
+    {{#each resources}}
+    !insertmacro PutBack "{{this}}"
+    {{/each}}
   ${EndIf}
   ${IfNot} ${Silent}
     SendMessage $WorkingLine ${WM_SETTEXT} 0 "STR:${WORD_FAILED}"
@@ -452,6 +464,10 @@ Section Uninstall
   ${EndIf}
   Delete "$INSTDIR\${PROGRAM}.*.old"
   {{#each binaries}}
+  Delete "$INSTDIR\\{{this}}"
+  Delete "$INSTDIR\\{{this}}.*.old"
+  {{/each}}
+  {{#each resources}}
   Delete "$INSTDIR\\{{this}}"
   Delete "$INSTDIR\\{{this}}.*.old"
   {{/each}}

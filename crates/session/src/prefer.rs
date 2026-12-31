@@ -47,7 +47,7 @@ pub enum Server {
 
 /// `rex server <what>`, addressed to the server Scute uses and never starting one.
 fn server(what: &[&str]) -> Command {
-    let mut cmd = Command::new(rex_program().unwrap_or_else(|| "rex".into()));
+    let mut cmd = scute_config::helper(rex_program().unwrap_or_else(|| "rex".into()));
     cmd.arg("server").args(what).arg("--autostart=false");
     if let Some(socket) = default_socket() {
         cmd.arg("--server").arg(address(&socket));
@@ -56,9 +56,12 @@ fn server(what: &[&str]) -> Command {
     cmd
 }
 
-/// A socket's path as the address `rex` takes (a Mac's has a space in it).
+/// A socket's path, or a pipe's, as the address `rex` takes (a Mac's has a space in it).
 fn address(socket: &Path) -> String {
     let path = socket.to_string_lossy();
+    if path.starts_with(r"\\") {
+        return format!("npipe://{}", path.replace('\\', "/"));
+    }
     let path = path.replace('%', "%25").replace(' ', "%20");
     format!("unix://{path}")
 }
@@ -139,7 +142,7 @@ pub fn start_rex() -> Result<(), Error> {
         worked(&done)?;
     }
     let rex = rex_program().unwrap_or_else(|| "rex".into());
-    let mut cmd = Command::new(rex);
+    let mut cmd = scute_config::helper(rex);
     cmd.args(["server", "start"]).stdin(Stdio::null());
     worked(&cmd.output()?)
 }

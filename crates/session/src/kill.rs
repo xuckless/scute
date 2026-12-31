@@ -52,7 +52,7 @@ pub fn kill_tree(root: i32) {
 
 #[cfg(windows)]
 pub fn kill_tree(root: i32) {
-    let _ = std::process::Command::new("taskkill")
+    let _ = scute_config::helper("taskkill")
         .args(["/F", "/T", "/PID", &root.to_string()])
         .output();
 }

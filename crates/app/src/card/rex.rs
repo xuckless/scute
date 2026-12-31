@@ -99,18 +99,13 @@ impl Rex {
             (s @ (R::Waiting | R::Failed(_)), E::Looked(None)) => (s, Step::Nothing),
             // A look that was on its way when the download began says nothing about it.
             (s @ (R::Unlooked | R::Fetching(_)), E::Looked(_)) => (s, Step::Nothing),
-            // `Waiting` can be left this way when the installer was closed unfinished.
-            (R::Missing | R::Waiting | R::Failed(_), E::Install) => {
+            // `Waiting` can be left this way when the installer was closed unfinished. The sessions menu offers it
+            // before anything has looked.
+            (R::Unlooked | R::Looking | R::Missing | R::Waiting | R::Failed(_), E::Install) => {
                 (R::Fetching(None), Step::Fetch)
             }
             (
-                s @ (R::Unlooked
-                | R::Looking
-                | R::Fetching(_)
-                | R::Installing
-                | R::There(_)
-                | R::Removing(_)
-                | R::Kept(..)),
+                s @ (R::Fetching(_) | R::Installing | R::There(_) | R::Removing(_) | R::Kept(..)),
                 E::Install,
             ) => (s, Step::Nothing),
             (R::There(found) | R::Kept(found, _), E::Remove) if found.ours => {
@@ -278,6 +273,34 @@ fn watch(source: RexSource, data: PathBuf, cx: &mut App) {
     .detach();
 }
 
+/// Looks whether Rex is here, unless something has.
+pub fn look_first(cx: &mut App) {
+    if state(cx) == Rex::Unlooked {
+        cx.defer(|cx| go(Event::Look, cx));
+    }
+}
+
+/// Starts the download, as the Install button does.
+pub fn install(cx: &mut App) {
+    go(Event::Install, cx)
+}
+
+/// What a row that can't work without Rex says of it: `needs` or how far the install is, and the button's word where it
+/// can be pressed. None where Rex is here, or isn't known yet.
+pub fn needed(needs: &str, cx: &App) -> Option<(String, Option<String>)> {
+    let words = live::design(cx).shell.rex.words.clone();
+    let now = state(cx);
+    let told = told(&now, &words, String::new());
+    let button = told.install.map(str::to_owned);
+    match now {
+        Rex::Unlooked | Rex::Looking | Rex::There(_) | Rex::Removing(_) | Rex::Kept(..) => None,
+        Rex::Missing => Some((needs.to_owned(), button)),
+        Rex::Fetching(_) | Rex::Installing | Rex::Waiting | Rex::Failed(_) => {
+            Some((told.said, button))
+        }
+    }
+}
+
 /// What the rows say in one state.
 struct Told<'a> {
     name: &'a str,
@@ -328,10 +351,8 @@ pub fn rows(
 ) -> Vec<AnyElement> {
     let rex = live::design(cx).shell.rex.clone();
     let words = &rex.words;
+    look_first(cx);
     let now = state(cx);
-    if now == Rex::Unlooked {
-        cx.defer(|cx| go(Event::Look, cx));
-    }
     let then = source(cx).map(|s| s.then).unwrap_or_default();
     let Told {
         name,
@@ -528,8 +549,8 @@ mod tests {
             (
                 E::Install,
                 [
-                    stay(R::Unlooked),
-                    stay(R::Looking),
+                    begin(),
+                    begin(),
                     begin(),
                     stay(R::Fetching(None)),
                     stay(R::Installing),

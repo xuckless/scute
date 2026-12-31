@@ -50,8 +50,12 @@ Linked in, from source:
 Crates under MPL-2.0 (`option-ext`, `dwrote`) are used as they come from crates.io, unmodified. A crate offering a
 choice of licences is used under its permissive one (`self_cell` under Apache-2.0, `r-efi` under MIT or Apache-2.0).
 
-Used at run time from the system, not bundled: GStreamer (LGPL-2.1+), WPE WebKit (LGPL-2.1+ and BSD-2-Clause), PDFium
-(BSD-3-Clause and Apache-2.0), bubblewrap (LGPL-2.0+). They are opened with `dlopen`, never linked into Scute.
+Shipped beside the program on Linux and Windows, opened with `dlopen`: PDFium (BSD-3-Clause and Apache-2.0), as built by
+https://github.com/bblanchon/pdfium-binaries (MIT), unmodified. Its licences and those of what it links in lie next to it
+as `pdfium-licenses.txt` and `pdfium-licenses-rust.html` (scripts/pdfium.sh).
+
+Used at run time from the system, not bundled: GStreamer (LGPL-2.1+), WPE WebKit (LGPL-2.1+ and BSD-2-Clause), bubblewrap
+(LGPL-2.0+). They are opened with `dlopen`, never linked into Scute.
 
 Installed on the person's click (downloaded at a pinned version and checked against its sha256, not bundled):
 

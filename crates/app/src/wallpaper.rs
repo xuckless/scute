@@ -191,7 +191,7 @@ const PROBE: std::time::Duration = std::time::Duration::from_secs(5);
 pub fn player() -> bool {
     static THERE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *THERE.get_or_init(|| {
-        let mut cmd = std::process::Command::new("ffmpeg");
+        let mut cmd = scute_config::helper("ffmpeg");
         cmd.arg("-version")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -224,7 +224,7 @@ impl Player {
             .and_then(|n| n.checked_mul(4))
             .filter(|n| *n <= (1 << 28))
             .ok_or("wallpaper film is too large to play")?;
-        let mut child = std::process::Command::new("ffmpeg")
+        let mut child = scute_config::helper("ffmpeg")
             .args(["-v", "error"])
             .args(&w.decode)
             .args(["-re", "-stream_loop", "-1", "-i"])
@@ -459,7 +459,7 @@ pub fn import(from: &Path, w: &Wallpaper) -> Result<PathBuf, String> {
             );
             let converted = w.encoders.iter().find_map(|(kind, args)| {
                 let to = dir.join(format!("{stem}.moving.{kind}"));
-                let mut cmd = std::process::Command::new("ffmpeg");
+                let mut cmd = scute_config::helper("ffmpeg");
                 cmd.args(["-v", "error", "-y", "-i"])
                     .arg(from)
                     .args(["-an", "-vf", &scale])
@@ -505,7 +505,7 @@ pub fn import(from: &Path, w: &Wallpaper) -> Result<PathBuf, String> {
                     "scale='min({},iw)':'min({},ih)':force_original_aspect_ratio=decrease",
                     w.most, w.most
                 );
-                let mut cmd = std::process::Command::new("ffmpeg");
+                let mut cmd = scute_config::helper("ffmpeg");
                 cmd.args(["-v", "error", "-i"])
                     .arg(from)
                     .args([

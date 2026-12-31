@@ -578,6 +578,16 @@ impl Settings {
                 let server = self.rex_server(cx);
                 crate::card::rex::rows(look, ui, tip, server, cx)
             }
+            Part::NeedsRex => {
+                crate::card::rex::look_first(cx);
+                match crate::card::rex::needed("", cx) {
+                    Some(_) => {
+                        let ui = (Dress::Page, &self.row_ui());
+                        crate::card::rex::rows(look, ui, tip, None, cx)
+                    }
+                    None => Vec::new(),
+                }
+            }
             Part::Pair => self.pair_rows(cx),
             Part::Sample => vec![self.sample().into_any_element()],
             Part::About => vec![crate::update::about(look, cx)],

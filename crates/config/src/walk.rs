@@ -48,6 +48,8 @@ pub struct Meta {
     pub map: bool,
     /// Left out of the pane.
     pub hidden: bool,
+    /// The tool (`shell.json` `tools`) it does nothing without: shown only where that one can be had.
+    pub needs: Option<String>,
     /// What one item of this list is called, before its number.
     pub item: Option<String>,
     /// Keys an object may hold but ships without, with the value each starts from when set (the field's shape).
@@ -112,6 +114,9 @@ pub enum Part {
     /// Rex: installing it, and whether it is here.
     #[serde(rename = "@rex")]
     Rex,
+    /// The same, where Rex isn't here, on a page that does nothing without it.
+    #[serde(rename = "@needsRex")]
+    NeedsRex,
     /// Letting a phone or another computer into this computer's Rex.
     #[serde(rename = "@pair")]
     Pair,
@@ -387,6 +392,8 @@ pub enum When {
     Always,
     /// Only where there is no Rex yet.
     NoRex,
+    /// Only on Windows: a fix nobody else needed.
+    Windows,
 }
 
 /// One thing that is new, in plain words.

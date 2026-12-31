@@ -1,0 +1,73 @@
+# Scute's agnoster for Starship on Windows (Apache-2.0): the same blocks as agnoster.toml, whose git block and root mark
+# are `sh` scripts that Windows has no `sh` for. Starship's own git modules draw this one: a branch, or a commit when
+# detached, then what changed, in a block of its own.
+add_newline = false
+palette = "agnoster"
+format = """\
+[ ](bg:black)\
+(${status}[ ](bg:black))\
+${username}[@](bg:black)${hostname}\
+[ ](bg:black)[\ue0b0](fg:black bg:folder)\
+${directory}${git_branch}${git_commit}${git_state}${git_status}\
+[\ue0b0](fg:prev_bg) """
+
+[palettes.agnoster]
+folder = "blue"
+clean = "green"
+changed = "yellow"
+
+[status]
+disabled = false
+format = "[$symbol](fg:red bg:black)"
+symbol = "✘"
+not_executable_symbol = "✘"
+not_found_symbol = "✘"
+sigint_symbol = "✘"
+signal_symbol = "✘"
+map_symbol = false
+pipestatus = false
+
+[username]
+show_always = true
+format = "[$user]($style)"
+style_user = "bg:black"
+style_root = "fg:yellow bg:black"
+
+[hostname]
+ssh_only = false
+ssh_symbol = ""
+trim_at = "."
+format = "[$hostname](bg:black)"
+
+[directory]
+truncation_length = 1000
+truncate_to_repo = false
+home_symbol = "~"
+read_only = ""
+format = "[ $path ](fg:black bg:folder)"
+
+[git_branch]
+only_attached = true
+symbol = "\ue0a0"
+format = "[\ue0b0](fg:prev_bg bg:clean)[ $symbol $branch ](fg:black bg:clean)"
+
+[git_commit]
+only_detached = true
+format = "[\ue0b0](fg:prev_bg bg:clean)[ ➦ $hash ](fg:black bg:clean)"
+
+[git_state]
+format = "[$state ](fg:black bg:clean)"
+rebase = ">R>"
+merge = ">M<"
+bisect = "<B>"
+
+[git_status]
+format = "([\ue0b0](fg:prev_bg bg:changed)[ $ahead_behind$conflicted$modified$deleted$untracked$staged ](fg:black bg:changed))"
+ahead = "↱"
+behind = "↰"
+diverged = "⇅"
+conflicted = "±"
+modified = "±"
+deleted = "±"
+untracked = "?"
+staged = "✚"

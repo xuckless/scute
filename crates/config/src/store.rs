@@ -193,6 +193,29 @@ pub fn rex_program(places: &[String]) -> Option<PathBuf> {
     })
 }
 
+/// Where `path` really is, spelled as a person would. Windows answers in a form of its own (`\\?\C:\…`) that players,
+/// browsers and people don't read.
+pub fn real_path(path: &Path) -> std::io::Result<PathBuf> {
+    let real = std::fs::canonicalize(path)?;
+    Ok(real
+        .to_str()
+        .map_or_else(|| real.clone(), |p| plain(p).into()))
+}
+
+/// The longest path Windows takes in its plain spelling.
+const PLAIN_MAX: usize = 260;
+
+fn plain(path: &str) -> String {
+    match path.strip_prefix(r"\\?\") {
+        Some(rest) if rest.len() < PLAIN_MAX => match rest.strip_prefix(r"UNC\") {
+            Some(share) => format!(r"\\{share}"),
+            None if rest.as_bytes().get(1) == Some(&b':') => rest.to_owned(),
+            None => path.to_owned(),
+        },
+        _ => path.to_owned(),
+    }
+}
+
 /// The person's home folder: `$HOME`, or `%USERPROFILE%` on Windows.
 pub fn home_dir() -> Option<PathBuf> {
     var(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
@@ -801,4 +824,25 @@ fn split(path: &str) -> Option<(usize, String)> {
 
 fn stamp(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain;
+
+    #[test]
+    fn a_windows_path_reads_plainly() {
+        let long = format!(r"\\?\C:\{}", "a".repeat(300));
+        for (path, want) in [
+            (r"\\?\C:\a b\film.mp4", r"C:\a b\film.mp4"),
+            (r"\\?\UNC\box\films\a.mp4", r"\\box\films\a.mp4"),
+            // Neither has another spelling.
+            (r"\\?\Volume{1b3}\a.mp4", r"\\?\Volume{1b3}\a.mp4"),
+            (&long, &long),
+            (r"C:\film.mp4", r"C:\film.mp4"),
+            ("/home/me/film.mp4", "/home/me/film.mp4"),
+        ] {
+            assert_eq!(plain(path), want, "{path}");
+        }
+    }
 }

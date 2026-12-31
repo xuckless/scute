@@ -30,7 +30,7 @@
         {"id": "menus", "name": "Menus and bar", "icon": "tabs-top", "cards": [["ui/bar/buttons"], ["ui/menu/commands", "ui/menu/sessions"], ["ui/palette/first"]], "roots": ["ui/bar", "ui/menu", "ui/palette", "ui/activity", "ui/actions"]},
         {"id": "programs", "name": "Programs and icons", "icon": "pulse", "roots": ["ui/programs", "icons"]},
         {"id": "drawing", "name": "Colours and shader", "icon": "contrast", "roots": ["ui/derive", "ui/frost", "ui/shadow", "ui/wash", "ui/backdrop/shader", "ui/backdrop/field"]},
-        {"id": "rex", "name": "Rex connection", "icon": "sessions", "roots": ["ui/rex"]},
+        {"id": "rex", "name": "Rex connection", "icon": "sessions", "cards": [["@needsRex"], ["ui/rex"]]},
         {"id": "kit", "name": "Shell setup", "icon": "package", "roots": ["shell/tools", "shell/recommend", "shell/agents", "shell/skill", "shell/card", "shell/names", "shell/line", "shell/rex"]},
         {"id": "commands", "name": "Commands", "icon": "command", "roots": ["commands"]},
         {"id": "files", "name": "Files as JSON", "icon": "code", "cards": [["@folder"]]}
@@ -469,6 +469,7 @@
     ["ui/rex/words/newHere", {"name": "New session row"}],
     ["ui/rex/words/start", {"name": "Start Rex row"}],
     ["ui/rex/words/missing", {"name": "Rex missing row"}],
+    ["ui/rex/words/install", {"name": "Install Rex row"}],
     ["ui/rex/words/reaching", {"name": "Reaching row"}],
     ["ui/rex/words/saved", {"name": "Saved machines heading"}],
     ["ui/rex/words/ended", {"name": "Under a failed connection"}],
@@ -866,15 +867,15 @@
     ["shell/palette/success", {"name": "After success"}],
     ["shell/palette/error", {"name": "After an error"}],
     ["shell/symbol", {"name": "Prompt mark"}],
-    ["shell/plugins", {"name": "Shell plugins", "item": "Plugin"}],
+    ["shell/plugins", {"name": "Shell plugins", "item": "Plugin", "needs": "sheldon"}],
     ["shell/plugins/*/name", {"name": "Name"}],
     ["shell/plugins/*/github", {"name": "GitHub repository"}],
     ["shell/plugins/*/tag", {"name": "Release"}],
     ["shell/plugins/*/about", {"name": "What it does"}],
     ["shell/plugins/*/licence", {"name": "Licence"}],
     ["shell/plugins/*/on", {"name": "On"}],
-    ["shell/plugins/0/on", {"name": "Suggestions as you type", "help": "In zsh, once Sheldon is set up"}],
-    ["shell/plugins/1/on", {"name": "Colour commands as you type", "help": "In zsh, once Sheldon is set up"}],
+    ["shell/plugins/0/on", {"name": "Suggestions as you type", "help": "In zsh, once Sheldon is set up", "needs": "sheldon"}],
+    ["shell/plugins/1/on", {"name": "Colour commands as you type", "help": "In zsh, once Sheldon is set up", "needs": "sheldon"}],
     ["shell/tools", {"name": "Tools the setup installs", "item": "Tool"}],
     ["shell/tools/*/name", {"name": "Name"}],
     ["shell/tools/*/version", {"name": "Version"}],
@@ -961,6 +962,7 @@
     ["shell/rex/sources/*/url", {"name": "Address"}],
     ["shell/rex/pair", {"name": "Pairing words"}],
     ["shell/rex/pair/name", {"name": "Name"}],
+    ["shell/rex/pair/needs", {"name": "Without Rex"}],
     ["shell/rex/pair/about", {"name": "What it is for"}],
     ["shell/rex/pair/open", {"name": "Pair button"}],
     ["shell/rex/pair/opening", {"name": "While a code is made"}],
@@ -1031,6 +1033,16 @@
     ],
     "read": "Done",
     "news": [
+      {"id": "windows", "steps": [
+        {"id": "fixed", "kind": "notes", "when": "windows", "name": "Fixed", "icon": "check", "title": "Fixed on Windows", "about": "This update repairs what went wrong for people on Windows.", "notes": [
+          {"icon": "play", "name": "MP4 films play, and PDFs open with nothing else to install"},
+          {"icon": "window", "name": "Closing Scute no longer opens empty windows"},
+          {"icon": "branch", "name": "The Agnoster prompt shows your folder and git branch in PowerShell"},
+          {"icon": "sessions", "name": "Rex keeps your terminals running, and your other computers open over ssh"},
+          {"icon": "open", "name": "scee opens files with spaces in their names"},
+          {"icon": "prompt", "name": "Scute shows its icon in the taskbar"}
+        ]}
+      ]},
       {"id": "calm", "steps": [
         {"id": "looks", "kind": "looks", "name": "Looks", "icon": "contrast", "title": "What's new in Scute 1.2", "about": "Pick a theme from its picture. Lower the opacity to see the pattern or your wallpaper behind the text.", "rows": ["ui/pane/opacity", "ui/pane/frost"]},
         {"id": "tabs", "kind": "practice", "name": "Tabs", "icon": "split-right", "title": "Put two tabs side by side", "about": "Drag Notes onto Server, hold it there until it lights up, then let go. Motion sets how much everything moves.", "trial": "tabs", "rows": ["ui/motion/mode"], "sheets": [

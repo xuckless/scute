@@ -21,7 +21,8 @@ esac
 # An agent's commands have no terminal of their own: it is the one of the nearest program above that has.
 tty=/dev/tty
 pid=$PPID
-while ! { : > "$tty"; } 2>/dev/null && [ "${pid:-0}" -gt 1 ]; do
+# (`true`: where `:` can't write, a POSIX shell ends the script.)
+while ! { true > "$tty"; } 2>/dev/null && [ "${pid:-0}" -gt 1 ]; do
   tty=/dev/$(ps -o tty= -p "$pid" | tr -d ' ')
   pid=$(ps -o ppid= -p "$pid" | tr -d ' ')
 done

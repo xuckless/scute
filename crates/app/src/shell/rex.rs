@@ -15,7 +15,7 @@ use parallax::gpui::{
 };
 use scute_session::{
     Layout, Link, SessionRow, Tuning, Window as RexWindow, blocks, default_socket, host_of, reach,
-    saved_hosts, windows,
+    saved_hosts, there, windows,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -624,7 +624,7 @@ impl Scute {
             .into_iter())
         .chain(self.tabs.iter().flat_map(|t| t.root.panes()))
         .find_map(|p| p.read(cx).remote().map(|r| r.link.socket().to_owned()))
-        .or_else(|| default_socket().filter(|s| s.exists()))
+        .or_else(|| default_socket().filter(|s| there(s)))
     }
 
     /// Opens the sessions menu with its field doing `ask`, starting from `text`, and reads the sessions again: this

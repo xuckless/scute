@@ -67,21 +67,23 @@ mac_dmg() {
 
 # What each OS makes: the build of the archive's binaries and where they land (`bins`: scute, then scee), its
 # installers, the kinds of file they leave under target/, what else the archive carries (Linux: what
-# scripts/install.sh needs to put the launcher entry and icons in place), and the archive format. Add a platform as a row here. Every file is named
+# scripts/install.sh needs to put the launcher entry and icons in place), what lies beside the programs in it (PDFium), and
+# the archive format. Add a platform as a row here. Every file is named
 # scute-<version>-<triple>.<kind>, which is how scripts/install.sh finds its own.
 case "$(uname -s)" in
   Linux)  build="cargo build --release --locked -p scute -p scee"; bins="target/release/scute target/release/scee"
           installers="scripts/package.sh deb appimage"; kinds="deb AppImage"
           extra="scripts/install-local.sh packaging/linux data/apps/skink.svg"
+          beside="target/release/*pdfium*"
           archive=tar.gz ;;
   Darwin) build=universal_scee; triple=universal-apple-darwin
           bins="target/parallax/macos/scute/Scute.app/Contents/MacOS/scute target/universal-apple-darwin/release/scee"
           installers=mac_dmg; kinds="dmg"
-          extra=""; archive=tar.gz ;;
+          extra=""; beside=""; archive=tar.gz ;;
   MINGW*|MSYS*|CYGWIN*)
           build="cargo build --release --locked -p scute -p scee"; bins="target/release/scute.exe target/release/scee.exe"
           installers="scripts/package.sh nsis wix"; kinds="exe msi"
-          extra=""; archive=zip ;;
+          extra=""; beside="target/release/*pdfium*"; archive=zip ;;
   *) echo "release.sh: no row for $(uname -s)" >&2; exit 1 ;;
 esac
 
@@ -101,7 +103,7 @@ here() {
   stage=target/release/$name
   rm -rf "$stage" && mkdir -p "$stage"
   # shellcheck disable=SC2086
-  cp $bins LICENSE NOTICE "$stage/"
+  cp $bins $beside LICENSE NOTICE "$stage/"
   cp -R licenses "$stage/licenses"
   # shellcheck disable=SC2086
   for f in $extra; do mkdir -p "$stage/$(dirname "$f")" && cp -R "$f" "$stage/$f"; done

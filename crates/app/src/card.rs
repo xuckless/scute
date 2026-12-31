@@ -571,7 +571,8 @@ fn facts(shell: &ShellKit, data: &Path, cards: Cards) -> Vec<Facts> {
             .iter()
             .filter_map(|name| {
                 let rec = shell.recommend.iter().find(|r| r.tool == *name)?;
-                let tool = shell.tools.iter().find(|t| t.name == *name)?;
+                let tool =
+                    (shell.tools.iter()).find(|t| t.name == *name && kit::within_reach(t, data))?;
                 let install = |state: String| {
                     let job = Job::Install(tool.name.clone());
                     (state, Some((words.install.clone(), true, job)))

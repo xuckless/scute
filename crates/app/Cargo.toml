@@ -43,6 +43,13 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # One Scute at a time where there are no Unix sockets (instance.rs).
 [target.'cfg(windows)'.dependencies]
 parallax-desktop-app-lifecycle = "0.11"
+# The window's icon in the theme's colours (icon/taskbar.rs).
+raw-window-handle = "0.6"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+# The icon and name inside scute.exe (build.rs).
+[build-dependencies]
+embed-resource = "3.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

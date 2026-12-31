@@ -673,6 +673,7 @@ impl TermPane {
     pub fn names(&self) -> (String, String) {
         let (host, path) = self.whereabouts();
         let title = self.term.title();
+        let title = program_of(&title).map_or(title.clone(), str::to_owned);
         let prompt = title.contains('@') && title.contains(':') && !title.contains(' ');
         let folder = path
             .rsplit('/')
@@ -800,3 +801,33 @@ const OPTION_AS_ALT: &[(&str, scute_vt::OptionAsAlt)] = &[
     ("left", scute_vt::OptionAsAlt::Left),
     ("right", scute_vt::OptionAsAlt::Right),
 ];
+
+/// The program a title is only the file of: Windows calls a console by it (`Administrator: C:\…\powershell.exe`) until
+/// what runs says more.
+fn program_of(title: &str) -> Option<&str> {
+    let (_, file) = title.rsplit_once('\\')?;
+    let (name, kind) = file.rsplit_once('.')?;
+    kind.eq_ignore_ascii_case("exe").then_some(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::program_of;
+
+    #[test]
+    fn a_title_that_is_only_a_program() {
+        for (title, want) in [
+            (
+                r"C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe",
+                Some("powershell"),
+            ),
+            (r"Administrator: C:\WINDOWS\system32\cmd.EXE", Some("cmd")),
+            (r"C:\WINDOWS\system32\cmd.exe - ping example.com", None),
+            (r"C:\Users\dev", None),
+            ("notes.exe", None),
+            ("vim", None),
+        ] {
+            assert_eq!(program_of(title), want, "{title}");
+        }
+    }
+}

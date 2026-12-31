@@ -9,6 +9,7 @@
     { "path": "scute", "main": true },
     { "path": "scee" }
   ],
+  "resources": ["target/release/*pdfium*"],
   "icons": [
     "packaging/linux/icons/48x48/cc.skink.Scute.png",
     "packaging/linux/icons/64x64/cc.skink.Scute.png",
@@ -46,6 +47,7 @@
   },
   "appimage": {
     "files": {
+      "target/release/libpdfium.so": "usr/lib/libpdfium.so",
       "data/apps/skink.svg": "usr/share/icons/hicolor/scalable/apps/skink.svg",
       "LICENSE": "usr/share/doc/scute/LICENSE",
       "NOTICE": "usr/share/doc/scute/NOTICE",

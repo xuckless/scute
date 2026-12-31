@@ -24,6 +24,13 @@ pub(super) struct Known {
     pub parent: Option<(Kind, bool)>,
 }
 
+/// Whether the tool of this name can be had here.
+fn reach(tool: &str, cx: &App) -> bool {
+    let tool = (live::design(cx).shell.tools.iter()).find(|t| t.name == tool);
+    tool.zip(scute_kit::data_dir())
+        .is_some_and(|(t, data)| scute_kit::within_reach(t, &data))
+}
+
 /// A theme as its card shows it.
 pub(super) struct Worn {
     pub name: String,
@@ -207,6 +214,7 @@ impl Settings {
                 let now = live::value(cx, file).0.cloned().unwrap_or(Value::Null);
                 self.meta.walk(file, &now)
             })
+            .filter(|row| row.meta.needs.as_deref().is_none_or(|tool| reach(tool, cx)))
             .collect();
         let kinds: HashMap<String, (Kind, bool)> = (rows.iter())
             .map(|r| (r.path.clone(), (r.kind, r.meta.map)))

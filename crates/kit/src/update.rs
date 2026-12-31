@@ -50,7 +50,7 @@ pub fn how(exe: &Path, home: Option<&Path>, appimage: Option<PathBuf>) -> How {
 pub fn newest(repo: &str) -> std::io::Result<String> {
     // Windows' own curl has no `/dev/null`.
     let nowhere = if cfg!(windows) { "NUL" } else { "/dev/null" };
-    let mut ask = Command::new("curl");
+    let mut ask = scute_config::helper("curl");
     ask.args([
         "-fsSI",
         "--proto",

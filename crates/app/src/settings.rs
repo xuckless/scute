@@ -133,22 +133,38 @@ pub fn meta() -> &'static Meta {
 
 /// The steps that tell what is newer than the news `seen`.
 pub fn news(seen: &str) -> Tour {
-    here(
-        meta().welcome.since(seen),
-        scute_session::rex_installed(),
-        crate::permission::HERE,
-    )
+    here(meta().welcome.since(seen), Computer::this())
 }
 
-/// `tour` without the steps that have nothing to say on this computer: `rex` when it is installed, `asks` when the
-/// system asks before programs reach files.
-pub(crate) fn here(mut tour: Tour, rex: bool, asks: bool) -> Tour {
+/// What decides which steps have something to say on a computer.
+#[derive(Clone, Copy)]
+pub(crate) struct Computer {
+    /// Rex is installed.
+    pub rex: bool,
+    /// The system asks before programs reach files.
+    pub asks: bool,
+    pub windows: bool,
+}
+
+impl Computer {
+    fn this() -> Self {
+        Self {
+            rex: scute_session::rex_installed(),
+            asks: crate::permission::HERE,
+            windows: cfg!(windows),
+        }
+    }
+}
+
+/// `tour` without the steps that have nothing to say on this computer.
+pub(crate) fn here(mut tour: Tour, on: Computer) -> Tour {
     tour.steps.retain(|s| {
         let for_them = match s.when {
             When::Always => true,
-            When::NoRex => !rex,
+            When::NoRex => !on.rex,
+            When::Windows => on.windows,
         };
-        for_them && (asks || s.body != Body::Permission)
+        for_them && (on.asks || s.body != Body::Permission)
     });
     tour
 }
@@ -314,13 +330,7 @@ impl Settings {
     /// Shows what `open` asks for.
     pub fn open(&mut self, open: Open, cx: &mut Context<Self>) {
         match open {
-            Open::Welcome => {
-                self.tour = here(
-                    meta().welcome.whole(),
-                    scute_session::rex_installed(),
-                    crate::permission::HERE,
-                )
-            }
+            Open::Welcome => self.tour = here(meta().welcome.whole(), Computer::this()),
             Open::News(seen) => self.tour = news(seen),
             Open::Any | Open::Page(_) => {}
         }

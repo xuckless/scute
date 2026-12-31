@@ -2,10 +2,12 @@
 //! `Theme::roles` turns nine colours into every colour the interface uses; it is a port of scute's
 //! `derive.ts` (the-wallpaper-project, src/seesaw) and must give the same answers (tests/roles.golden.json).
 
+mod helper;
 mod motion;
 pub mod scee;
 pub mod store;
 pub mod walk;
+pub use helper::helper;
 pub use motion::*;
 
 use serde::{Deserialize, Serialize};
@@ -1453,8 +1455,9 @@ pub struct RexWords {
     pub new_here: String,
     /// The row that starts this machine's Rex when it is installed but not running.
     pub start: String,
-    /// The row when Rex isn't installed.
+    /// The row when Rex isn't installed, and the one under it that fetches it.
     pub missing: String,
+    pub install: String,
     /// The row while a machine is being reached.
     pub reaching: String,
     /// Over the machines of the person's ssh config.
@@ -2290,6 +2293,8 @@ pub struct RexSetupWords {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PairWords {
     pub name: String,
+    /// Where there is no Rex.
+    pub needs: String,
     pub about: String,
     pub open: String,
     pub opening: String,

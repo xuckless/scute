@@ -352,7 +352,7 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::here;
+    use crate::settings::{Computer, here};
     use scute_config::store::FILES;
     use scute_config::walk::{DEFAULT_SETTINGS, Settings as Meta};
     use serde_json::Value;
@@ -455,8 +455,22 @@ mod tests {
     #[test]
     fn each_person_sees_the_steps_meant_for_them() {
         let welcome = Meta::parse(DEFAULT_SETTINGS).unwrap().welcome;
-        let newcomer = |rex| here(welcome.whole(), rex, true).ids();
-        let updater = |seen, rex, asks| here(welcome.since(seen), rex, asks).ids();
+        let mac = |rex| Computer {
+            rex,
+            asks: true,
+            windows: false,
+        };
+        let linux = Computer {
+            rex: false,
+            asks: false,
+            windows: false,
+        };
+        let windows = Computer {
+            windows: true,
+            ..linux
+        };
+        let newcomer = |rex| here(welcome.whole(), mac(rex)).ids();
+        let updater = |seen, on| here(welcome.since(seen), on).ids();
         // A new person always meets Rex; one who updates, only without it; one who has read the news, nothing.
         let table = [
             ("new, no Rex", newcomer(false).contains(&"rex".into()), true),
@@ -468,19 +482,34 @@ mod tests {
         let all = [
             "looks", "tabs", "links", "machines", "agents", "rex", "access",
         ];
-        let table: [(&str, Vec<String>, &[&str]); 4] = [
-            ("updated, no Rex", updater("", false, true), &all),
+        let table: [(&str, Vec<String>, &[&str]); 8] = [
+            ("updated, no Rex", updater("", mac(false)), &all),
             (
                 "updated, Rex",
-                updater("", true, true),
+                updater("", mac(true)),
                 &["looks", "tabs", "links", "machines", "agents", "access"],
             ),
             (
                 "updated, not a Mac",
-                updater("", false, false),
+                updater("", linux),
                 &["looks", "tabs", "links", "machines", "agents", "rex"],
             ),
-            ("has read it", updater(welcome.newest(), false, true), &[]),
+            (
+                "updated from long ago, on Windows",
+                updater("", windows),
+                &[
+                    "fixed", "looks", "tabs", "links", "machines", "agents", "rex",
+                ],
+            ),
+            // 1.2.1 repaired Windows: nobody else hears of it.
+            (
+                "from 1.2.0, on Windows",
+                updater("calm", windows),
+                &["fixed"],
+            ),
+            ("from 1.2.0, on a Mac", updater("calm", mac(false)), &[]),
+            ("from 1.2.0, on Linux", updater("calm", linux), &[]),
+            ("has read it", updater(welcome.newest(), windows), &[]),
         ];
         for (who, got, want) in table {
             assert_eq!(got, want, "{who}");

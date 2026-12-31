@@ -6013,12 +6013,13 @@ dependencies = [
 
 [[package]]
 name = "scee"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "imagesize",
  "libc",
  "scute-config",
  "serde_json",
+ "windows",
 ]
 
 [[package]]
@@ -6061,11 +6062,12 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "scute"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "async-channel",
  "base64 0.23.1",
  "data-url",
+ "embed-resource",
  "env_logger",
  "gethostname",
  "image",
@@ -6087,6 +6089,7 @@ dependencies = [
  "parallax-style",
  "parallax-system",
  "qrcodegen",
+ "raw-window-handle",
  "roxmltree",
  "scute-config",
  "scute-kit",
@@ -6095,11 +6098,12 @@ dependencies = [
  "serde",
  "serde_json",
  "unicode-segmentation",
+ "windows",
 ]
 
 [[package]]
 name = "scute-config"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "base64 0.23.1",
  "log",
@@ -6110,7 +6114,7 @@ dependencies = [
 
 [[package]]
 name = "scute-kit"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "log",
  "portable-pty",
@@ -6123,7 +6127,7 @@ dependencies = [
 
 [[package]]
 name = "scute-session"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "async-channel",
  "base64 0.23.1",
@@ -6140,11 +6144,12 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "uuid",
+ "windows",
 ]
 
 [[package]]
 name = "scute-twin"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "anyhow",
  "env_logger",
@@ -6159,7 +6164,7 @@ dependencies = [
 
 [[package]]
 name = "scute-vt"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "base64 0.23.1",
  "image",

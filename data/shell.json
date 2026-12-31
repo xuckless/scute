@@ -6,7 +6,7 @@
     "pitch": "Scute works best with Starship and Sheldon",
     "switch": "Switch",
     "later": "Not now",
-    "working": "Setting up Starship and Sheldon",
+    "working": "Setting up",
     "failed": "Couldn't set up the shell: {why}",
     "setUp": "Set up",
     "more": "Recommendations",
@@ -166,7 +166,7 @@
       "ours": "At {at}, put there by Scute", "remove": "Remove", "removing": "Removing", "kept": "Couldn't remove it"
     },
     "pair": {
-      "name": "Phones and tablets", "about": "Use these terminals in the Rex app there", "open": "Pair a device",
+      "name": "Phones and tablets", "needs": "Needs Rex", "about": "Use these terminals in the Rex app there", "open": "Pair a device",
       "opening": "Making a code", "scan": "Scan this with its camera", "copy": "Copy link", "cancel": "Cancel",
       "asks": "{name} wants to use every terminal here. Does it show {code}?", "allow": "Yes, let it in", "refuse": "No",
       "on": "Connected", "off": "Not connected", "remove": "Remove", "failed": "Couldn't: {why}", "again": "Try again", "unnamed": "A device"

@@ -70,8 +70,8 @@ The files aren't signed yet. The commands above avoid most of the warnings.
 Set `SCUTE_VERSION=1.0.0` (on Windows `$env:SCUTE_VERSION`) for a release other than the newest. The `.dmg` is the one
 download without `scee`.
 
-Linux is where Scute is made and used every day. It is also tried on a real Mac. The Windows build is only tested by
-machine so far.
+Linux is where Scute is made and used every day. It is also tried on a real Mac. The Windows build is
+tried in Windows 11, in a virtual machine without a graphics card.
 
 </details>
 
@@ -296,17 +296,17 @@ stays. Delete a file to go back to the defaults.
 Scute marks prompts (OSC 133) for zsh, bash, fish and nushell through its own startup files, and never edits your
 dotfiles.
 
-A shell with no prompt of its own shows an agnoster prompt in zsh, bash and fish from the first start, with nothing to
+A shell with no prompt of its own shows an agnoster prompt in zsh, bash, fish and PowerShell from the first start, with nothing to
 install: folder, git branch (yellow when anything is changed) and a mark when the last command failed. A Starship with
 no config of yours looks the same. A prompt you set up (your own Starship config, an Oh My Zsh theme, Powerlevel10k, a
 `PS1` of your own) stays as it is. `{ "preset": "plain" }` in `shell.json` turns this off. It needs a font with
-Powerline symbols (Scute's own has them). Nushell and Windows PowerShell keep their own prompt, and a Rex session shows
-it once the line from `scee --init` is in your shell's startup file.
+Powerline symbols (Scute's own has them). Nushell keeps its own prompt. A Rex session shows it once the
+line from `scee --init` is in your shell's startup file; PowerShell needs no such line.
 
 "Shell and Rex" in the settings sets up [Starship](https://starship.rs) and
 [Sheldon](https://sheldon.cli.rs) in one click, each download pinned and checked: a faster stand-in for Oh My Zsh, with
-a prompt that can look like its agnoster theme. Fish and nushell get the prompt but no plugins yet; Windows has no
-shell integration yet.
+a prompt that can look like its agnoster theme. Fish, nushell and PowerShell get the prompt but no plugins. There is no
+Sheldon for Windows, so it isn't offered there.
 
 </details>
 
@@ -315,7 +315,7 @@ shell integration yet.
 <br>
 
 Scute uses Rex, the terminal session server, when it is running (`rex server status`), through its public API on
-`unix:///run/user/$UID/rex/server.sock`. Without Rex, or when it
+`unix:///run/user/$UID/rex/server.sock` (a named pipe on Windows). Without Rex, or when it
 can't be reached, the shell runs in a local PTY behind the same interface, and everything else works the same. Set
 `REX_SERVER` to use another socket.
 
@@ -408,7 +408,8 @@ missing.
 | Web pages | WPE WebKit 2.54 or later and bubblewrap | `wpewebkit bubblewrap` | `libwpewebkit-2.0-1 bubblewrap` | `wpewebkit bubblewrap` |
 
 Fedora and Arch ship WPE WebKit 2.54 today. Debian has it only in unstable and testing (stable has 2.48, too old). Views
-need a Wayland session; on X11 they stay placeholders. Fedora leaves H.264 to third-party repositories.
+need a Wayland session; on X11 they stay placeholders. Fedora leaves H.264 to third-party repositories. PDFs need nothing:
+PDFium comes with Scute (building it yourself, run `scripts/pdfium.sh target/release`).
 
 </details>
 

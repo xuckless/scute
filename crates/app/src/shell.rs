@@ -38,7 +38,7 @@ use parallax::gpui::{
 use parallax::gpui::{Image, RenderImage};
 use scute_config::{Chord, Side};
 use scute_session::{
-    Backend, Flavor, Link, New, On, Remote, SessionRow, Window as RexWindow, default_socket,
+    Backend, Flavor, Link, New, On, Remote, SessionRow, Window as RexWindow, default_socket, there,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -506,6 +506,8 @@ enum Pick {
     Saved(String),
     /// Starts this machine's Rex server.
     StartRex,
+    /// Fetches Rex, and shows the page that says how far that is.
+    InstallRex,
     /// A right click on a session or machine, or a choice about it.
     Hold(Held),
     /// Closes the tab with this id from the activity menu, which stays open for the next (unless it asks).
@@ -610,7 +612,7 @@ impl Scute {
     /// The session `label` (a label or an id) on the Rex at `socket`, when there is one.
     pub(super) fn on_rex(&self, socket: Option<PathBuf>, label: &str, on: On) -> Option<Backend> {
         Some(Backend::Rex {
-            socket: socket.filter(|s| s.exists())?,
+            socket: socket.filter(|s| there(s))?,
             label: label.to_owned(),
             on,
             tuning: self.tuning(),

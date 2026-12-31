@@ -1,8 +1,14 @@
 //! The app's icon in the theme's colours. scripts/brand.py draws it once with its colours open (`scute-cook.svg`), and
 //! `cook` fills them in. The theme Scute comes with keeps the brand's own colours. It shows in the welcome and the
-//! about page, and on a Mac in the Dock while Scute runs: the file in Applications is signed, so it is never changed.
+//! about page, and while Scute runs in a Mac's Dock (the file in Applications is signed, so it is never changed) and in
+//! Windows' taskbar (`taskbar`).
+
+#[cfg(windows)]
+mod taskbar;
 
 use crate::live::{self, Live};
+#[cfg(windows)]
+use parallax::gpui::Window;
 use parallax::gpui::{App, Global, Image, ImageFormat, Img, Task, img};
 use scute_config::{Design, Rgb, Theme, mix};
 use std::sync::{Arc, LazyLock};
@@ -45,6 +51,9 @@ fn wears<'a>(design: &'a Design, shipped: Option<&Theme>) -> Option<&'a Theme> {
 struct Worn {
     theme: Option<Theme>,
     image: Arc<Image>,
+    /// What the windows wear in the taskbar; none for the program's own icon.
+    #[cfg(windows)]
+    icons: Option<taskbar::Icons>,
     _rest: Task<()>,
 }
 impl Global for Worn {}
@@ -66,6 +75,8 @@ pub fn follow(cx: &mut App) {
     cx.set_global(Worn {
         theme: None,
         image: image(BRAND.to_owned()),
+        #[cfg(windows)]
+        icons: None,
         _rest: Task::ready(()),
     });
     wear(cx);
@@ -90,10 +101,29 @@ fn wear(cx: &mut App) {
     let svg = theme.as_ref().map(cook);
     #[cfg(target_os = "macos")]
     dock(svg.as_deref());
+    #[cfg(windows)]
+    wear_taskbar(svg.as_deref(), cx);
     let worn = cx.global_mut::<Worn>();
     worn.image = image(svg.unwrap_or_else(|| BRAND.to_owned()));
     worn.theme = theme;
     cx.refresh_windows();
+}
+
+/// Gives every window the icon in the taskbar; none for the program's own.
+#[cfg(windows)]
+fn wear_taskbar(svg: Option<&str>, cx: &mut App) {
+    let icons = svg.and_then(|svg| taskbar::Icons::drawn(svg, cx));
+    // The ones before go only once no window wears them.
+    let _before = std::mem::replace(&mut cx.global_mut::<Worn>().icons, icons);
+    for window in cx.windows() {
+        let _ = window.update(cx, |_, window, cx| dress(window, cx));
+    }
+}
+
+/// Gives a window the icon as it is now.
+#[cfg(windows)]
+pub fn dress(window: &Window, cx: &App) {
+    taskbar::put(cx.global::<Worn>().icons.as_ref(), window);
 }
 
 /// Shows the icon in the Dock until Scute quits; none for the app's own.

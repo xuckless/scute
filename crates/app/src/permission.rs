@@ -22,7 +22,7 @@ use parallax::gpui::{
     SharedString, StatefulInteractiveElement, Styled, Task, div,
 };
 use scute_config::RowUi;
-use scute_session::{Link, default_socket};
+use scute_session::{Link, default_socket, there};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -173,7 +173,7 @@ fn watch(cx: &mut App) -> Task<()> {
 fn found(cx: &App) -> Task<Found> {
     let tuning = crate::shell::tuning(&live::design(cx).ui.rex);
     cx.background_executor().spawn(async move {
-        let Some(socket) = default_socket().filter(|s| s.exists()) else {
+        let Some(socket) = default_socket().filter(|s| there(s)) else {
             return own();
         };
         // Reading it never makes macOS ask the person anything; an older Rex can't be asked.

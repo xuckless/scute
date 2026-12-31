@@ -28,6 +28,7 @@ Write-Host "    a Scute is open: $ran"
 Run (Get-Item target/dist/*.exe).FullName '/S'
 Must 'the update says its version' ((Get-ItemProperty $key).DisplayVersion -eq $version)
 Must 'scee came with it' (Test-Path "$home_\scee.exe")
+Must 'PDFium came with it' (Test-Path "$home_\pdfium.dll")
 Must 'the program is the new one' ((Get-FileHash "$home_\scute.exe").Hash -eq (Get-FileHash target/release/scute.exe).Hash)
 Must 'the start menu has it' (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Scute\Scute.lnk")
 Must 'the open Scute was left alone' (-not $ran -or -not $open.HasExited)
@@ -36,6 +37,7 @@ Must 'the open Scute was left alone' (-not $ran -or -not $open.HasExited)
 Run "$home_\uninstall.exe" "/S _?=$home_"
 Must 'the program is gone' (-not (Test-Path "$home_\scute.exe"))
 Must 'scee is gone' (-not (Test-Path "$home_\scee.exe"))
+Must 'PDFium is gone' (-not (Test-Path "$home_\pdfium.dll"))
 Must 'it is off the list of programs' (-not (Test-Path $key))
 Must 'the settings are as they were' ((Get-Content $settings) -eq 'theirs')
 Remove-Item $settings

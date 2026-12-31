@@ -354,6 +354,8 @@ impl Scute {
                 said: cx.try_global::<crate::toast::Said>().map_or(0, |s| s.0),
             },
         };
+        #[cfg(windows)]
+        crate::icon::dress(window, cx);
         this.watch(window, cx);
         this.keep_time(window, cx);
         let show = moved.map(|m| {

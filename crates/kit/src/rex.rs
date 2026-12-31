@@ -51,7 +51,7 @@ fn version(said: &str) -> Option<&str> {
 }
 
 fn ask_version(at: &Path) -> std::io::Result<String> {
-    let mut ask = Command::new(at);
+    let mut ask = scute_config::helper(at);
     ask.args(["version", "--autostart=false"]);
     let (done, said, _) = run_timed(&mut ask, ASK_WAIT)?;
     let said = String::from_utf8_lossy(&said);
@@ -147,7 +147,7 @@ fn get(url: &str, to: &Path, its_own: bool, progress: &dyn Fn(u8)) -> std::io::R
         if !allowed(&url, its_own) {
             return Err(io(format!("{url} is not an address to fetch Rex from")));
         }
-        let mut curl = Command::new("curl")
+        let mut curl = scute_config::helper("curl")
             .args(["-f", "--progress-bar", "--proto", "=http,https"])
             .args(["--max-time", "900", "--max-filesize", "536870912"])
             .args(["-w", "%{redirect_url}", "-o"])
@@ -280,13 +280,16 @@ fn members(listing: &str) -> std::io::Result<Vec<&str>> {
 
 /// Unpacks `archive` into a new empty folder beside it and puts its programs in `bin`, each by a rename.
 fn unpack(archive: &Path, bin: &Path) -> std::io::Result<()> {
-    let listing = must(Command::new("unzip").arg("-Z1").arg(archive), ASK_WAIT)?;
+    let listing = must(
+        scute_config::helper("unzip").arg("-Z1").arg(archive),
+        ASK_WAIT,
+    )?;
     let listing = String::from_utf8_lossy(&listing);
     let take = members(&listing)?;
     let staged = archive.with_extension("unpacked");
     super::gone(std::fs::remove_dir_all(&staged))?;
     std::fs::create_dir(&staged)?;
-    let mut unzip = Command::new("unzip");
+    let mut unzip = scute_config::helper("unzip");
     unzip
         .arg("-q")
         .arg(archive)
@@ -355,14 +358,14 @@ pub fn install(source: &RexSource, file: &Path, data: &Path) -> std::io::Result<
 
 /// Whether `rex` has the command `args` name, asked as Rex's script asks.
 fn has(rex: &Path, args: &[String]) -> bool {
-    !args.is_empty() && must(Command::new(rex).args(args).arg("--help"), ASK_WAIT).is_ok()
+    !args.is_empty() && must(scute_config::helper(rex).args(args).arg("--help"), ASK_WAIT).is_ok()
 }
 
 /// Runs one of the server's own commands where this `rex` has it. It can be refused (no systemd, a system it
 /// doesn't do this on), which is logged: the server is started by hand all the same.
 pub fn server(rex: &Path, args: &[String]) {
     if has(rex, args)
-        && let Err(e) = must(Command::new(rex).args(args), ASK_WAIT)
+        && let Err(e) = must(scute_config::helper(rex).args(args), ASK_WAIT)
     {
         log::warn!("rex {}: {e}", args.join(" "));
     }

@@ -9,6 +9,7 @@ id=cc.skink.Scute
 prefix=${PREFIX:-$HOME/.local}
 data=${XDG_DATA_HOME:-$prefix/share}
 bin=$prefix/bin
+lib=$prefix/lib/scute
 src=${SCUTE_BUILD:-$here/target/release}
 pk=$here/packaging/linux
 sizes="16 24 32 48 64 128 256 512"
@@ -26,6 +27,7 @@ if [ "${1:-}" = "--uninstall" ]; then
     "$data/icons/hicolor/scalable/apps/$id.svg" "$data/icons/hicolor/scalable/apps/skink.svg" \
     "$dolphin/$id.desktop" "$nautilus/scute.py"
   for s in $sizes; do rm -f "$data/icons/hicolor/${s}x${s}/apps/$id.png"; done
+  rm -rf "$lib"
   # What the app writes again for itself; the rest there (wallpapers, the agents' hook) is the person's.
   rm -rf "$data/scute/bin" "$data/scute/shell" "$data/scute/kit"
   refresh
@@ -38,6 +40,8 @@ for f in scute scee; do
 done
 install -d "$bin" "$data/applications" "$data/metainfo" "$data/icons/hicolor/scalable/apps" "$dolphin" "$nautilus"
 install -m 755 "$src/scute" "$src/scee" "$bin/"
+# PDFium, when it is there (scripts/pdfium.sh); without it documents say what they need.
+for f in "$src"/*pdfium*; do [ ! -f "$f" ] || install -D -m 644 "$f" "$lib/${f##*/}"; done
 # The launcher starts the installed copy even when ~/.local/bin is not on the desktop's PATH.
 # Quoted for a path with spaces (the desktop entry spec), and with sed's own `&`, `|` and `\` escaped.
 exec=$(printf '%s' "\"$bin/scute\"" | sed 's/[&|\\]/\\&/g')

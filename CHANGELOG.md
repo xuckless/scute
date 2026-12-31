@@ -5,6 +5,35 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-30
+
+Mostly repairs for Windows, tried by hand in Windows 11. On Windows, Scute says once what was fixed; everywhere else the
+update is quiet.
+
+### Added
+
+- Windows: Rex. Scute finds the Rex server on this computer, keeps terminals running in it and brings them back, and
+  opens other computers over ssh, their Rex sessions included.
+- Windows: PowerShell has the agnoster prompt, with your folder and git branch, and tells Scute where each command starts and
+  ends, its status and the folder. Your own prompt stays, and no line in your profile is needed.
+- PDFs open with nothing to install on Windows and Linux: PDFium comes with Scute.
+- Settings that need Rex say so, with an Install button beside them, when Rex isn't on this computer. The sessions menu has
+  one too.
+
+### Fixed
+
+- Windows: MP4 and other films play. They stopped with an error about a network path.
+- Windows: closing a tab, a pane or the window no longer opens empty command windows.
+- Windows: Starship's agnoster prompt shows the git branch and ends as it should. It relied on `sh`, which Windows
+  doesn't have.
+- Windows: the taskbar shows Scute's icon, in the colours of your theme, and changes with it.
+- Windows: the command button sits next to the window buttons, without a gap.
+- Windows: a tab is named after its shell, not after the path of `powershell.exe`.
+- Windows: pictures and films an AI agent opens with `scee` show in your terminal, and the agent is told how it went.
+- Windows: Sheldon is no longer offered; it has no Windows version.
+- `scee` opens files with spaces in their names, also without quotes: `scee my film.mp4`.
+- The status hook for AI agents ends without an error where there is no terminal.
+
 ## [1.2.0] - 2026-12-30
 
 ### Changed

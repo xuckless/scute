@@ -210,7 +210,13 @@ const MISSING_ENGINE: &[&str] = &["no os view", "pdfium", "wpe"];
 /// A local page's address: `#`, `?`, `%`, controls and non-ASCII bytes percent-encoded, so a file named
 /// `a#b.html` loads itself and not the fragment before it. `/` stays the separator.
 pub(crate) fn file_url(path: &str) -> String {
-    let mut out = String::from("file://");
+    // A Windows path starts with a drive or a server, and its separator is another.
+    let (start, path) = match path.strip_prefix(r"\\") {
+        _ if path.starts_with('/') => ("file://", path.to_owned()),
+        Some(share) => ("file://", share.replace('\\', "/")),
+        None => ("file:///", path.replace('\\', "/")),
+    };
+    let mut out = String::from(start);
     for b in path.bytes() {
         match b {
             b'#' | b'?' | b'%' | 0..=0x1f | 0x7f..=0xff => out.push_str(&format!("%{b:02X}")),
@@ -648,6 +654,8 @@ mod tests {
             ("question", "/tmp/a?b.html", "file:///tmp/a%3Fb.html"),
             ("percent", "/tmp/100%.html", "file:///tmp/100%25.html"),
             ("space stays", "/tmp/a b.html", "file:///tmp/a b.html"),
+            ("drive", r"C:\a b\p#1.html", "file:///C:/a b/p%231.html"),
+            ("share", r"\\box\docs\p.html", "file://box/docs/p.html"),
             ("control", "/tmp/a\nb", "file:///tmp/a%0Ab"),
             ("non-ascii", "/tmp/\u{e9}", "file:///tmp/%C3%A9"),
         ];

@@ -104,13 +104,25 @@ pub fn bar_start(lights: &Lights, bar: &Bar, window: &Window) -> Pixels {
     }
 }
 
-/// The room our bar leaves at its end. Elsewhere the window buttons follow it; on macOS they are at the start, and
-/// the last button would touch the window's edge, so the bar pads itself by its inset.
-pub fn bar_end(bar: &Bar) -> Pixels {
-    match cfg!(target_os = "macos") {
-        true => px(bar.inset),
-        false => px(0.),
+/// The room our bar leaves at its end. On macOS the window buttons are at the start, and the last button would touch
+/// the window's edge, so the bar pads itself by its inset; on Windows ours follow as one more of the bar's buttons
+/// would. On Linux the Scaffold spaces its own.
+pub fn bar_end(look: &Look) -> Pixels {
+    let bar = &look.ui.bar;
+    match std::env::consts::OS {
+        "macos" => px(bar.inset),
+        "windows" => look.g(bar.gap),
+        _ => px(0.),
     }
+}
+
+/// The least room beside the tabs to take hold of the window by, however full the bar is. Only Windows needs it: the
+/// others move the window by the bar's buttons too.
+pub fn bar_hold(look: &Look) -> Pixels {
+    px(match cfg!(target_os = "windows") {
+        true => look.ui.window.caption.width,
+        false => 0.,
+    })
 }
 
 /// Minimise, maximise or restore, and close as Windows 11 draws them, for the end of our bar there: as tall as the bar
@@ -141,13 +153,6 @@ pub fn controls(look: &Look, window: &Window) -> Option<Div> {
             .flex_none()
             .h_full()
             .flex()
-            // Room to take hold of, however full the bar is.
-            .child(
-                div()
-                    .w(px(caption.width))
-                    .h_full()
-                    .window_control_area(WindowControlArea::Drag),
-            )
             // On the frost of the bar's own buttons, or the field's dashes would read as glyphs.
             .child(
                 div()

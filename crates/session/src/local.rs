@@ -26,8 +26,8 @@ fn pty_err(e: impl std::fmt::Display) -> Error {
 /// Our shell integrations (data/shell), each written under `<data>/scute/shell` at these paths, and how Scute gets
 /// each shell to read its file without touching any of the person's own: zsh through ZDOTDIR (whose .zshenv puts
 /// theirs back), bash through `--rcfile` (which reads ~/.bashrc first), fish and nushell through XDG_DATA_DIRS
-/// (vendor folders they read at start; the scripts take our folders out again).
-const SHELLS: [(&str, Inject, &[(&str, &str)]); 4] = [
+/// (vendor folders they read at start; the scripts take our folders out again), PowerShell through `-Command`.
+const SHELLS: [(&str, Inject, &[(&str, &str)]); 6] = [
     (
         "zsh",
         Inject::ZDotDir("zsh"),
@@ -66,7 +66,19 @@ const SHELLS: [(&str, Inject, &[(&str, &str)]); 4] = [
             include_str!("../../../data/shell/nushell/vendor/autoload/scute.nu"),
         )],
     ),
+    (
+        "powershell",
+        Inject::Command(POWERSHELL),
+        &[(
+            POWERSHELL,
+            include_str!("../../../data/shell/powershell/scute.ps1"),
+        )],
+    ),
+    // PowerShell 7 reads the same file.
+    ("pwsh", Inject::Command(POWERSHELL), &[]),
 ];
+
+const POWERSHELL: &str = "powershell/scute.ps1";
 
 /// Written with the integrations, for every shell: the Starship preset they point a Starship with no config at.
 const SHARED: [(&str, &str); 1] = [(
@@ -85,6 +97,9 @@ enum Inject {
     ZDotDir(&'static str),
     /// `--rcfile` on this file, when the shell was started with no arguments of its own.
     RcFile(&'static str),
+    /// This file's text run after the profile, when the shell was started with no arguments of its own. Run as text, or
+    /// Windows' usual execution policy would refuse it.
+    Command(&'static str),
     /// Our folder (and the shell setup's, when on) first in XDG_DATA_DIRS, named in SCUTE_XDG_DIR.
     DataDirs,
 }
@@ -172,6 +187,36 @@ fn install_see(data: &Path) -> Option<PathBuf> {
     dst.is_file().then_some(bin)
 }
 
+/// A program's name without its folder, nor Windows' ending.
+fn name_of(program: &Path) -> Option<String> {
+    let name = program.file_name()?.to_str()?;
+    Some(name.trim_end_matches(".exe").to_owned())
+}
+
+/// PowerShell's arguments to run the text of `file` and stay.
+fn run_text(file: &Path) -> [String; 3] {
+    let file = file.display().to_string().replace('\'', "''");
+    [
+        "-NoExit".into(),
+        "-Command".into(),
+        format!("Invoke-Expression (Get-Content -Raw -Encoding UTF8 -LiteralPath '{file}')"),
+    ]
+}
+
+/// How a Rex on this machine starts `shell` with our integration, where only its arguments bring that in: PowerShell,
+/// whose profile the usual execution policy keeps from running, so the person can't add a line to it.
+pub(crate) fn command(shell: &str) -> Option<Vec<String>> {
+    let name = name_of(Path::new(shell))?;
+    let (_, inject, _) = SHELLS.iter().find(|(n, _, _)| *n == name)?;
+    match *inject {
+        Inject::Command(file) => {
+            let run = run_text(&install()?.join(file));
+            Some(std::iter::once(shell.to_owned()).chain(run).collect())
+        }
+        Inject::ZDotDir(_) | Inject::RcFile(_) | Inject::DataDirs => None,
+    }
+}
+
 /// Sets up `cmd` for its shell (`own`: the default one, no command given): our environment, `scee` and the shell setup
 /// on PATH, and the shell's integration.
 fn integrate(cmd: &mut CommandBuilder, own: bool) {
@@ -204,10 +249,7 @@ fn integrate(cmd: &mut CommandBuilder, own: bool) {
     }
 
     let argv = cmd.get_argv();
-    let name = std::path::Path::new(argv.first().map(|a| a.as_os_str()).unwrap_or_default())
-        .file_name()
-        .and_then(|n| n.to_str())
-        .map(|n| n.trim_end_matches(".exe").to_owned());
+    let name = argv.first().and_then(|a| name_of(Path::new(a)));
     let bare = argv.len() == 1;
     // Only the person's own shell: a command asked for runs as written.
     if cfg!(target_os = "macos") && own && name.as_deref().is_some_and(|n| LOGIN.contains(&n)) {
@@ -228,7 +270,10 @@ fn integrate(cmd: &mut CommandBuilder, own: bool) {
             cmd.arg("--rcfile");
             cmd.arg(root.join(file));
         }
-        Inject::RcFile(_) => {}
+        Inject::Command(file) if bare => {
+            cmd.args(run_text(&root.join(file)));
+        }
+        Inject::RcFile(_) | Inject::Command(_) => {}
         Inject::DataDirs => {
             let ours: Vec<PathBuf> = std::iter::once(root).chain(kit_on.then_some(kit)).collect();
             let theirs = std::env::var_os("XDG_DATA_DIRS")

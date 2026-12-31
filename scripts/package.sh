@@ -13,6 +13,7 @@ formats=${*:-deb appimage}
 flags=""
 for f in $formats; do flags="$flags --formats $f"; done
 cargo build --release --locked -p scute -p scee
+scripts/pdfium.sh target/release
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*)
     # A path Windows' programs can read; and the JSON below is no path for Git's shell to rewrite.

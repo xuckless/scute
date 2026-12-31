@@ -9,6 +9,7 @@ mod prefer;
 mod remote;
 mod rex;
 mod saved;
+mod stream;
 mod wire;
 
 pub use forward::{end_forwards, reach};
@@ -22,6 +23,7 @@ pub use remote::{
 pub use rex::{Block, Link, New, Notice, blocks, default_socket};
 pub use saved::saved_hosts;
 use std::path::PathBuf;
+pub use stream::there;
 pub use wire::{Change, Flavor, Layout, Window, windows};
 
 /// Most messages a pane's output channel holds (each of at most 64 KiB) before whoever fills it waits: a flood

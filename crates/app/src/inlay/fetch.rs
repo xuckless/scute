@@ -7,7 +7,7 @@ use parallax::gpui::BackgroundExecutor;
 use scute_config::{Allow, Trust, host_of};
 use scute_session::Remote;
 use std::io::Read as _;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// What a picture that can't be had says, by how curl ended; any other end says `UNLOADED`.
 const SAID: &[(i32, &str)] = &[(28, "This picture took too long to come"), (63, TOO_BIG)];
@@ -75,7 +75,7 @@ fn get(url: &str, limit: u64) -> Result<(Vec<u8>, String), String> {
         UNLOADED.to_owned()
     };
     // `-q` first: no `.curlrc`. `-g`: the address as it is, brackets and braces too.
-    let mut curl = Command::new("curl")
+    let mut curl = scute_config::helper("curl")
         .args(["-q", "-sg", "--fail", "--proto", "=http,https"])
         .args(["--max-time", SECONDS, "--max-filesize", &limit.to_string()])
         .args(["-w", "%{stderr}%{redirect_url}", "--", url])

@@ -6,8 +6,8 @@ use crate::controls::{Act, act, line};
 use crate::live;
 use crate::look::hsla;
 use parallax::gpui::{
-    AnyElement, Bounds, ClipboardItem, Context, IntoElement, ParentElement, SharedString, Styled,
-    canvas, div, fill, point, px, size,
+    AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, IntoElement, ParentElement,
+    SharedString, Styled, Window, canvas, div, fill, point, px, size,
 };
 use scute_config::PairWords;
 use scute_session::{Device, Pair, Pairing, Request, pair};
@@ -21,7 +21,7 @@ const QUIET: usize = 4;
 /// Where pairing stands. Every change goes through `Pairs::next`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) enum Pairs {
-    /// Not heard from: no Rex here, or none that pairs. The row isn't shown.
+    /// Not heard from: no Rex here, which the row then says, or none that pairs: no row.
     #[default]
     Away,
     Known(Vec<Device>),
@@ -191,7 +191,23 @@ impl Settings {
         let first = || row("pair".into(), &words.name);
         let open = |label: &str| press("pair-open", label, Act::Main, Pair::Open);
         let now: Vec<AnyElement> = match &self.pairs {
-            Pairs::Away => return Vec::new(),
+            Pairs::Away => {
+                let Some((said, label)) = crate::card::rex::needed(&words.needs, cx) else {
+                    return Vec::new();
+                };
+                let install = label.map(|label| {
+                    let press = |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        crate::card::rex::install(cx)
+                    };
+                    act("pair-needs", look, (None, label), Act::Main, press)
+                });
+                vec![
+                    first()
+                        .child(quiet(&said))
+                        .children(install)
+                        .into_any_element(),
+                ]
+            }
             Pairs::Known(_) => vec![
                 first()
                     .child(quiet(&words.about))

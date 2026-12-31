@@ -250,6 +250,9 @@ pub fn platform() -> String {
 /// Starship presets that rebuild an Oh My Zsh theme, by the theme's name. Add a row (and a file) to match another.
 const PRESETS: &[(&str, &str)] = &[(
     "agnoster",
+    #[cfg(windows)]
+    include_str!("../../../data/shell/starship/agnoster-windows.toml"),
+    #[cfg(not(windows))]
     include_str!("../../../data/shell/starship/agnoster.toml"),
 )];
 
@@ -267,6 +270,16 @@ fn coloured(preset: &str, [folder, clean, changed]: [usize; 3]) -> String {
         // The changed one first: a clean branch may take what it is written in.
         ("bg=43", format!("bg=4{changed}")),
         ("bg=42", format!("bg=4{clean}")),
+        // Windows' preset names them once, in its palette.
+        ("folder = \"blue\"", format!("folder = \"{name}\"")),
+        (
+            "clean = \"green\"",
+            format!("clean = \"{}\"", ANSI[clean - 1]),
+        ),
+        (
+            "changed = \"yellow\"",
+            format!("changed = \"{}\"", ANSI[changed - 1]),
+        ),
     ]
     .into_iter()
     .fold(preset.to_owned(), |text, (from, to)| {
@@ -447,7 +460,7 @@ pub fn install(kit: &ShellKit, roles: &Roles, data: &Path) -> std::io::Result<()
     // (the kit is on nu's XDG_DATA_DIRS when it's on).
     let starship = bin.join(format!("starship{}", std::env::consts::EXE_SUFFIX));
     if starship.exists() {
-        let mut init = Command::new(&starship);
+        let mut init = scute_config::helper(&starship);
         init.args(["init", "nu"]);
         let (_, script, _) = run_timed(&mut init, std::time::Duration::from_secs(30))?;
         write_atomic(&dir.join(NU_AUTOLOAD).join("starship.nu"), &script)?;
@@ -495,7 +508,7 @@ fn fetch_plugins(kit: &ShellKit, data: &Path) -> std::io::Result<()> {
     }
     let mut script = Vec::new();
     for step in ["lock", "source"] {
-        let mut cmd = Command::new(&program);
+        let mut cmd = scute_config::helper(&program);
         cmd.args(["--quiet", step]);
         for (k, v) in KIT_ENV {
             cmd.env(k, dir.join(v));
@@ -553,6 +566,11 @@ pub fn have(tool: &Tool, data: &Path) -> Have {
     }
 }
 
+/// Whether the person can have a tool on this machine: it has a build for it, or it is here already.
+pub fn within_reach(tool: &Tool, data: &Path) -> bool {
+    tool.assets.contains_key(&platform()) || have(tool, data) != Have::Missing
+}
+
 /// Downloads one tool's pinned build for this platform, checks its sha256 and puts its program in the kit's `bin`.
 /// Run only on the person's click.
 pub fn install_tool(tool: &Tool, data: &Path) -> std::io::Result<()> {
@@ -578,7 +596,7 @@ pub fn install_tool(tool: &Tool, data: &Path) -> std::io::Result<()> {
     let archive = unpack.join(base);
     download(&asset.url, &archive)?;
     check_hash(&archive, &asset.sha256, &asset.url)?;
-    if !Command::new("tar")
+    if !scute_config::helper("tar")
         .arg("-xf")
         .arg(&archive)
         .arg("-C")
@@ -613,7 +631,7 @@ pub fn install_tool(tool: &Tool, data: &Path) -> std::io::Result<()> {
 /// AppImage.
 /// Downloads `url` to `to` over HTTPS only (redirects too), giving up past ten minutes or 512 MiB.
 fn download(url: &str, to: &Path) -> std::io::Result<()> {
-    let fetched = Command::new("curl")
+    let fetched = scute_config::helper("curl")
         .args(["-fsSL", "--proto", "=https", "--proto-redir", "=https"])
         .args(["--max-time", "600", "--max-filesize", "536870912"])
         .arg("-o")
@@ -924,7 +942,7 @@ pub fn setup_agents(home: &Path, data: &Path) -> std::io::Result<()> {
     add_skill(home, data).inspect_err(|_| undo())?;
     // Rex's part last: nothing of ours can fail after it and leave it set up behind a failed run.
     if let Some(rex) = program("rex") {
-        let mut cmd = Command::new(rex);
+        let mut cmd = scute_config::helper(rex);
         cmd.args(["skill", "setup"]);
         let (done, _, _) = run_timed(&mut cmd, std::time::Duration::from_secs(120))?;
         if !done.success() {
@@ -937,7 +955,7 @@ pub fn setup_agents(home: &Path, data: &Path) -> std::io::Result<()> {
 /// Undoes `setup_agents`, Rex's part included.
 pub fn remove_agents(home: &Path, data: &Path) -> std::io::Result<()> {
     if let Some(rex) = program("rex") {
-        let mut cmd = Command::new(rex);
+        let mut cmd = scute_config::helper(rex);
         cmd.args(["skill", "remove"]);
         let (done, _, _) = run_timed(&mut cmd, std::time::Duration::from_secs(120))?;
         if !done.success() {

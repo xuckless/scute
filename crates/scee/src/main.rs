@@ -3,11 +3,12 @@
 //! defaults and ranges are `commands.json` (with this computer's changes), the one table the app reads too. Tiny on purpose: it runs on
 //! every host, GUI or not. Outside Scute (or in tmux, which keeps the sequence out) it prints the thing plainly.
 
+mod above;
 mod talk;
 
 use scute_config::Command;
 use scute_config::scee::{Kind, OPENS, Opens, Show, choose, flag_in};
-use scute_config::store::{Store, config_dir};
+use scute_config::store::{Store, config_dir, real_path};
 use std::io::{IsTerminal, Write};
 use std::path::Path;
 
@@ -85,35 +86,6 @@ fn terminal() -> (u16, f32) {
     (u16::MAX, 0.5)
 }
 
-/// The terminal of the nearest program above us that has one, for an agent's command: what it prints is kept by the
-/// agent, and it has no terminal of its own (`/dev/tty` fails), but the agent sits in one.
-#[cfg(unix)]
-fn terminal_above() -> Option<std::fs::File> {
-    let ps = |what: &str, pid: &str| {
-        let out = std::process::Command::new("ps")
-            .args(["-o", what, "-p", pid])
-            .output();
-        out.map_or(String::new(), |o| {
-            String::from_utf8_lossy(&o.stdout).trim().to_owned()
-        })
-    };
-    let mut pid = std::process::id().to_string();
-    while !matches!(pid.as_str(), "" | "0" | "1") {
-        let tty = Path::new("/dev").join(ps("tty=", &pid));
-        // `ps` says `?` (or `??` on a Mac) where there is none.
-        if let Ok(tty) = std::fs::OpenOptions::new().write(true).open(tty) {
-            return Some(tty);
-        }
-        pid = ps("ppid=", &pid);
-    }
-    None
-}
-
-#[cfg(not(unix))]
-fn terminal_above() -> Option<std::fs::File> {
-    None
-}
-
 /// Signs of a terminal that shows what we send: (variable, the value it must have, or any). Scute sets the first and
 /// the third in its own shells; a Rex session has the others, whether Scute or another Rex client is looking.
 const IN_SCUTE: &[(&str, Option<&str>)] = &[
@@ -155,6 +127,15 @@ fn inert(text: &str) -> String {
 fn fail(code: i32, why: &str) -> ! {
     eprintln!("scee: {}", inert(why));
     std::process::exit(code)
+}
+
+/// What the plain words ask for: the first, or all of them where only together they name something here (a name with
+/// spaces typed without quotes).
+fn wanted(words: &[String]) -> Option<String> {
+    let first = words.first()?;
+    let whole = words.join(" ");
+    let together = !Path::new(first).exists() && Path::new(&whole).exists();
+    Some(if together { whole } else { first.clone() })
 }
 
 fn main() {
@@ -217,12 +198,12 @@ fn main() {
     }
     // The thing is the first word that isn't a flag or a flag's value; `--` ends flag parsing, so a
     // source whose name starts with dashes still shows.
-    let mut src = None;
+    let mut plain = Vec::new();
     let mut words = argv.iter().skip(1);
     while let Some(w) = words.next() {
         match w.strip_prefix("--") {
             Some("") => {
-                src = words.next().cloned();
+                plain = words.next().cloned().into_iter().collect();
                 break;
             }
             Some(f) if !f.contains('=') => {
@@ -230,14 +211,14 @@ fn main() {
             }
             Some(_) => {}
             None => {
-                src.get_or_insert_with(|| w.clone());
+                plain.push(w.clone());
             }
         }
     }
-    let src = src.unwrap_or_else(|| fail(2, "what should I show? (scee --help)"));
+    let src = wanted(&plain).unwrap_or_else(|| fail(2, "what should I show? (scee --help)"));
     let local = !src.contains("://");
     let path = match local {
-        true => std::fs::canonicalize(&src)
+        true => real_path(Path::new(&src))
             .unwrap_or_else(|_| fail(1, &format!("no such file: {src}")))
             .into_os_string()
             .into_string()
@@ -351,7 +332,7 @@ fn main() {
     // The command line's word, else the setting on this computer, else (a host without Scute) what Scute ships.
     let above = match std::io::stdout().is_terminal() {
         true => None,
-        false => terminal_above(),
+        false => above::terminal(),
     };
     let opens = match flag_in(&argv, "in") {
         // An agent draws its terminal itself: blank rows printed there would tear it.
@@ -388,6 +369,33 @@ fn main() {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn a_name_with_spaces_needs_no_quotes() {
+        let dir = std::env::temp_dir().join(format!("scee-wanted-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        for name in ["my film.mp4", "a.png"] {
+            std::fs::write(dir.join(name), "").expect("a file");
+        }
+        let at = |name: &str| dir.join(name).display().to_string();
+        let film = at("my");
+        // (the plain words, what is meant)
+        let table = [
+            (vec![], None),
+            (
+                vec![film.clone(), "film.mp4".into()],
+                Some(at("my film.mp4")),
+            ),
+            // The first names something by itself.
+            (vec![at("a.png"), "film.mp4".into()], Some(at("a.png"))),
+            // Nothing by either name: the first is what the failure tells of.
+            (vec![film.clone(), "song.mp3".into()], Some(film.clone())),
+        ];
+        for (words, want) in table {
+            assert_eq!(wanted(&words), want, "{words:?}");
+        }
+        std::fs::remove_dir_all(&dir).expect("removed");
+    }
 
     #[test]
     fn chooses_the_kind() {

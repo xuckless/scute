@@ -833,8 +833,7 @@ impl Scute {
             .items_center()
             .text_size(self.look.text())
             .gap(g(bar_ui.gap))
-            // The same room at the bar's end as at its start (`chrome::bar_end`).
-            .pr(crate::chrome::bar_end(&ui.bar))
+            .pr(crate::chrome::bar_end(&self.look))
             .child(self.uncover(In::Bar))
             .children(buttons)
             .map(|d| {
@@ -863,6 +862,7 @@ impl Scute {
                 div()
                     .id("bar-room")
                     .flex_1()
+                    .min_w(crate::chrome::bar_hold(&self.look))
                     .h_full()
                     // Windows takes hold of the window here itself; the others read the press.
                     .window_control_area(parallax::gpui::WindowControlArea::Drag)
