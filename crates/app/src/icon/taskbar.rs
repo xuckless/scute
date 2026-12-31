@@ -30,7 +30,11 @@ impl Icons {
             let picture = renderer.render_parsed(&drawing, square).ok()?;
             let mut pixels = picture.as_bytes(0)?.to_vec();
             // GPUI keeps blue first.
-            pixels.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+            pixels
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .for_each(|p| p.swap(0, 2));
             let (mut png, side) = (Vec::new(), side.unsigned_abs());
             PngEncoder::new(&mut png)
                 .write_image(&pixels, side, side, ExtendedColorType::Rgba8)

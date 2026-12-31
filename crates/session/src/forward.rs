@@ -103,11 +103,10 @@ pub fn reach(endpoint: &str, wait_ms: u64) -> Result<PathBuf, Error> {
     way::carry(host, &remote, wait_ms)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn a_silent_host_is_given_up_in_time() {
         let mut silent = Command::new("sleep");
@@ -118,7 +117,6 @@ mod tests {
     }
 
     /// What a machine answers, by where a socket stands on it.
-    #[cfg(unix)]
     #[test]
     fn a_machine_says_where_its_rex_listens() {
         // Not in the temporary folder: a Mac's is so long that no socket fits under it.

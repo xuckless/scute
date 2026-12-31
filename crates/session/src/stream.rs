@@ -49,7 +49,7 @@ mod windows {
         Pipe(NamedPipeClient),
         /// The ssh ends when this goes.
         Ssh {
-            _ssh: Child,
+            _ssh: Box<Child>,
             to: ChildStdin,
             from: ChildStdout,
         },
@@ -60,7 +60,7 @@ mod windows {
             let mut child = Command::from(ssh).kill_on_drop(true).spawn()?;
             return match (child.stdin.take(), child.stdout.take()) {
                 (Some(to), Some(from)) => Ok(Stream::Ssh {
-                    _ssh: child,
+                    _ssh: Box::new(child),
                     to,
                     from,
                 }),
